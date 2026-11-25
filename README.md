@@ -1,3 +1,40 @@
 # gtm-platform
 
-GTM Brain Platform. Development happens on `build/v1` until the first release.
+The GTM Brain Platform: a multi-tenant learning system that turns every outbound experiment, across clients and channels, into reusable, evidence-backed knowledge.
+
+This repository holds:
+- the Claude Code plugin **`gtm`** (skills invoked as `/gtm:<name>`, hooks, schemas);
+- a private plugin marketplace (`.claude-plugin/marketplace.json`);
+- the `gtm` Python package and scripts used by hooks and CI;
+- the `bin/gtm` operator CLI;
+- templates for `gtm-shared-brain`, `gtm-client-<id>` and `gtm-review`.
+
+> Status: Phase 1 skeleton. Most components are stubs; see `CHANGELOG.md`.
+
+## Install the plugin (operators)
+
+```
+/plugin marketplace add dontabernard-crypto/gtm-platform
+/plugin install gtm@gtm-platform
+```
+
+## Develop
+
+Python 3.11+.
+
+```
+python -m venv .venv && . .venv/bin/activate
+pip install --require-hashes --no-deps -r requirements.txt
+ruff check . && mypy gtm && pytest --cov=gtm
+claude plugin validate .
+```
+
+To change dependencies, edit `requirements.in` and regenerate:
+
+```
+uv pip compile requirements.in --python-version 3.11 --generate-hashes -o requirements.txt
+```
+
+## Docs
+
+[Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Operator guide](docs/OPERATOR_GUIDE.md) · [Admin guide](docs/ADMIN_GUIDE.md) · [RACI](docs/RACI.md) · [Implementation notes](docs/IMPLEMENTATION_NOTES.md) · [Runbooks](docs/runbooks/)

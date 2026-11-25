@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# gtm: operator CLI for the GTM Brain Platform.
+# Phase 1 stub. Commands (start, status, validate, ...) and pre-flight checks arrive in Phase 3 (spec §7).
+set -euo pipefail
+
+VERSION="$(python3 -c 'import json,os,sys;print(json.load(open(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])),"..",".claude-plugin","plugin.json")))["version"])' "$0")"
+
+case "${1:-help}" in
+  --version|version) echo "gtm ${VERSION}" ;;
+  help|-h|--help)
+    cat <<USAGE
+gtm ${VERSION}
+Usage: gtm <command>
+
+  version    Print the platform version
+  help       Show this help
+
+Other commands are not implemented yet (Phase 3).
+USAGE
+    ;;
+  *) echo "gtm: '$1' is not implemented yet (Phase 3)" >&2; exit 2 ;;
+esac

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "gtm-platform",
+  "description": "Private marketplace for the GTM Brain Platform.",
+  "owner": { "name": "GTM Platform Admins" },
+  "plugins": [
+    {
+      "name": "gtm",
+      "source": "./",
+      "description": "GTM Brain: skills, hooks and scripts for shared and client brains.",
+      "version": "0.1.0",
+      "category": "productivity"
+    }
+  ]
+}

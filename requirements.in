@@ -1,0 +1,10 @@
+# Top-level dependencies. Regenerate requirements.txt with:
+#   uv pip compile requirements.in --python-version 3.11 --generate-hashes -o requirements.txt
+# Hooks use the standard library only; these are for scripts, tests and CI.
+jsonschema>=4.23
+pyyaml>=6.0
+pytest>=8.3
+pytest-cov>=6.0
+ruff>=0.8
+mypy>=1.13
+types-pyyaml
