@@ -1,0 +1,329 @@
+"""Create the platform's repositories from `templates/` (spec §1, §2.1 to §2.3; personal topology D16).
+
+- `shared`: the operator's shared brain (seed config, taxonomy, banned tactics, frameworks).
+- `review`: the operator's personal home (company registry, offboarding receipts). Its `shared/`
+  and `clients/` folders are local working copies and are git-ignored.
+- `client`: one company's workspace. `shared/` is a git-ignored local clone of the shared brain,
+  pinned to the release recorded in `SHARED_VERSION`, so nothing of the operator's brain is ever
+  committed to the company's repo and nothing of the company's stays behind on offboarding.
+- `register`: add a company to the registry with its `client_ref`.
+- `sync`: refresh a workspace's `shared/` copy to the brain's latest (or a given) release.
+
+Everything is local: no network, no GitHub calls. `--git` initializes repositories and makes the
+first commit (and the `v1.0.0` tag for a new brain).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from gtm import anonymize, registry
+from gtm import index as gindex
+from gtm.schema import validate as schema_validate
+from gtm.validation import validate_repo
+
+REPO = Path(__file__).resolve().parents[1]
+TEMPLATES = REPO / "templates"
+ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+SHARED_VERSION_FILE = "SHARED_VERSION"
+
+
+class BootstrapError(RuntimeError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# git helpers (local only)
+# --------------------------------------------------------------------------- #
+
+
+def git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise BootstrapError(f"git {' '.join(args)} failed in {cwd}: {proc.stderr.strip() or proc.stdout.strip()}")
+    return proc.stdout.strip()
+
+
+def is_repo(path: Path) -> bool:
+    return (path / ".git").exists()
+
+
+def semver(tag: str) -> tuple[int, int, int] | None:
+    m = SEMVER_RE.match(tag.strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def latest_tag(path: Path) -> str | None:
+    if not is_repo(path):
+        return None
+    tags = [t for t in git(path, "tag", "--list", "v*").splitlines() if semver(t)]
+    return max(tags, key=lambda t: semver(t) or (0, 0, 0)) if tags else None
+
+
+def init_repo(path: Path, message: str, *, hooks: bool = True) -> None:
+    """git init, first commit (hooks skipped: bootstrap validated the content), hooksPath set."""
+    git(path, "init", "-q", "-b", "main")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "--no-verify", "-m", message)
+    if hooks and (path / ".githooks").is_dir():
+        git(path, "config", "core.hooksPath", ".githooks")
+
+
+def commit_all(path: Path, message: str) -> bool:
+    """Commit every change in `path` (hooks skipped: callers validate first). False if nothing changed."""
+    git(path, "add", "-A")
+    if not git(path, "status", "--porcelain"):
+        return False
+    git(path, "commit", "-q", "--no-verify", "-m", message)
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# Templates
+# --------------------------------------------------------------------------- #
+
+
+def _copy_template(name: str, dest: Path) -> None:
+    if dest.exists() and any(dest.iterdir()):
+        raise BootstrapError(f"{dest} already exists and is not empty")
+    shutil.copytree(TEMPLATES / name, dest, dirs_exist_ok=True)
+
+
+def _fail_on_issues(root: Path, denylist: Sequence[str] = ()) -> None:
+    issues = validate_repo(root, denylist)
+    if issues:
+        raise BootstrapError("validation failed:\n" + "\n".join(str(i) for i in issues))
+
+
+def create_shared(dest: Path, *, version: str = "1.0.0", use_git: bool = False) -> Path:
+    if not semver(version):
+        raise BootstrapError(f"'{version}' is not a semantic version")
+    _copy_template("shared-brain", dest)
+    (dest / "VERSION").write_text(version + "\n", encoding="utf-8")
+    gindex.write_index(dest)
+    _fail_on_issues(dest)
+    if use_git:
+        init_repo(dest, f"chore: create shared brain {version}")
+        git(dest, "tag", "-a", f"v{version}", "-m", f"Shared brain {version}")
+    return dest
+
+
+def create_review(dest: Path, *, use_git: bool = False) -> Path:
+    _copy_template("review-runner", dest)
+    (dest / "clients").mkdir(exist_ok=True)
+    if use_git:
+        init_repo(dest, "chore: create personal GTM home")
+    return dest
+
+
+def client_document(
+    client_id: str,
+    display_name: str,
+    *,
+    secret_ref: str,
+    owners: Sequence[str],
+    aliases: Sequence[str] = (),
+    domains: Sequence[str] = (),
+    verticals: Sequence[str] = (),
+    personas: Sequence[str] = (),
+    company_sizes: Sequence[str] = (),
+    geos: Sequence[str] = (),
+    offer_type: str | None = None,
+    channels: Sequence[str] = ("email",),
+    retention_days: int = 730,
+    status: str = "active",
+) -> dict[str, Any]:
+    if not ID_RE.match(client_id):
+        raise BootstrapError(f"invalid company id '{client_id}' (lowercase letters, digits, hyphens)")
+    if not anonymize.is_valid_secret_ref(secret_ref):
+        raise BootstrapError("secret_ref must be op://, vault:<path>#<field>, env:VAR or keychain:<item>")
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "id": client_id,
+        "display_name": display_name,
+        "aliases": sorted(set(aliases)),
+        "domains": sorted({d.lower() for d in domains}),
+        "segment": {
+            "verticals": list(dict.fromkeys(verticals)),
+            "company_sizes": list(dict.fromkeys(company_sizes)),
+            "personas": list(dict.fromkeys(personas)),
+            "geos": list(dict.fromkeys(geos)),
+        },
+        "channels": list(dict.fromkeys(channels)),
+        "connectors": {"sending": {"secret_ref": secret_ref}},
+        "crm": {"system": "none", "attribution_enabled": False},
+        "owners": list(dict.fromkeys(owners)),
+        "data_retention_days": retention_days,
+        "status": status,
+    }
+    if offer_type:
+        doc["offer_type"] = offer_type
+    errors = schema_validate("client", doc)
+    if errors:
+        raise BootstrapError("client.json would be invalid: " + "; ".join(errors))
+    return doc
+
+
+def install_shared_copy(workspace: Path, shared_src: Path, version: str | None = None) -> str:
+    """(Re)create `workspace/shared` from the brain at `version` (default: its latest release)."""
+    dest = workspace / "shared"
+    if is_repo(shared_src):
+        tag = f"v{version}" if version else latest_tag(shared_src)
+        if not tag:
+            raise BootstrapError(f"{shared_src} has no release tags (v1.0.0, ...)")
+        if dest.exists():
+            if not is_repo(dest):
+                raise BootstrapError(f"{dest} exists and is not a git clone; move it aside first")
+            git(dest, "fetch", "-q", "--tags", "origin")
+            git(dest, "checkout", "-q", "--detach", tag)
+        else:
+            git(workspace, "clone", "-q", "--no-hardlinks", str(shared_src.resolve()), "shared")
+            git(dest, "checkout", "-q", "--detach", tag)
+        pinned = tag.lstrip("v")
+    else:
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(shared_src, dest, ignore=shutil.ignore_patterns(".git"))
+        pinned = (dest / "VERSION").read_text(encoding="utf-8").strip()
+    (workspace / SHARED_VERSION_FILE).write_text(pinned + "\n", encoding="utf-8")
+    return pinned
+
+
+def create_client(
+    dest: Path,
+    doc: dict[str, Any],
+    *,
+    shared_src: Path | None = None,
+    use_git: bool = False,
+    denylist: Sequence[str] = (),
+) -> Path:
+    _copy_template("client-repo", dest)
+    claude_md = dest / "CLAUDE.md"
+    claude_md.write_text(
+        claude_md.read_text(encoding="utf-8")
+        .replace("{{display_name}}", doc["display_name"])
+        .replace("{{client_id}}", doc["id"]),
+        encoding="utf-8",
+    )
+    (dest / "client.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if shared_src is not None:
+        install_shared_copy(dest, shared_src)
+    gindex.write_index(dest)
+    _fail_on_issues(dest, denylist)
+    if use_git:
+        init_repo(dest, "chore: set up GTM workspace")
+    return dest
+
+
+def register(
+    review: Path, doc: dict[str, Any], *, repo: str, share_lessons: bool = False, salt: str | None = None
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": doc["id"],
+        "display_name": doc["display_name"],
+        "aliases": doc.get("aliases", []),
+        "domains": doc.get("domains", []),
+        "repo": repo,
+        "owners": doc["owners"],
+        "status": "active",
+        "share_lessons": share_lessons,
+        "client_ref": anonymize.client_ref(doc["id"], salt),
+    }
+    return registry.add(review, entry)
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+
+
+def _csv(values: Sequence[str] | None) -> list[str]:
+    out: list[str] = []
+    for v in values or []:
+        out.extend(p.strip() for p in v.split(",") if p.strip())
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="bootstrap.py", description="Create GTM repositories from templates.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("shared", help="create a shared brain")
+    p.add_argument("dest", type=Path)
+    p.add_argument("--version", default="1.0.0")
+    p.add_argument("--git", action="store_true")
+
+    p = sub.add_parser("review", help="create the personal review workspace")
+    p.add_argument("dest", type=Path)
+    p.add_argument("--git", action="store_true")
+
+    p = sub.add_parser("client", help="create a company workspace")
+    p.add_argument("dest", type=Path)
+    p.add_argument("--id", required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--secret-ref", required=True)
+    p.add_argument("--owner", action="append", required=True)
+    for flag in ("alias", "domain", "vertical", "persona", "company-size", "geo", "channel"):
+        p.add_argument(f"--{flag}", action="append", help="repeatable; commas also split")
+    p.add_argument("--offer-type")
+    p.add_argument("--retention-days", type=int, default=730)
+    p.add_argument("--shared", type=Path, help="shared brain to copy into shared/")
+    p.add_argument("--registry", type=Path, help="registry used as the identity denylist")
+    p.add_argument("--git", action="store_true")
+
+    p = sub.add_parser("register", help="add a company workspace to the registry")
+    p.add_argument("review", type=Path)
+    p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--repo", required=True, help="<owner>/gtm-client-<id>")
+    p.add_argument("--share-lessons", action="store_true")
+
+    p = sub.add_parser("sync", help="refresh a workspace's shared/ copy")
+    p.add_argument("workspace", type=Path)
+    p.add_argument("--shared", type=Path, required=True)
+    p.add_argument("--version")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "shared":
+            create_shared(args.dest, version=args.version, use_git=args.git)
+        elif args.cmd == "review":
+            create_review(args.dest, use_git=args.git)
+        elif args.cmd == "client":
+            doc = client_document(
+                args.id,
+                args.name,
+                secret_ref=args.secret_ref,
+                owners=_csv(args.owner),
+                aliases=_csv(args.alias),
+                domains=_csv(args.domain),
+                verticals=_csv(args.vertical),
+                personas=_csv(args.persona),
+                company_sizes=_csv(args.company_size),
+                geos=_csv(args.geo),
+                offer_type=args.offer_type,
+                channels=_csv(args.channel) or ["email"],
+                retention_days=args.retention_days,
+            )
+            deny: list[str] = []
+            if args.registry and args.registry.is_file():
+                deny = anonymize.denylist_from_registry(json.loads(args.registry.read_text(encoding="utf-8")))
+            create_client(args.dest, doc, shared_src=args.shared, use_git=args.git, denylist=deny)
+        elif args.cmd == "register":
+            doc = json.loads((args.workspace / "client.json").read_text(encoding="utf-8"))
+            entry = register(args.review, doc, repo=args.repo, share_lessons=args.share_lessons)
+            print(entry["client_ref"])
+        elif args.cmd == "sync":
+            print(install_shared_copy(args.workspace, args.shared, args.version))
+    except (BootstrapError, registry.RegistryError, anonymize.AnonymizeError, OSError) as exc:
+        print(f"bootstrap: {exc}", file=sys.stderr)
+        return 2
+    return 0

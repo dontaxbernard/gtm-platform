@@ -1,7 +1,7 @@
 """Remove an offboarded client's evidence from the shared brain (spec §9.4 step 3).
 
-Runs in the operator's personal gtm-review workspace, which holds `GTM_REF_SALT`, so the company's
-`client_ref` can be computed (`gtm offboard <id>`, then `/gtm:offboard-client`). For every shared
+Runs against the operator's personal gtm-review workspace. Each company's `client_ref` is recorded in
+the registry at onboarding, so no salt is needed (`gtm offboard <id>` runs `offboard_company`). For every shared
 lesson, pattern and anti-pattern it drops that client's evidence, recomputes the effect range, and
 demotes entries that no longer meet the promotion bar:
 
@@ -16,7 +16,10 @@ The summary contains `client_ref` only, never the client's identity.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import secrets
+import shutil
 import sys
 from collections.abc import Sequence
 from datetime import date
@@ -25,7 +28,8 @@ from typing import Any
 
 import yaml
 
-from gtm import anonymize, promotion
+from gtm import anonymize, leaks, promotion, registry, release
+from gtm.bootstrap import BootstrapError, commit_all, git, is_repo
 from gtm.config import load_config
 from gtm.index import write_index
 from gtm.util import read_frontmatter, utcnow, write_frontmatter
@@ -173,4 +177,259 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.summary_md:
         args.summary_md.write_text(md, encoding="utf-8")
     print(md, end="")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# Whole-company offboarding (`gtm offboard <id>`, personal topology D16)
+# --------------------------------------------------------------------------- #
+
+
+def _company_ref(entry: dict[str, Any]) -> str:
+    ref = entry.get("client_ref")
+    if isinstance(ref, str) and ref:
+        return ref
+    try:
+        return anonymize.client_ref(str(entry["id"]))
+    except anonymize.AnonymizeError as exc:
+        raise OffboardError(
+            f"the registry entry for '{entry['id']}' has no client_ref and GTM_REF_SALT is not set"
+        ) from exc
+
+
+def workspace_warnings(workspace: Path) -> list[str]:
+    """Reasons deleting the local workspace could lose work the company should keep."""
+    if not workspace.exists():
+        return []
+    if not is_repo(workspace):
+        return ["the workspace is not a git repository, so nothing in it has been pushed to the company"]
+    warnings = []
+    if git(workspace, "status", "--porcelain"):
+        warnings.append("the workspace has uncommitted changes")
+    try:
+        ahead = git(workspace, "rev-list", "--count", "@{upstream}..HEAD")
+    except BootstrapError:
+        warnings.append("the workspace has no upstream on the company's GitHub, so its history exists only here")
+    else:
+        if ahead != "0":
+            warnings.append(f"the workspace has {ahead} commit(s) not pushed to the company's repo")
+    return warnings
+
+
+def plan_company(review: Path, client_id: str, workspace: Path | None = None) -> dict[str, Any]:
+    entry = registry.get(review, client_id)
+    if entry is None:
+        raise OffboardError(f"'{client_id}' is not in {registry.path_for(review)}")
+    secret_ref = None
+    if workspace is not None and (workspace / "client.json").is_file():
+        doc = json.loads((workspace / "client.json").read_text(encoding="utf-8"))
+        secret_ref = ((doc.get("connectors") or {}).get("sending") or {}).get("secret_ref")
+    return {
+        "client_id": client_id,
+        "display_name": entry.get("display_name"),
+        "client_ref": _company_ref(entry),
+        "status": entry.get("status"),
+        "share_lessons": bool(entry.get("share_lessons")),
+        "secret_ref": secret_ref,
+        "workspace": workspace.as_posix() if workspace else None,
+        "workspace_exists": bool(workspace and workspace.exists()),
+        "warnings": workspace_warnings(workspace) if workspace else [],
+    }
+
+
+def _plugin_state_files(plugin_data: Path, client_id: str) -> list[Path]:
+    refs = set()
+    salt_file = plugin_data / "ref-salt"
+    if salt_file.is_file():
+        refs.add(anonymize.client_ref(client_id, salt_file.read_text(encoding="utf-8").strip()))
+    with contextlib.suppress(anonymize.AnonymizeError):
+        refs.add(anonymize.client_ref(client_id))
+    return [plugin_data / d / f"{r}.json" for d in ("workflow", "nudge") for r in sorted(refs)]
+
+
+def _write_review_log(shared: Path, summary: dict[str, Any], mode: str, today: date) -> Path:
+    path = shared / "review-log" / f"offboarding-{today.isoformat()}-{secrets.token_hex(2)}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"# Offboarding ({today.isoformat()})",
+        "",
+        f"- client_ref: `{summary['client_ref']}`",
+        f"- Evidence: {mode}",
+        f"- Entries changed: {summary['entries_changed']}; demoted: {summary['entries_demoted']}; "
+        f"playbooks changed: {summary['playbooks_changed']}",
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def offboard_company(
+    review: Path,
+    client_id: str,
+    *,
+    workspace: Path | None = None,
+    keep_lessons: bool = False,
+    key_status: str = "not-applicable",
+    plugin_data: Path | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Withdraw the company's evidence (default), delete local copies, deactivate it, and return a receipt."""
+    today = today or utcnow().date()
+    plan = plan_company(review, client_id, workspace)
+    entry = registry.get(review, client_id) or {}
+    ref = plan["client_ref"]
+    if keep_lessons and not plan["share_lessons"]:
+        raise OffboardError(
+            f"'{client_id}' never opted in to sharing lessons, so its lessons can't be kept; run without --keep-lessons"
+        )
+    if workspace is not None and workspace.exists():
+        found = json.loads((workspace / "client.json").read_text(encoding="utf-8")).get("id")
+        if found != client_id:
+            raise OffboardError(f"{workspace} belongs to '{found}', not '{client_id}'")
+
+    shared = review / "shared"
+    if not (shared / "config" / "gtm.json").is_file():
+        raise OffboardError(f"no shared brain at {shared}")
+    mode = "kept (company opted in to sharing)" if keep_lessons else "withdrawn"
+    if keep_lessons:
+        summary = {
+            "client_ref": ref,
+            "entries_changed": 0,
+            "entries_demoted": 0,
+            "playbooks_changed": 0,
+            "entries": [],
+            "playbooks": [],
+        }
+    else:
+        summary = remove_client(shared, ref, today)
+    _write_review_log(shared, summary, mode, today)
+    version = None
+    if summary["entries_changed"] or summary["playbooks_changed"]:
+        version = release.release(
+            shared,
+            "patch",
+            [f"Withdrew evidence for offboarded company `{ref}`."],
+            today,
+            commit_message=f"offboard: withdraw evidence for {ref}",
+        )
+    else:
+        write_index(shared)
+        if is_repo(shared):
+            commit_all(shared, f"offboard: record offboarding of {ref}")
+
+    company_terms = anonymize.denylist_from_clients([entry])
+    findings = [i for i in leaks.scan(shared, company_terms) if i.rule == "identity"]
+
+    workspace_deleted = False
+    if workspace is not None and workspace.exists():
+        shutil.rmtree(workspace)
+        workspace_deleted = True
+    state_removed = 0
+    if plugin_data is not None:
+        for path in _plugin_state_files(plugin_data, client_id):
+            if path.is_file():
+                path.unlink()
+                state_removed += 1
+
+    registry.update(review, client_id, status="inactive", share_lessons=False)
+    receipt: dict[str, Any] = {
+        "date": today.isoformat(),
+        "client_id": client_id,
+        "display_name": plan["display_name"],
+        "client_ref": ref,
+        "lessons": mode,
+        "entries_changed": summary["entries_changed"],
+        "entries_demoted": summary["entries_demoted"],
+        "playbooks_changed": summary["playbooks_changed"],
+        "shared_brain_version": version or release.current_version(shared),
+        "identity_findings_in_shared_brain": len(findings),
+        "workspace_deleted": workspace_deleted,
+        "workspace": plan["workspace"],
+        "plugin_state_files_removed": state_removed,
+        "sending_key": key_status,
+        "registry_status": "inactive",
+    }
+    receipt_path = review / "offboarding" / f"{today.isoformat()}-{client_id}.md"
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    receipt_path.write_text(render_receipt(receipt), encoding="utf-8")
+    receipt["receipt_path"] = receipt_path.as_posix()
+    if is_repo(review):
+        commit_all(review, f"offboard: {client_id}")
+    return receipt
+
+
+KEY_STATUS_TEXT = {
+    "removed": "deleted from your keychain",
+    "manual": "stored in your password manager: delete that item, and ask the company to revoke the key",
+    "missing": "not found in your keychain (nothing to delete)",
+    "not-applicable": "no key on record",
+}
+
+
+def _count(n: int, singular: str, plural: str | None = None) -> str:
+    return f"{n} {singular if n == 1 else plural or singular + 's'}"
+
+
+def render_receipt(r: dict[str, Any]) -> str:
+    lessons = (
+        f"withdrawn from the shared brain ({_count(r['entries_changed'], 'entry', 'entries')} changed, "
+        f"{r['entries_demoted']} demoted, {_count(r['playbooks_changed'], 'playbook')} updated; "
+        f"shared brain now at {r['shared_brain_version']})"
+        if r["lessons"] == "withdrawn"
+        else "kept in anonymized form, as the company agreed (lesson sharing was opted in)"
+    )
+    scan = (
+        "none of the company's names or domains appear in the shared brain"
+        if r["identity_findings_in_shared_brain"] == 0
+        else f"{r['identity_findings_in_shared_brain']} mention(s) of the company found in the shared brain: "
+        "run `gtm validate` on it and remove them"
+    )
+    workspace = (
+        f"deleted from this computer ({r['workspace']})"
+        if r["workspace_deleted"]
+        else "not on this computer (nothing to delete)"
+    )
+    lines = [
+        f"# Offboarding receipt: {r['display_name']} ({r['date']})",
+        "",
+        f"- Company id: `{r['client_id']}` (anonymous reference `{r['client_ref']}`)",
+        f"- Lessons and evidence: {lessons}",
+        f"- Leak check: {scan}",
+        f"- Local workspace: {workspace}",
+        f"- Sending API key: {KEY_STATUS_TEXT.get(r['sending_key'], r['sending_key'])}",
+        f"- Local session state: {_count(r['plugin_state_files_removed'], 'file')} removed",
+        "- Registry: marked inactive; the company's names stay on the blocklist so they can never be written "
+        "into the shared brain",
+        "",
+        "Anything pushed to the company's own GitHub stays with the company.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def company_main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="offboard_company.py", description="Offboard a company you are leaving.")
+    ap.add_argument("action", choices=("plan", "run"))
+    ap.add_argument("--review", type=Path, required=True, help="your gtm-review workspace")
+    ap.add_argument("--client-id", required=True)
+    ap.add_argument("--workspace", type=Path, help="the company's local workspace, deleted on run")
+    ap.add_argument("--keep-lessons", action="store_true")
+    ap.add_argument("--key-status", choices=sorted(KEY_STATUS_TEXT), default="not-applicable")
+    ap.add_argument("--plugin-data", type=Path)
+    args = ap.parse_args(argv)
+    try:
+        if args.action == "plan":
+            print(json.dumps(plan_company(args.review, args.client_id, args.workspace), indent=2))
+            return 0
+        receipt = offboard_company(
+            args.review,
+            args.client_id,
+            workspace=args.workspace,
+            keep_lessons=args.keep_lessons,
+            key_status=args.key_status,
+            plugin_data=args.plugin_data,
+        )
+    except (OffboardError, registry.RegistryError, BootstrapError, release.ReleaseError, OSError) as exc:
+        print(f"offboard: {exc}", file=sys.stderr)
+        return 2
+    print(render_receipt(receipt), end="")
+    print(f"\nReceipt saved to {receipt['receipt_path']}")
     return 0

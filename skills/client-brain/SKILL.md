@@ -24,7 +24,7 @@ Each client has a private repository (`gtm-client-<id>`). This session is scoped
 | `winners/`, `anti-patterns/` | Promoted results with mechanisms | `scripts/new_entry.py promote-winner` / `log-anti-pattern` |
 | `playbooks/<channel>/`, `bodies/` | Normalized sequences from the connector | `/gtm:sending` normalization |
 | `index.json` | Generated catalogue | `scripts/build_index.py` only |
-| `shared/` | Shared brain submodule (read-only) | Weekly review release |
+| `shared/` | Local, read-only copy of the shared brain (not committed) | `gtm sync` |
 
 ## Before writing copy or strategy
 

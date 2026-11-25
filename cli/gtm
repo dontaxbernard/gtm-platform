@@ -1,18 +1,31 @@
 #!/usr/bin/env bash
-# gtm: operator CLI for the GTM Brain Platform (spec §7).
+# gtm: operator CLI for the GTM Brain Platform (spec §7, personal topology D16).
 #
 # Lives in cli/, not bin/ (decision D1): a plugin's top-level bin/ goes on Claude's Bash PATH and
 # claude.ai/Cowork refuse to install such a plugin. Install it on your PATH with cli/install.sh.
 #
-# Secrets: the Sending key is resolved from client.json's secret_ref into the environment of the
-# Claude process only. It is never echoed, logged or written to disk.
+# Layout (all local, under $GTM_HOME, default ~/gtm):
+#   gtm-review/                    your private home: registry/clients.json, offboarding/ receipts
+#   gtm-review/shared/             your shared brain (its own git repo; never committed to gtm-review)
+#   gtm-review/clients/gtm-client-<id>/   one company's workspace (its own git repo, pushed to the
+#                                  company's GitHub; never committed to gtm-review)
+#
+# Secrets: Sending keys and the client_ref salt live in the macOS Keychain, the Linux Secret
+# Service, 1Password, Vault or an environment variable. A key is resolved into the environment of
+# the Claude process only. It is never echoed, logged, passed as a command-line argument or written
+# to disk.
 set -euo pipefail
 
 GTM_ROOT="$(cd "$(dirname "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")/.." && pwd)"
 VERSION="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$GTM_ROOT/.claude-plugin/plugin.json")"
-CLIENTS_DIR="${GTM_CLIENTS_DIR:-$HOME/gtm/clients}"
-REVIEW_DIR="${GTM_REVIEW_DIR:-$HOME/gtm/gtm-review}"
+GTM_HOME="${GTM_HOME:-$HOME/gtm}"
+REVIEW_DIR="${GTM_REVIEW_DIR:-$GTM_HOME/gtm-review}"
+SHARED_DIR="$REVIEW_DIR/shared"
+CLIENTS_DIR="${GTM_CLIENTS_DIR:-$REVIEW_DIR/clients}"
+SALT_REF="${GTM_REF_SALT_REF:-keychain:gtm-ref-salt}"
 CLAUDE_BIN="${GTM_CLAUDE_BIN:-claude}"
+PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-$HOME/.claude/plugins/data/gtm-gtm-platform}"
+SCRIPTS="$GTM_ROOT/scripts"
 
 die() { printf 'gtm: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'gtm: warning: %s\n' "$*" >&2; }
@@ -24,37 +37,111 @@ gtm ${VERSION}: operator CLI for the GTM Brain Platform
 
 Usage: gtm <command> [args]
 
-  start <client-id>   Open a Claude Code session in the client workspace with that client's
-                      Sending key in the session environment only (runs pre-flight first)
-  status [client-id]  Active client, open experiments, shared-brain version gap, lesson warnings
-  validate [dir]      validate.py + build_index.py --check + scan_leaks.py (+ tests in the platform repo)
-  offboard <client-id>
-                      Open /gtm:offboard-client in your gtm-review workspace for a company you are
-                      leaving (resolves GTM_REF_SALT from GTM_REF_SALT_REF for evidence removal)
-  version             Print the platform version
-  help                Show this help
+  onboard <company-id>    Set up a new company in one step: asks for its name, domains and Sending
+                          API key (stored in your keychain), creates its workspace, registers it with
+                          lesson sharing off, and optionally creates its private GitHub repo
+  start <company-id>      Open Claude Code in that company's workspace with its key loaded for this
+                          session only (runs pre-flight checks first)
+  key <company-id>        Add or replace the company's Sending key (--remove deletes it)
+  offboard <company-id>   Leaving a company: withdraws its lessons from your shared brain, deletes its
+                          key and your local copy of its data, and prints a removal receipt
+  sync [company-id]       Update the workspace's copy of your shared brain to the latest release
+  status [company-id]     Active company, open experiments, shared-brain version gap, lesson warnings
+  validate [dir]          validate.py + build_index.py --check + scan_leaks.py (+ tests in gtm-platform)
+  setup                   Create your personal home and shared brain (onboard runs it when needed)
+  version                 Print the platform version
+  help                    Show this help
+
+onboard options: --name NAME  --domain D (repeatable)  --alias A (repeatable)  --owner @handle
+                 --secret-ref REF (use a 1Password/Vault/env reference instead of the keychain)
+                 --share-lessons  --github ORG  --no-interview  --yes
+offboard options: --keep-lessons (only for companies that opted in to sharing)  --yes
 
 Environment:
-  GTM_CLIENTS_DIR     Where client workspaces live (default ~/gtm/clients; each is gtm-client-<id>)
-  GTM_REVIEW_DIR      Your personal review workspace (default ~/gtm/gtm-review)
-  GTM_REF_SALT_REF    secret_ref (op://, vault: or env:) of the salt that computes client_ref
+  GTM_HOME            Root of your local GTM files (default ~/gtm)
+  GTM_REVIEW_DIR      Your personal home (default \$GTM_HOME/gtm-review)
+  GTM_CLIENTS_DIR     Where company workspaces live (default \$GTM_REVIEW_DIR/clients)
+  GTM_REF_SALT_REF    Where the client_ref salt is stored (default keychain:gtm-ref-salt)
   GTM_OPERATOR        Your GitHub handle for audit lines (default: from gh or git config)
 USAGE
 }
 
-valid_id() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || die "invalid client id '$1' (lowercase letters, digits, hyphens)"; }
+valid_id() { [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 63 ]] || die "invalid company id '$1' (lowercase letters, digits, single hyphens)"; }
 
 client_dir() { printf '%s/gtm-client-%s' "$CLIENTS_DIR" "$1"; }
 
-# Print one field of client.json (dotted path); empty if absent.
-client_field() {
+# Print one field of a JSON file (dotted path); empty if absent.
+json_field() {
   python3 - "$1" "$2" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 for part in sys.argv[2].split("."):
     data = data.get(part) if isinstance(data, dict) else None
+if isinstance(data, bool):
+    data = "true" if data else ""
 print("" if data is None else data)
 PY
+}
+client_field() { json_field "$@"; }
+
+# Print one field of a company's registry entry; empty if absent.
+registry_field() {
+  [[ -f "$REVIEW_DIR/registry/clients.json" ]] || return 0
+  python3 - "$REVIEW_DIR/registry/clients.json" "$1" "$2" <<'PY'
+import json, sys
+for c in json.load(open(sys.argv[1])).get("clients", []):
+    if c.get("id") == sys.argv[2]:
+        v = c.get(sys.argv[3])
+        print("true" if v is True else "" if v in (None, False) else v)
+PY
+}
+
+# --------------------------------------------------------------------------- #
+# Keychain (macOS Keychain via `security`, Linux Secret Service via `secret-tool`)
+# --------------------------------------------------------------------------- #
+keychain_backend() {
+  if [[ -n "${GTM_KEYCHAIN_BACKEND:-}" ]]; then printf '%s' "$GTM_KEYCHAIN_BACKEND"; return; fi
+  if [[ "$(uname -s)" == Darwin ]] && command -v security >/dev/null; then printf macos
+  elif command -v secret-tool >/dev/null; then printf secret-service
+  else printf none; fi
+}
+
+valid_item() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid keychain item name '$1'"; }
+
+keychain_store() {  # $1 = item; the secret is read from the variable named by $2 (never argv)
+  local item="$1" secret="${!2}"
+  valid_item "$item"
+  [[ "$secret" =~ ^[A-Za-z0-9._~+/=:-]+$ ]] || die "that key has unexpected characters; paste only the key itself"
+  case "$(keychain_backend)" in
+    macos)
+      # `security -i` reads the command from stdin, so the key never appears in the process list.
+      printf 'add-generic-password -U -a gtm -s "%s" -l "%s" -w "%s"\n' "$item" "gtm $item" "$secret" \
+        | security -i >/dev/null || die "could not save $item to the macOS Keychain" ;;
+    secret-service)
+      printf '%s' "$secret" | secret-tool store --label="gtm $item" service gtm account "$item" \
+        || die "could not save $item to the Secret Service keyring" ;;
+    *) die "no keychain found (macOS Keychain or Linux secret-tool); pass --secret-ref op://... instead" ;;
+  esac
+}
+
+keychain_read() {  # prints the secret on stdout for capture only
+  local item="$1"; valid_item "$item"
+  case "$(keychain_backend)" in
+    macos) security find-generic-password -a gtm -s "$item" -w 2>/dev/null ;;
+    secret-service) secret-tool lookup service gtm account "$item" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+keychain_delete() {  # returns 0 if an item was deleted
+  local item="$1"; valid_item "$item"
+  case "$(keychain_backend)" in
+    macos) security delete-generic-password -a gtm -s "$item" >/dev/null 2>&1 ;;
+    secret-service)
+      keychain_read "$item" >/dev/null || return 1
+      secret-tool clear service gtm account "$item" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
 }
 
 resolve_secret() {  # $1 = secret_ref; prints the secret on stdout for capture only
@@ -74,8 +161,15 @@ resolve_secret() {  # $1 = secret_ref; prints the secret on stdout for capture o
       [[ "$var" =~ ^[A-Z_][A-Z0-9_]*$ ]] || die "env secret_ref must name an environment variable"
       [[ -n "${!var:-}" ]] || die "secret_ref env:$var is not set in this shell"
       printf '%s' "${!var}" ;;
-    *) die "unsupported secret_ref scheme (use op://, vault: or env:)" ;;
+    keychain:*)
+      keychain_read "${ref#keychain:}" || die "no keychain item '${ref#keychain:}' (add it with: gtm key <company-id>)" ;;
+    *) die "unsupported secret_ref scheme (use op://, vault:, env: or keychain:)" ;;
   esac
+}
+
+resolve_salt() {  # prints the client_ref salt
+  if [[ -n "${GTM_REF_SALT:-}" ]]; then printf '%s' "$GTM_REF_SALT"; return; fi
+  resolve_secret "$SALT_REF"
 }
 
 operator_handle() {
@@ -84,6 +178,19 @@ operator_handle() {
   if command -v gh >/dev/null; then login="$(gh api user --jq .login 2>/dev/null || true)"; fi
   [[ -n "$login" ]] || login="$(git config --get github.user 2>/dev/null || true)"
   if [[ -n "$login" ]]; then printf '@%s' "${login#@}"; else printf 'unknown'; fi
+}
+
+ask() {  # ask <prompt> <default>: prints the answer (default on empty input or EOF)
+  local answer=""
+  printf '%s ' "$1" >&2
+  IFS= read -r answer || true
+  printf '%s' "${answer:-$2}"
+}
+
+confirm() {  # confirm <prompt> <y|n default>
+  local answer
+  answer="$(ask "$1" "$2")"
+  [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
 version_ge() {  # version_ge A B: true if A >= B
@@ -98,48 +205,307 @@ sys.exit(0 if v(sys.argv[1]) >= v(sys.argv[2]) else 1)
 PY
 }
 
+# --------------------------------------------------------------------------- #
+# start / pre-flight
+# --------------------------------------------------------------------------- #
 preflight() {  # $1 = workspace
-  local dir="$1" min
+  local dir="$1" min id
+  id="$(client_field "$dir/client.json" id)"
   min="$(client_field "$dir/client.json" min_plugin_version)"
   if [[ -n "$min" ]] && ! version_ge "$VERSION" "$min"; then
-    die "client requires gtm plugin >= $min; this platform is $VERSION (update gtm-platform and the plugin)"
+    die "this company requires gtm plugin >= $min; this platform is $VERSION (update gtm-platform and the plugin)"
   fi
-  [[ -f "$dir/shared/VERSION" ]] || die "shared/ submodule is not initialized: cd $dir && git submodule update --init"
-  if ! python3 "$GTM_ROOT/scripts/build_index.py" --root "$dir" --check >/dev/null 2>&1; then
-    die "index.json is stale: python3 $GTM_ROOT/scripts/build_index.py --root $dir"
+  [[ -f "$dir/shared/VERSION" ]] || die "the workspace has no copy of your shared brain: run gtm sync $id"
+  if [[ -d "$dir/shared/.git" ]]; then  # learn about new releases (local only) so SessionStart can report the gap
+    git -C "$dir/shared" fetch -q --tags origin >/dev/null 2>&1 || true
+  fi
+  if ! python3 "$SCRIPTS/build_index.py" --root "$dir" --check >/dev/null 2>&1; then
+    die "index.json is stale: python3 $SCRIPTS/build_index.py --root $dir"
   fi
   if git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 && [[ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ]]; then
     warn "working tree has uncommitted changes"
   fi
 }
 
-cmd_start() {
-  [[ $# -eq 1 ]] || die "usage: gtm start <client-id>"
-  local id="$1"; valid_id "$id"
-  local dir; dir="$(client_dir "$id")"
-  [[ -d "$dir" ]] || die "no workspace at $dir (clone gtm-client-$id there, or set GTM_CLIENTS_DIR)"
-  [[ -f "$dir/client.json" ]] || die "$dir has no client.json"
-  local file_id status ref
-  file_id="$(client_field "$dir/client.json" id)"
-  [[ "$file_id" == "$id" ]] || die "client.json id is '$file_id', expected '$id'"
-  status="$(client_field "$dir/client.json" status)"
-  [[ "$status" == "active" ]] || die "client $id is '$status', not active"
+launch_claude() {  # launch_claude <workspace> [prompt]: resolve the key, then exec Claude Code there
+  local dir="$1" id ref key operator
+  id="$(client_field "$dir/client.json" id)"
   ref="$(client_field "$dir/client.json" connectors.sending.secret_ref)"
   [[ -n "$ref" ]] || die "client.json has no connectors.sending.secret_ref"
-
   preflight "$dir"
-  local key
-  key="$(resolve_secret "$ref")" || die "could not resolve the Sending secret_ref for $id"
-  [[ -n "$key" ]] || die "the Sending secret_ref for $id resolved to an empty value"
-
-  local operator; operator="$(operator_handle)"
+  key="$(resolve_secret "$ref")" || die "could not resolve the Sending key for $id"
+  [[ -n "$key" ]] || die "the Sending key for $id is empty (replace it with: gtm key $id)"
+  operator="$(operator_handle)"
   info "starting Claude Code for $id as $operator (plugin $VERSION)"
   cd "$dir"
-  # One client per session: the key exists only in this process environment.
-  unset GTM_MODE
+  # One company per session: the key exists only in this process environment.
+  unset GTM_MODE GTM_REF_SALT
+  if [[ $# -ge 2 ]]; then
+    SENDING_API_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "$2"
+  fi
   SENDING_API_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN"
 }
 
+workspace_for() {  # workspace_for <id>: validated workspace path
+  local id="$1" dir file_id status
+  valid_id "$id"
+  dir="$(client_dir "$id")"
+  [[ -d "$dir" ]] || die "no workspace at $dir (set one up with: gtm onboard $id)"
+  [[ -f "$dir/client.json" ]] || die "$dir has no client.json"
+  file_id="$(client_field "$dir/client.json" id)"
+  [[ "$file_id" == "$id" ]] || die "client.json id is '$file_id', expected '$id'"
+  status="$(client_field "$dir/client.json" status)"
+  [[ "$status" == "active" ]] || die "company $id is '$status', not active"
+  printf '%s' "$dir"
+}
+
+cmd_start() {
+  [[ $# -eq 1 ]] || die "usage: gtm start <company-id>"
+  local dir; dir="$(workspace_for "$1")"
+  launch_claude "$dir"
+}
+
+# --------------------------------------------------------------------------- #
+# setup / onboard / key / sync
+# --------------------------------------------------------------------------- #
+cmd_setup() {
+  local quiet="${1:-}"
+  mkdir -p "$GTM_HOME"
+  if [[ ! -d "$REVIEW_DIR" ]]; then
+    python3 "$SCRIPTS/bootstrap.py" review "$REVIEW_DIR" --git || die "could not create $REVIEW_DIR"
+    info "created your personal home at $REVIEW_DIR"
+  fi
+  if [[ ! -d "$SHARED_DIR" ]]; then
+    python3 "$SCRIPTS/bootstrap.py" shared "$SHARED_DIR" --git || die "could not create $SHARED_DIR"
+    info "created your shared brain at $SHARED_DIR (v1.0.0)"
+  fi
+  mkdir -p "$CLIENTS_DIR"
+  if [[ -z "${GTM_REF_SALT:-}" ]] && ! (resolve_salt) >/dev/null 2>&1; then
+    [[ "$SALT_REF" == keychain:* ]] || die "cannot read the client_ref salt from $SALT_REF"
+    local salt
+    salt="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    keychain_store "${SALT_REF#keychain:}" salt
+    info "stored a new anonymization salt in your keychain (${SALT_REF#keychain:}); keep a copy in your password manager"
+  fi
+  [[ -n "$quiet" ]] || info "ready: $REVIEW_DIR (registry), $SHARED_DIR (shared brain), $CLIENTS_DIR (company workspaces)"
+}
+
+cmd_onboard() {
+  local id="" name="" owner="" secret_ref="" github="" share="" interview=1 yes=""
+  local -a domains=() aliases=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name) name="${2:?--name needs a value}"; shift 2 ;;
+      --domain) domains+=("${2:?--domain needs a value}"); shift 2 ;;
+      --alias) aliases+=("${2:?--alias needs a value}"); shift 2 ;;
+      --owner) owner="${2:?--owner needs a value}"; shift 2 ;;
+      --secret-ref) secret_ref="${2:?--secret-ref needs a value}"; shift 2 ;;
+      --github) github="${2:?--github needs an organization or user}"; shift 2 ;;
+      --share-lessons) share=1; shift ;;
+      --no-interview) interview=""; shift ;;
+      --yes|-y) yes=1; shift ;;
+      -*) die "unknown option $1 (see gtm help)" ;;
+      *) [[ -z "$id" ]] || die "usage: gtm onboard <company-id> [options]"; id="$1"; shift ;;
+    esac
+  done
+  [[ -n "$id" ]] || die "usage: gtm onboard <company-id> [options]"
+  valid_id "$id"
+  [[ -z "$github" || "$github" =~ ^[A-Za-z0-9_.-]+$ ]] || die "invalid GitHub organization '$github'"
+  local dir; dir="$(client_dir "$id")"
+  [[ ! -e "$dir" ]] || die "$dir already exists"
+  local reg_status; reg_status="$(registry_field "$id" status)"
+  [[ -z "$reg_status" || "$reg_status" == inactive ]] || die "$id is already registered ($reg_status)"
+
+  cmd_setup quiet
+  if [[ -z "$name" ]]; then
+    local default_name
+    default_name="$(python3 -c 'import sys; print(" ".join(w.capitalize() for w in sys.argv[1].split("-")))' "$id")"
+    if [[ -n "$yes" ]]; then name="$default_name"; else name="$(ask "Company name [$default_name]:" "$default_name")"; fi
+  fi
+  if [[ ${#domains[@]} -eq 0 && -z "$yes" ]]; then
+    local d; d="$(ask "Company web domains, comma-separated (for example acme.com):" "")"
+    IFS=', ' read -r -a domains <<<"$d" || true
+  fi
+  [[ -n "${domains[*]+${domains[*]}}" ]] || die "at least one company domain is required: it is how the tool keeps the company's name out of your shared brain (--domain acme.com)"
+  [[ -n "$owner" ]] || owner="$(operator_handle)"
+  if [[ "$owner" == unknown ]]; then
+    [[ -z "$yes" ]] || die "pass --owner @your-github-handle"
+    owner="$(ask "Your GitHub handle (for example @you):" "")"
+  fi
+  [[ "$owner" == @* ]] || owner="@$owner"
+  if [[ -z "$share" && -z "$yes" ]]; then
+    if confirm "Let this company's anonymized lessons feed your shared brain? Only if your agreement allows it. [y/N]" n; then share=1; fi
+  fi
+
+  local item="gtm-sending-$id" stored_key=""
+  if [[ -z "$secret_ref" ]]; then
+    secret_ref="keychain:$item"
+    local key=""
+    printf 'Sending API key (input hidden; press Enter to add it later): ' >&2
+    IFS= read -rs key || true
+    printf '\n' >&2
+    if [[ -n "$key" ]]; then
+      keychain_store "$item" key
+      stored_key=1
+      info "saved the Sending key to your keychain ($item)"
+    fi
+    unset key
+  fi
+
+  local salt; salt="$(resolve_salt)" || die "cannot read the client_ref salt ($SALT_REF)"
+  local -a args=(client "$dir" --id "$id" --name "$name" --owner "$owner" --secret-ref "$secret_ref"
+                 --shared "$SHARED_DIR" --registry "$REVIEW_DIR/registry/clients.json" --git)
+  local x
+  for x in ${domains[@]+"${domains[@]}"}; do [[ -n "$x" ]] && args+=(--domain "$x"); done
+  for x in ${aliases[@]+"${aliases[@]}"}; do args+=(--alias "$x"); done
+  if ! python3 "$SCRIPTS/bootstrap.py" "${args[@]}"; then
+    rm -rf "$dir"
+    [[ -z "$stored_key" ]] || keychain_delete "$item" || true
+    die "onboarding stopped; nothing was kept"
+  fi
+  local -a reg=(register "$REVIEW_DIR" --workspace "$dir" --repo "${github:-local}/gtm-client-$id")
+  [[ -z "$share" ]] || reg+=(--share-lessons)
+  if ! GTM_REF_SALT="$salt" python3 "$SCRIPTS/bootstrap.py" "${reg[@]}" >/dev/null; then
+    rm -rf "$dir"
+    [[ -z "$stored_key" ]] || keychain_delete "$item" || true
+    die "could not register $id; nothing was kept"
+  fi
+  if git -C "$REVIEW_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$REVIEW_DIR" add registry/clients.json
+    git -C "$REVIEW_DIR" commit -q --no-verify -m "onboard: $id" || true
+  fi
+  info "onboarded $name: workspace $dir, lesson sharing $([[ -n "$share" ]] && echo on || echo off)"
+
+  if [[ -n "$github" ]]; then
+    local repo="$github/gtm-client-$id"
+    if [[ -n "$yes" ]] || confirm "Create the private GitHub repo $repo and push the workspace? [y/N]" n; then
+      if command -v gh >/dev/null; then
+        gh repo create "$repo" --private --source "$dir" --remote origin --push \
+          || warn "GitHub repo creation failed; retry with: gh repo create $repo --private --source $dir --push"
+      else
+        warn "the gh CLI is not installed; create the repo with: gh repo create $repo --private --source $dir --push"
+      fi
+    fi
+  else
+    info "to back the workspace up on the company's GitHub: gh repo create <company-org>/gtm-client-$id --private --source $dir --push"
+  fi
+
+  if [[ "$secret_ref" == keychain:* && -z "$stored_key" ]]; then
+    info "add the Sending key when you have it: gtm key $id"
+    interview=""
+  fi
+  if [[ -n "$interview" && -z "$yes" ]] && confirm "Run the setup interview now (about 10 minutes)? [Y/n]" y; then
+    launch_claude "$dir" "/gtm:new-client"
+  fi
+  info "next: gtm start $id"
+}
+
+cmd_key() {
+  local id="" remove=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --remove) remove=1; shift ;;
+      -*) die "unknown option $1" ;;
+      *) [[ -z "$id" ]] || die "usage: gtm key <company-id> [--remove]"; id="$1"; shift ;;
+    esac
+  done
+  [[ -n "$id" ]] || die "usage: gtm key <company-id> [--remove]"
+  valid_id "$id"
+  local dir ref; dir="$(client_dir "$id")"
+  [[ -f "$dir/client.json" ]] || die "no workspace for $id (set one up with: gtm onboard $id)"
+  ref="$(client_field "$dir/client.json" connectors.sending.secret_ref)"
+  [[ "$ref" == keychain:* ]] || die "$id's key is stored at $ref; change it there"
+  local item="${ref#keychain:}"
+  if [[ -n "$remove" ]]; then
+    if keychain_delete "$item"; then info "deleted $item from your keychain"; else info "no keychain item $item"; fi
+    return 0
+  fi
+  local key=""
+  printf 'Sending API key for %s (input hidden): ' "$id" >&2
+  IFS= read -rs key || true
+  printf '\n' >&2
+  [[ -n "$key" ]] || die "no key entered"
+  keychain_store "$item" key
+  unset key
+  info "saved the Sending key for $id ($item)"
+}
+
+cmd_sync() {
+  local dir
+  if [[ $# -ge 1 ]]; then valid_id "$1"; dir="$(client_dir "$1")";
+  elif [[ -f "$PWD/client.json" ]]; then dir="$PWD";
+  else die "usage: gtm sync <company-id>"; fi
+  [[ -f "$dir/client.json" ]] || die "no workspace at $dir"
+  [[ -d "$SHARED_DIR" ]] || die "no shared brain at $SHARED_DIR (run gtm setup)"
+  local version
+  version="$(python3 "$SCRIPTS/bootstrap.py" sync "$dir" --shared "$SHARED_DIR")" || die "sync failed"
+  info "shared brain in $dir is now v$version; commit SHARED_VERSION in the workspace to record it"
+}
+
+# --------------------------------------------------------------------------- #
+# offboard
+# --------------------------------------------------------------------------- #
+cmd_offboard() {
+  local id="" keep="" yes=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --keep-lessons) keep=1; shift ;;
+      --yes|-y) yes=1; shift ;;
+      -*) die "unknown option $1 (see gtm help)" ;;
+      *) [[ -z "$id" ]] || die "usage: gtm offboard <company-id> [--keep-lessons] [--yes]"; id="$1"; shift ;;
+    esac
+  done
+  [[ -n "$id" ]] || die "usage: gtm offboard <company-id> [--keep-lessons] [--yes]"
+  valid_id "$id"
+  [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
+  local dir plan; dir="$(client_dir "$id")"
+  plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir")" || exit 1
+  local name status share secret_ref warnings
+  name="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["display_name"])')"
+  status="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
+  share="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin)["share_lessons"] else "")')"
+  secret_ref="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret_ref"] or "")')"
+  warnings="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["warnings"]))')"
+  [[ -z "$keep" || -n "$share" ]] || die "$name never opted in to sharing lessons, so they can't be kept; run without --keep-lessons"
+  [[ "$status" != inactive ]] || warn "$name is already offboarded; running again re-checks and cleans up"
+
+  {
+    printf '\nOffboarding %s (%s) will:\n' "$name" "$id"
+    if [[ -n "$keep" ]]; then printf '  - keep its anonymized lessons in your shared brain (the company opted in)\n'
+    else printf '  - withdraw every lesson and piece of evidence it contributed to your shared brain\n'; fi
+    case "$secret_ref" in
+      keychain:*) printf '  - delete its Sending key from your keychain (%s)\n' "${secret_ref#keychain:}" ;;
+      "") ;;
+      *) printf '  - remind you to delete its key at %s\n' "$secret_ref" ;;
+    esac
+    [[ ! -d "$dir" ]] || printf '  - delete your local copy of its workspace (%s)\n' "$dir"
+    printf '  - mark it inactive in your registry (its names stay blocked from the shared brain)\n'
+    printf 'The company keeps its own workspace repository.\n\n'
+  } >&2
+  if [[ -n "$warnings" ]]; then
+    while IFS= read -r w; do warn "$w"; done <<<"$warnings"
+    printf 'Push anything the company should keep before continuing.\n\n' >&2
+  fi
+  if [[ -z "$yes" ]]; then
+    local typed; typed="$(ask "Type the company id ($id) to confirm:" "")"
+    [[ "$typed" == "$id" ]] || die "not confirmed; nothing was changed"
+  fi
+
+  local key_status="not-applicable"
+  case "$secret_ref" in
+    keychain:*) if keychain_delete "${secret_ref#keychain:}"; then key_status=removed; else key_status=missing; fi ;;
+    "") ;;
+    *) key_status=manual ;;
+  esac
+  local -a run=(run --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --key-status "$key_status"
+                --plugin-data "$PLUGIN_DATA")
+  [[ -z "$keep" ]] || run+=(--keep-lessons)
+  python3 "$SCRIPTS/offboard_company.py" "${run[@]}" || die "offboarding did not finish; fix the error above and run it again"
+}
+
+# --------------------------------------------------------------------------- #
+# status / validate
+# --------------------------------------------------------------------------- #
 cmd_status() {
   local dir
   if [[ $# -ge 1 ]]; then valid_id "$1"; dir="$(client_dir "$1")";
@@ -154,13 +520,20 @@ cmd_validate() {
   local dir="${1:-$PWD}" rc=0
   [[ -d "$dir" ]] || die "no directory $dir"
   dir="$(cd "$dir" && pwd)"
-  local registry=()
-  [[ -f "$dir/registry/clients.json" ]] && registry=(--registry "$dir/registry/clients.json")
-  info "validate.py";        python3 "$GTM_ROOT/scripts/validate.py" "$dir" ${registry[@]+"${registry[@]}"} || rc=1
-  if [[ -f "$dir/index.json" ]]; then
-    info "build_index.py --check"; python3 "$GTM_ROOT/scripts/build_index.py" --root "$dir" --check || rc=1
+  local registry=() scan_root="$dir"
+  if [[ -f "$dir/registry/clients.json" ]]; then
+    registry=(--registry "$dir/registry/clients.json")
+    scan_root="$dir/shared"  # the registry itself legitimately names companies
+  elif [[ -f "$REVIEW_DIR/registry/clients.json" ]]; then
+    registry=(--registry "$REVIEW_DIR/registry/clients.json")
   fi
-  info "scan_leaks.py";      python3 "$GTM_ROOT/scripts/scan_leaks.py" --root "$dir" ${registry[@]+"${registry[@]}"} || rc=1
+  info "validate.py";        python3 "$SCRIPTS/validate.py" "$dir" ${registry[@]+"${registry[@]}"} || rc=1
+  if [[ -f "$dir/index.json" ]]; then
+    info "build_index.py --check"; python3 "$SCRIPTS/build_index.py" --root "$dir" --check || rc=1
+  fi
+  if [[ -d "$scan_root" ]]; then
+    info "scan_leaks.py";    python3 "$SCRIPTS/scan_leaks.py" --root "$scan_root" ${registry[@]+"${registry[@]}"} || rc=1
+  fi
   if [[ "$dir" == "$GTM_ROOT" ]]; then
     info "pytest";           (cd "$GTM_ROOT" && python3 -m pytest -q) || rc=1
   fi
@@ -168,36 +541,15 @@ cmd_validate() {
   return $rc
 }
 
-cmd_offboard() {
-  [[ $# -eq 1 ]] || die "usage: gtm offboard <client-id>"
-  local id="$1"; valid_id "$id"
-  local dir="$REVIEW_DIR"
-  [[ -d "$dir" ]] || die "no review workspace at $dir (set GTM_REVIEW_DIR)"
-  [[ -f "$dir/registry/clients.json" ]] || die "$dir has no registry/clients.json"
-  [[ -d "$dir/shared" ]] || die "$dir has no shared/ checkout of the shared brain"
-  python3 - "$dir/registry/clients.json" "$id" <<'PY' || die "client $id is not in $dir/registry/clients.json"
-import json, sys
-clients = json.load(open(sys.argv[1])).get("clients", [])
-sys.exit(0 if any(c.get("id") == sys.argv[2] for c in clients) else 1)
-PY
-  local salt="${GTM_REF_SALT:-}"
-  if [[ -z "$salt" && -n "${GTM_REF_SALT_REF:-}" ]]; then
-    salt="$(resolve_secret "$GTM_REF_SALT_REF")" || die "could not resolve GTM_REF_SALT_REF"
-  fi
-  [[ -n "$salt" ]] || warn "GTM_REF_SALT is not set: evidence removal (step 3) will be unavailable"
-
-  local operator; operator="$(operator_handle)"
-  info "offboarding $id in $dir as $operator (plugin $VERSION)"
-  cd "$dir"
-  unset SENDING_API_KEY GTM_CLIENT
-  GTM_MODE=review GTM_REF_SALT="$salt" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "/gtm:offboard-client $id"
-}
-
 case "${1:-help}" in
+  onboard|new) shift; cmd_onboard "$@" ;;
   start) shift; cmd_start "$@" ;;
+  key) shift; cmd_key "$@" ;;
+  offboard) shift; cmd_offboard "$@" ;;
+  sync) shift; cmd_sync "$@" ;;
   status) shift; cmd_status "$@" ;;
   validate) shift; cmd_validate "$@" ;;
-  offboard) shift; cmd_offboard "$@" ;;
+  setup) shift; [[ $# -eq 0 ]] || die "usage: gtm setup"; cmd_setup ;;
   --version|version) echo "gtm ${VERSION}" ;;
   help|-h|--help) usage ;;
   *) printf 'gtm: unknown command %s\n\n' "'$1'" >&2; usage >&2; exit 2 ;;

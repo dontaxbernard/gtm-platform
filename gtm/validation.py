@@ -342,7 +342,11 @@ def validate_client(ctx: _Ctx) -> None:
         for name, conn in (client.get("connectors") or {}).items():
             ref = str((conn or {}).get("secret_ref", ""))
             if not anonymize.is_valid_secret_ref(ref):
-                ctx.add(root / "client.json", "secret", f"connectors.{name}.secret_ref must be op://, vault: or env:")
+                ctx.add(
+                    root / "client.json",
+                    "secret",
+                    f"connectors.{name}.secret_ref must be op://, vault:, env: or keychain:",
+                )
         own_terms = anonymize.denylist_from_clients([client])
 
     snaps = provenance.load_snapshots(root)
@@ -493,8 +497,11 @@ def validate_repo(root: Path, denylist: Iterable[str] | None = None, display_roo
             reg_ctx.add_all(registry_path, "schema", schema_validate("registry", registry))
             issues.extend(reg_ctx.issues)
             terms = sorted(set(terms) | set(anonymize.denylist_from_registry(registry)))
-        issues.extend(validate_repo(root / "shared", terms, display_root))
-        for client_dir in sorted((root / "clients").iterdir()):
+        # A fresh clone of the personal review workspace has only the registry; shared/ and
+        # clients/ are local working copies that are never committed.
+        if (root / "shared").is_dir():
+            issues.extend(validate_repo(root / "shared", terms, display_root))
+        for client_dir in sorted((root / "clients").iterdir()) if (root / "clients").is_dir() else []:
             if client_dir.is_dir():
                 issues.extend(validate_repo(client_dir, terms, display_root))
         return sorted(issues)

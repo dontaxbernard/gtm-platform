@@ -1,0 +1,13 @@
+# Local working copies: company workspaces stay in each company's own repo, and the shared brain
+# has its own repo. Neither is ever committed here.
+clients/
+shared/
+# Review artifacts and local state
+report.json
+.gtm/
+.env
+.env.*
+*.local.*
+exports/
+*.csv
+.DS_Store

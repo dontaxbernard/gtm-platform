@@ -1,0 +1,368 @@
+"""Templates, bootstrap, registry, releases and whole-company offboarding (spec §1-2, §9.4; D16)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_offboard import ev, lesson
+
+from gtm import anonymize, bootstrap, offboard, registry, release
+from gtm import index as gindex
+from gtm.util import read_frontmatter, render_frontmatter
+from gtm.validation import validate_repo
+
+SALT = "test-salt-not-secret"
+TODAY = date(2026, 12, 4)
+COMPANIES = {
+    "northwind-pay": ("Northwind Pay", ["northwind-pay.test"], ["fintech"]),
+    "ledgerly": ("Ledgerly", ["ledgerly.test"], ["fintech"]),
+    "carewell-clinics": ("Carewell Clinics", ["carewell.test"], ["healthtech"]),
+}
+
+
+@pytest.fixture(autouse=True)
+def _git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var, value in (
+        ("GIT_AUTHOR_NAME", "Test"),
+        ("GIT_COMMITTER_NAME", "Test"),
+        ("GIT_AUTHOR_EMAIL", "test@noreply.test"),
+        ("GIT_COMMITTER_EMAIL", "test@noreply.test"),
+    ):
+        monkeypatch.setenv(var, value)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+
+
+def doc(cid: str) -> dict[str, Any]:
+    name, domains, verticals = COMPANIES[cid]
+    return bootstrap.client_document(
+        cid,
+        name,
+        secret_ref=f"keychain:gtm-sending-{cid}",
+        owners=["@alex-operator"],
+        domains=domains,
+        verticals=verticals,
+        personas=["VP Engineering"],
+    )
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    """A personal home with a git shared brain and three registered company workspaces."""
+    review = bootstrap.create_review(tmp_path / "gtm-review", use_git=True)
+    bootstrap.create_shared(review / "shared", use_git=True)
+    for cid in COMPANIES:
+        bootstrap.create_client(
+            review / "clients" / f"gtm-client-{cid}", doc(cid), shared_src=review / "shared", use_git=True
+        )
+        bootstrap.register(
+            review, doc(cid), repo=f"example-org/gtm-client-{cid}", salt=SALT, share_lessons=cid == "ledgerly"
+        )
+    return review
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def ref(cid: str) -> str:
+    return anonymize.client_ref(cid, SALT)
+
+
+# --------------------------------------------------------------------------- #
+# Templates and bootstrap
+# --------------------------------------------------------------------------- #
+
+
+def test_templates_validate_and_review_workspace_is_clean(home: Path) -> None:
+    assert validate_repo(home) == []
+    shared = home / "shared"
+    assert (shared / "VERSION").read_text().strip() == "1.0.0" and git(shared, "tag") == "v1.0.0"
+    frameworks = {p.stem for p in (shared / "frameworks").glob("*.md")}
+    assert frameworks == {"icp-rubric", "offer-messaging-matrix", "measurement-standard", "outbound-compliance"}
+    families = json.loads((shared / "taxonomy" / "patterns.json").read_text())["families"]
+    assert len(families) == 10 and all(3 <= len(f["keys"]) <= 8 for f in families.values())
+    assert "not legal advice" in (shared / "frameworks" / "outbound-compliance.md").read_text()
+    # Nothing of a company or of the brain is ever committed to the personal home.
+    assert git(home, "ls-files").splitlines() == [
+        ".githooks/pre-commit",
+        ".gitignore",
+        "README.md",
+        "offboarding/.gitkeep",
+        "registry/clients.json",
+    ]
+    assert git(home, "config", "core.hooksPath") == ".githooks"
+
+
+def test_client_workspace(home: Path) -> None:
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    tracked = git(ws, "ls-files").splitlines()
+    assert (
+        "client.json" in tracked and "SHARED_VERSION" in tracked and not any(t.startswith("shared/") for t in tracked)
+    )
+    assert (ws / "SHARED_VERSION").read_text().strip() == "1.0.0"
+    assert git(ws / "shared", "describe", "--tags") == "v1.0.0"
+    assert "Northwind Pay" in (ws / "CLAUDE.md").read_text() and "{{" not in (ws / "CLAUDE.md").read_text()
+    assert json.loads((ws / ".claude" / "settings.json").read_text())["enabledPlugins"] == {"gtm@gtm-platform": True}
+    assert gindex.is_fresh(ws) and validate_repo(ws) == []
+
+
+def test_registry_entries(home: Path) -> None:
+    entry = registry.get(home, "ledgerly")
+    assert entry is not None and entry["client_ref"] == ref("ledgerly") and entry["share_lessons"] is True
+    assert registry.get(home, "northwind-pay")["share_lessons"] is False  # type: ignore[index]
+    assert registry.ids(home) == list(COMPANIES)
+    with pytest.raises(registry.RegistryError, match="already registered"):
+        bootstrap.register(home, doc("ledgerly"), repo="example-org/gtm-client-ledgerly", salt=SALT)
+    with pytest.raises(registry.RegistryError, match="not in"):
+        registry.update(home, "nobody", status="inactive")
+    with pytest.raises(registry.RegistryError, match="would be invalid"):
+        registry.update(home, "ledgerly", status="gone")
+    # Reactivating an inactive company keeps its old names on the denylist.
+    registry.update(home, "ledgerly", status="inactive")
+    again = bootstrap.register(
+        home, {**doc("ledgerly"), "domains": ["ledgerly-new.test"]}, repo="example-org/gtm-client-ledgerly", salt=SALT
+    )
+    assert again["status"] == "active" and again["domains"] == ["ledgerly-new.test", "ledgerly.test"]
+
+
+def test_bootstrap_errors(tmp_path: Path) -> None:
+    with pytest.raises(bootstrap.BootstrapError, match="invalid company id"):
+        bootstrap.client_document("Bad_Id", "X", secret_ref="env:X", owners=["@a"])
+    with pytest.raises(bootstrap.BootstrapError, match="secret_ref"):
+        bootstrap.client_document("acme", "Acme", secret_ref="sk_live_abcdef", owners=["@a"])
+    with pytest.raises(bootstrap.BootstrapError, match=r"client\.json would be invalid"):
+        bootstrap.client_document("acme", "Acme", secret_ref="env:X", owners=["not-a-handle"])
+    with pytest.raises(bootstrap.BootstrapError, match="not a semantic version"):
+        bootstrap.create_shared(tmp_path / "s", version="one")
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "x").write_text("x")
+    with pytest.raises(bootstrap.BootstrapError, match="not empty"):
+        bootstrap.create_review(tmp_path / "full")
+    plain = bootstrap.create_shared(tmp_path / "plain")  # no git: copied, not cloned
+    with pytest.raises(bootstrap.BootstrapError, match="no release tags"):
+        bootstrap.install_shared_copy(tmp_path, bootstrap.create_review(tmp_path / "r", use_git=True))
+    ws = bootstrap.create_client(tmp_path / "ws", doc("ledgerly"), shared_src=plain)
+    assert (ws / "SHARED_VERSION").read_text().strip() == "1.0.0" and not (ws / "shared" / ".git").exists()
+    # A denylisted term in the new workspace fails validation at creation time.
+    with pytest.raises(bootstrap.BootstrapError, match="validation failed"):
+        bootstrap.create_client(tmp_path / "ws2", doc("carewell-clinics"), denylist=["Competitors"])
+
+
+def test_sync_and_release(home: Path) -> None:
+    shared = home / "shared"
+    ws = home / "clients" / "gtm-client-ledgerly"
+    assert release.next_version("1.2.3", "major") == "2.0.0" and release.next_version("1.2.3", "minor") == "1.3.0"
+    with pytest.raises(release.ReleaseError):
+        release.next_version("1.2", "patch")
+    new = release.release(shared, "minor", ["Seeded a lesson."], TODAY)
+    assert new == "1.1.0" and "v1.1.0" in git(shared, "tag").splitlines()
+    assert (shared / "CHANGELOG.md").read_text().index("## 1.1.0 (2026-12-04)") < (
+        shared / "CHANGELOG.md"
+    ).read_text().index("## 1.0.0")
+    assert bootstrap.install_shared_copy(ws, shared) == "1.1.0"
+    assert (ws / "SHARED_VERSION").read_text().strip() == "1.1.0" and (
+        ws / "shared" / "VERSION"
+    ).read_text().strip() == "1.1.0"
+    assert bootstrap.install_shared_copy(ws, shared, "1.0.0") == "1.0.0"
+    (shared / "VERSION").write_text("banana\n")
+    with pytest.raises(release.ReleaseError):
+        release.current_version(shared)
+
+
+def test_bootstrap_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    assert bootstrap.main(["review", str(tmp_path / "r"), "--git"]) == 0
+    assert bootstrap.main(["shared", str(tmp_path / "r" / "shared"), "--git"]) == 0
+    reg = tmp_path / "r" / "registry" / "clients.json"
+    args = [
+        "client",
+        str(tmp_path / "ws"),
+        "--id",
+        "acme-health",
+        "--name",
+        "Acme Health",
+        "--owner",
+        "@alex",
+        "--secret-ref",
+        "keychain:gtm-sending-acme-health",
+        "--domain",
+        "acmehealth.test,acme.test",
+        "--vertical",
+        "healthtech",
+        "--shared",
+        str(tmp_path / "r" / "shared"),
+        "--registry",
+        str(reg),
+        "--git",
+    ]
+    assert bootstrap.main(args) == 0
+    data = json.loads((tmp_path / "ws" / "client.json").read_text())
+    assert data["domains"] == ["acme.test", "acmehealth.test"] and data["segment"]["verticals"] == ["healthtech"]
+    monkeypatch.setenv("GTM_REF_SALT", SALT)
+    capsys.readouterr()
+    assert (
+        bootstrap.main(
+            [
+                "register",
+                str(tmp_path / "r"),
+                "--workspace",
+                str(tmp_path / "ws"),
+                "--repo",
+                "acme/gtm-client-acme-health",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == ref("acme-health")
+    assert bootstrap.main(["sync", str(tmp_path / "ws"), "--shared", str(tmp_path / "r" / "shared")]) == 0
+    monkeypatch.delenv("GTM_REF_SALT")
+    assert (
+        bootstrap.main(
+            [
+                "register",
+                str(tmp_path / "r"),
+                "--workspace",
+                str(tmp_path / "ws"),
+                "--repo",
+                "acme/gtm-client-acme-health",
+            ]
+        )
+        == 2
+    )  # no salt
+
+
+# --------------------------------------------------------------------------- #
+# Whole-company offboarding
+# --------------------------------------------------------------------------- #
+
+
+def _seed_lessons(home: Path) -> None:
+    shared = home / "shared"
+
+    def evd(cid: str, lift: float, n: int) -> dict[str, Any]:
+        return {**ev(cid, lift, n=n, vertical=COMPANIES[cid][2][0]), "client_ref": ref(cid)}
+
+    (shared / "lessons" / "q.md").write_text(
+        render_frontmatter(
+            lesson("les-20261128-question-q1q1", "segment", [evd("northwind-pay", 0.5, 1), evd("ledgerly", 0.6, 2)]),
+            "\nNotes.\n",
+        )
+    )
+    release.release(shared, "minor", ["Seed lesson."], TODAY)
+
+
+def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> None:
+    _seed_lessons(home)
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    data = tmp_path / "plugin-data"
+    salt_file = data / "ref-salt"
+    (data / "workflow").mkdir(parents=True)
+    (data / "nudge").mkdir()
+    salt_file.write_text("local-install-salt\n")
+    local = anonymize.client_ref("northwind-pay", "local-install-salt")
+    (data / "workflow" / f"{local}.json").write_text("{}")
+    (data / "nudge" / f"{local}.json").write_text("{}")
+    plan = offboard.plan_company(home, "northwind-pay", ws)
+    assert plan["secret_ref"] == "keychain:gtm-sending-northwind-pay" and plan["client_ref"] == ref("northwind-pay")
+    assert plan["warnings"] == [
+        "the workspace has no upstream on the company's GitHub, so its history exists only here"
+    ]
+
+    receipt = offboard.offboard_company(
+        home, "northwind-pay", workspace=ws, key_status="removed", plugin_data=data, today=TODAY
+    )
+    assert receipt["lessons"] == "withdrawn" and receipt["entries_changed"] == 1 and receipt["entries_demoted"] == 1
+    assert receipt["shared_brain_version"] == "1.1.1" and receipt["identity_findings_in_shared_brain"] == 0
+    assert receipt["workspace_deleted"] and not ws.exists() and receipt["plugin_state_files_removed"] == 2
+    lesson_fm = read_frontmatter(home / "shared" / "lessons" / "q.md")[0]
+    assert [e["client_ref"] for e in lesson_fm["evidence"]] == [ref("ledgerly")] and lesson_fm["status"] == "candidate"
+    assert "v1.1.1" in git(home / "shared", "tag").splitlines() and git(home / "shared", "status", "--porcelain") == ""
+    entry = registry.get(home, "northwind-pay")
+    assert entry is not None and entry["status"] == "inactive" and entry["share_lessons"] is False
+    text = Path(receipt["receipt_path"]).read_text()
+    assert "Northwind Pay" in text and "deleted from your keychain" in text and "1 entry changed" in text
+    logs = list((home / "shared" / "review-log").glob("offboarding-2026-12-04-*.md"))
+    assert len(logs) == 1 and "Northwind" not in logs[0].read_text() and ref("northwind-pay") in logs[0].read_text()
+    assert (
+        git(home, "status", "--porcelain") == "" and git(home, "log", "-1", "--format=%s") == "offboard: northwind-pay"
+    )
+    assert validate_repo(home) == []
+
+    # Running it again is safe: nothing left to withdraw or delete.
+    again = offboard.offboard_company(home, "northwind-pay", workspace=ws, today=TODAY)
+    assert again["entries_changed"] == 0 and not again["workspace_deleted"] and again["shared_brain_version"] == "1.1.1"
+    assert "no key on record" in offboard.render_receipt(again)
+
+
+def test_offboard_company_keep_lessons_only_when_opted_in(home: Path) -> None:
+    _seed_lessons(home)
+    with pytest.raises(offboard.OffboardError, match="never opted in"):
+        offboard.offboard_company(home, "northwind-pay", keep_lessons=True, today=TODAY)
+    receipt = offboard.offboard_company(home, "ledgerly", keep_lessons=True, key_status="manual", today=TODAY)
+    assert receipt["lessons"].startswith("kept") and receipt["entries_changed"] == 0
+    assert len(read_frontmatter(home / "shared" / "lessons" / "q.md")[0]["evidence"]) == 2
+    text = offboard.render_receipt(receipt)
+    assert "kept in anonymized form" in text and "password manager" in text and "not on this computer" in text
+
+
+def test_offboard_company_errors(home: Path, tmp_path: Path) -> None:
+    with pytest.raises(offboard.OffboardError, match="not in"):
+        offboard.plan_company(home, "nobody")
+    with pytest.raises(offboard.OffboardError, match="belongs to 'ledgerly'"):
+        offboard.offboard_company(home, "northwind-pay", workspace=home / "clients" / "gtm-client-ledgerly")
+    entry = registry.load(home)
+    entry["clients"][0].pop("client_ref")
+    registry.save(home, entry)
+    with pytest.raises(offboard.OffboardError, match="no client_ref"):
+        offboard.plan_company(home, "northwind-pay")
+    bare = bootstrap.create_review(tmp_path / "bare")
+    bootstrap.register(bare, doc("ledgerly"), repo="example-org/gtm-client-ledgerly", salt=SALT)
+    with pytest.raises(offboard.OffboardError, match="no shared brain"):
+        offboard.offboard_company(bare, "ledgerly")
+    ws = home / "clients" / "gtm-client-ledgerly"
+    (ws / "context" / "voice.md").write_text("# Voice\n\nPlain.\n")
+    warnings = offboard.workspace_warnings(ws)
+    assert "uncommitted changes" in warnings[0]
+    git(ws, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote.git")], check=True)
+    git(ws, "push", "-q", "-u", "origin", "main")
+    git(ws, "commit", "-q", "--no-verify", "-am", "voice")
+    assert offboard.workspace_warnings(ws) == ["the workspace has 1 commit(s) not pushed to the company's repo"]
+    assert offboard.workspace_warnings(tmp_path / "missing") == []
+    (tmp_path / "loose").mkdir()
+    assert "not a git repository" in offboard.workspace_warnings(tmp_path / "loose")[0]
+
+
+def test_company_main(home: Path, capsys: Any) -> None:
+    _seed_lessons(home)
+    ws = home / "clients" / "gtm-client-carewell-clinics"
+    assert (
+        offboard.company_main(
+            ["plan", "--review", str(home), "--client-id", "carewell-clinics", "--workspace", str(ws)]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["display_name"] == "Carewell Clinics"
+    assert (
+        offboard.company_main(
+            [
+                "run",
+                "--review",
+                str(home),
+                "--client-id",
+                "carewell-clinics",
+                "--workspace",
+                str(ws),
+                "--key-status",
+                "missing",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "not found in your keychain" in out and "Receipt saved to" in out and not ws.exists()
+    assert offboard.company_main(["run", "--review", str(home), "--client-id", "nobody"]) == 2

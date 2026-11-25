@@ -1,15 +1,17 @@
 # gtm-platform
 
-The GTM Brain Platform: a multi-tenant learning system that turns every outbound experiment, across clients and channels, into reusable, evidence-backed knowledge.
+The GTM Brain Platform: a personal, portable learning system for a GTM engineer. It turns every outbound experiment, at every company you work for, into reusable, evidence-backed knowledge, while each company's data stays with that company.
 
 This repository holds:
 - the Claude Code plugin **`gtm`** (skills invoked as `/gtm:<name>`, hooks, schemas);
 - a private plugin marketplace (`.claude-plugin/marketplace.json`);
 - the `gtm` Python package and scripts used by hooks and CI;
 - the `cli/gtm` operator CLI (install it on your PATH with `cli/install.sh`);
-- templates for `gtm-shared-brain`, `gtm-client-<id>` and `gtm-review`.
+- templates for your shared brain, your personal `gtm-review` home and each company's `gtm-client-<id>` workspace.
 
-> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3) and skills (Phase 4) are complete; templates and onboarding come in Phase 5. See `CHANGELOG.md`.
+New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md).
+
+> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5) are complete; the Sending connector comes in Phase 6. See `CHANGELOG.md`.
 
 ## Install the plugin (operators)
 
@@ -21,12 +23,15 @@ This repository holds:
 ## Install the operator CLI
 
 ```
-cli/install.sh            # symlinks cli/gtm into ~/.local/bin
-gtm version
-gtm start <client-id>     # open Claude Code in ~/gtm/clients/gtm-client-<id> with that client's key
-gtm status                # open experiments, shared-brain version gap, lesson warnings
-gtm offboard <client-id>  # leaving a company: withdraw its evidence and clean up
-gtm validate              # validate + index freshness + leak scan
+cli/install.sh                 # symlinks cli/gtm into ~/.local/bin
+gtm setup                      # once: your personal home and shared brain under ~/gtm
+gtm onboard <company-id>       # new company: key into your keychain, workspace, registry entry
+gtm start <company-id>         # work in that company's workspace with its key loaded
+gtm key <company-id>           # replace (or --remove) the company's Sending key
+gtm sync <company-id>          # update the workspace's copy of your shared brain
+gtm status                     # open experiments, shared-brain version gap, lesson warnings
+gtm offboard <company-id>      # leaving: withdraw its lessons, delete its key and local data, print a receipt
+gtm validate                   # validate + index freshness + leak scan
 ```
 
 ## Develop

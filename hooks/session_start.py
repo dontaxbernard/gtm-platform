@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SessionStart brain loader (spec §6.1).
 
-Reads ``index.json`` files (plus ``client.json``, ``VERSION`` and the shared-brain submodule's
+Reads ``index.json`` files (plus ``client.json``, ``VERSION`` and the shared-brain copy's
 git tags) and returns ``hookSpecificOutput.additionalContext`` under 2,500 characters. It never
 walks directories for content: the stale-index check compares the indexed paths with a
 one-level listing of each indexed directory. ``scripts/build_index.py --check`` is the exact
@@ -69,7 +69,7 @@ def parse_date(value: Any) -> _dt.date | None:
 
 
 # ---------------------------------------------------------------------------
-# Shared-brain version and submodule tags (no network)
+# Shared-brain version and release tags of the shared/ copy (no network)
 # ---------------------------------------------------------------------------
 def submodule_git_dir(shared: str) -> str | None:
     dotgit = os.path.join(shared, ".git")
@@ -126,7 +126,7 @@ def pinned_version(shared: str, shared_index: Mapping[str, Any] | None) -> str |
 def version_line(shared: str, shared_index: Mapping[str, Any] | None, warnings: list[str]) -> str:
     pinned = pinned_version(shared, shared_index)
     if not pinned:
-        warnings.append("shared/ is not initialized; run `git submodule update --init`.")
+        warnings.append("shared/ is not initialized; run `gtm sync` in a terminal.")
         return "Shared brain: not initialized."
     current = common.parse_semver(pinned)
     newest = latest_tag(shared)
@@ -137,7 +137,7 @@ def version_line(shared: str, shared_index: Mapping[str, Any] | None, warnings: 
         if minor_gap > 1:
             warnings.append(
                 f"shared/ is more than one MINOR release behind (v{pinned} vs v{'.'.join(map(str, newest))}); "
-                "merge the Dependabot submodule PR."
+                "run `gtm sync` to update it."
             )
     return line + "."
 

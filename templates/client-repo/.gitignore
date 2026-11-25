@@ -1,0 +1,10 @@
+# Local copy of the operator's shared brain (never committed to this company's repo)
+shared/
+# Local state and secrets
+.gtm/
+.env
+.env.*
+*.local.*
+exports/
+*.csv
+.DS_Store

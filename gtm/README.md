@@ -8,7 +8,7 @@ Everything here is deterministic and stdlib-plus-`jsonschema`/`PyYAML`. Hooks st
 | `prereg.py` | `prereg_hash`, `lock`, `verify`, `conclude_blockers`, `early_conclusion_error` (peeking; a guardrail breach may conclude early, only as a loss). |
 | `provenance.py` | Snapshot `seal`/`verify_snapshot`, `load_snapshots`, `resolve_arm_map`, `compute_results`, `verify_results`. |
 | `compliance.py` | Banned keys and taxonomy membership; playbook compliance block (A1). |
-| `anonymize.py` | `client_ref(client_id, salt=None)` = `"c-"` + first 8 hex of HMAC-SHA256(key=`GTM_REF_SALT`, msg=client_id); denylists from `client.json`, the registry, or `CLIENT_DENYLIST`; `find_identifiers`, `find_pii`, `find_secrets`, `redact`, `anonymize_playbook`. |
+| `anonymize.py` | Secret references accept `op://`, `vault:`, `env:` and `keychain:`. `client_ref(client_id, salt=None)` = `"c-"` + first 8 hex of HMAC-SHA256(key=`GTM_REF_SALT`, msg=client_id); denylists from `client.json`, the registry, or `CLIENT_DENYLIST`; `find_identifiers`, `find_pii`, `find_secrets`, `redact`, `anonymize_playbook`. |
 | `index.py` | `build_index`, `write_index`, `is_fresh`, `repo_kind` (`client`/`shared`/`review`/`platform`). |
 | `efficacy.py` | `evaluate_lesson` / `evaluate_all` with `record_from_decision(decision, client_ref)`; returns efficacy blocks and `deprecate` proposals. |
 | `validation.py` | `validate_repo(root, denylist)` for client repos, shared brains and review workspaces (registry used as denylist). CLI: `scripts/validate.py`. |
@@ -16,6 +16,11 @@ Everything here is deterministic and stdlib-plus-`jsonschema`/`PyYAML`. Hooks st
 | `snapshots.py` | `normalize` (whitelisted aggregates only) and immutable `store`. CLI: `scripts/snapshot.py --source sending --stdin`. |
 | `leaks.py` | `scan` for identifiers, PII and secrets. CLI: `scripts/scan_leaks.py`. |
 | `config.py` | `load_config(root)` merges `config/gtm.json` or `shared/config/gtm.json` over `DEFAULT_CONFIG` (spec §5 plus A3 fields). |
+| `promotion.py` | Promotion bars as pure functions: `scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`. |
+| `offboard.py` | `remove_client` (one `client_ref` out of every shared entry and playbook, with demotions) and `offboard_company` (the whole `gtm offboard` flow and its receipt). CLIs: `scripts/offboard_evidence.py`, `scripts/offboard_company.py`. |
+| `registry.py` | The operator's company registry: `load`, `get`, `add` (reactivation keeps old names), `update`, `ids`. |
+| `bootstrap.py` | Create the shared brain, personal review workspace and company workspaces from `templates/`; `register`; `install_shared_copy` (`gtm sync`). CLI: `scripts/bootstrap.py`. |
+| `release.py` | Shared-brain releases: bump `VERSION`, `CHANGELOG.md` entry, index rebuild, commit and tag. |
 | `schema.py` + `schemas/` | JSON Schemas (draft 2020-12) for every file type. |
 
 ## `index.json`

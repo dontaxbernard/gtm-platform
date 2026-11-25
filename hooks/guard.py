@@ -408,7 +408,7 @@ def bash_protected(ctx: Ctx, rel: str) -> str | None:
     if top in {".claude", ".github", ".git"} or rel in {".mcp.json", "CODEOWNERS"}:
         return f"{top if top in {'.claude', '.github', '.git'} else rel} is a protected control file"
     if ctx.mode == common.MODE_CLIENT and top == "shared":
-        return "shared/ is the read-only shared-brain submodule"
+        return "shared/ is a read-only copy of the shared brain"
     if ctx.mode == common.MODE_REVIEW and top == "clients":
         return "clients/ is read-only client data"
     if ctx.mode == common.MODE_REVIEW and top == "shared":
@@ -603,7 +603,7 @@ def rule_g2_shared(ctx: Ctx) -> Decision | None:
         return Decision(
             DENY,
             "G2",
-            "shared/ is the read-only shared-brain submodule. Changes reach it only through the weekly review PR.",
+            "shared/ is a read-only copy of the shared brain. Changes reach it only through the Friday review.",
         )
     return None
 

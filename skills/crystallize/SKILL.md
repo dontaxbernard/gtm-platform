@@ -11,7 +11,7 @@ The workflow counter notices repeated tool sequences and mentions them in the se
 ## 1. Confirm consent and scope
 
 Ask once: "Want me to draft a reusable skill for <workflow>? I'll show you the draft before anything is saved." Proceed only on a clear yes. Then ask where it should live:
-- **Platform proposal (default)**: a generalized skill proposed to `gtm-platform`, so every client benefits. It must contain no client identity.
+- **Platform proposal (default)**: a generalized skill proposed to `gtm-platform`, so it works at every company. It must contain no client identity.
 - **Client-local**: a skill in this client repo at `.claude/skills/<name>/SKILL.md`, for procedures specific to this client.
 
 ## 2. Reconstruct the workflow
