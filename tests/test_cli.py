@@ -344,8 +344,8 @@ def test_sync(env: dict[str, str], tmp_path: Path) -> None:
     shared = review_dir(env) / "shared"
     (shared / "VERSION").write_text("1.1.0\n")
     reindex(shared)
-    subprocess.run(["git", "commit", "-q", "--no-verify", "-am", "bump"], cwd=shared, check=True)
-    subprocess.run(["git", "tag", "v1.1.0"], cwd=shared, check=True)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-am", "bump"], cwd=shared, env=env, check=True)
+    subprocess.run(["git", "tag", "v1.1.0"], cwd=shared, env=env, check=True)
     proc = gtm(env, "sync", "acme")
     assert proc.returncode == 0 and "now v1.1.0" in proc.stderr
     ws = tmp_path / "clients" / "gtm-client-acme"
