@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gtm.local/schemas/registry.schema.json",
-  "title": "Client registry (gtm-review)",
+  "title": "Company registry (personal gtm-review workspace)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -66,6 +66,11 @@
               "paused",
               "inactive"
             ]
+          },
+          "share_lessons": {
+            "type": "boolean",
+            "default": false,
+            "description": "Opt-in: only companies with true contribute anonymized lessons to the shared brain. Check the employment agreement before enabling."
           }
         }
       }

@@ -30,11 +30,12 @@ def env(tmp_path: Path) -> dict[str, str]:
     # Fake claude: records whether the key arrived (and its hash), never the key itself.
     _exe(
         bindir / "claude",
-        f"""python3 - <<'PY'
-import hashlib, json, os
+        f"""python3 - "$@" <<'PY'
+import hashlib, json, os, sys
 key = os.environ.get("SENDING_API_KEY", "")
 json.dump({{"cwd": os.getcwd(), "client": os.environ.get("GTM_CLIENT"), "operator": os.environ.get("GTM_OPERATOR"),
-           "key_sha": hashlib.sha256(key.encode()).hexdigest() if key else None, "mode": os.environ.get("GTM_MODE")}},
+           "key_sha": hashlib.sha256(key.encode()).hexdigest() if key else None, "mode": os.environ.get("GTM_MODE"),
+           "args": sys.argv[1:], "salt": bool(os.environ.get("GTM_REF_SALT"))}},
           open({str(record)!r}, "w"))
 PY
 """,
@@ -77,7 +78,7 @@ def test_version_and_help(env: dict[str, str]) -> None:
     version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
     assert gtm(env, "version").stdout.strip() == f"gtm {version}"
     out = gtm(env, "help").stdout
-    for cmd in ("start <client-id>", "status", "validate"):
+    for cmd in ("start <client-id>", "status", "validate", "offboard <client-id>"):
         assert cmd in out
     bad = gtm(env, "frobnicate")
     assert bad.returncode == 2 and "unknown command" in bad.stderr
@@ -167,3 +168,48 @@ def test_validate_client_repo(env: dict[str, str], workspace: Path) -> None:
     (workspace / "context" / "offer.md").write_text("Reach jordan@realco.io\n")
     proc = gtm(env, "validate", str(workspace))
     assert proc.returncode != 0 and "some checks failed" in proc.stderr
+
+
+@pytest.fixture
+def review_ws(tmp_path: Path) -> Path:
+    ws = tmp_path / "home" / "gtm" / "gtm-review"
+    build_shared(ws / "shared")
+    (ws / "registry").mkdir(parents=True)
+    entry = {
+        "id": "northwind-pay",
+        "display_name": "Northwind Pay",
+        "domains": ["northwind-pay.test"],
+        "repo": "northwind/gtm-client-northwind-pay",
+        "owners": ["@alex-operator"],
+        "status": "active",
+    }
+    (ws / "registry" / "clients.json").write_text(json.dumps({"schema_version": 1, "clients": [entry]}))
+    return ws
+
+
+def test_offboard_opens_review_session_with_salt(env: dict[str, str], review_ws: Path) -> None:
+    proc = gtm(
+        {**env, "GTM_REF_SALT_REF": "op://Personal/gtm-ref-salt/password", "SENDING_API_KEY": SECRET},
+        "offboard",
+        "northwind-pay",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert SECRET not in proc.stdout + proc.stderr
+    rec = recorded(env)
+    assert rec["args"] == ["/gtm:offboard-client northwind-pay"] and rec["mode"] == "review" and rec["salt"]
+    assert rec["key_sha"] is None and rec["client"] is None  # no company key in the review session
+    assert Path(str(rec["cwd"])).resolve() == review_ws.resolve()
+
+
+def test_offboard_failures(env: dict[str, str], review_ws: Path, tmp_path: Path) -> None:
+    proc = gtm(env, "offboard", "northwind-pay")
+    assert proc.returncode == 0 and "evidence removal (step 3) will be unavailable" in proc.stderr
+    assert not recorded(env)["salt"]
+    assert "not in" in gtm(env, "offboard", "ledgerly").stderr
+    assert "invalid client id" in gtm(env, "offboard", "Bad_Id").stderr
+    assert "usage" in gtm(env, "offboard").stderr
+    assert "no review workspace" in gtm({**env, "GTM_REVIEW_DIR": str(tmp_path / "nope")}, "offboard", "x1").stderr
+    shutil.rmtree(review_ws / "shared")
+    assert "no shared/" in gtm(env, "offboard", "northwind-pay").stderr
+    (review_ws / "registry" / "clients.json").unlink()
+    assert "no registry" in gtm(env, "offboard", "northwind-pay").stderr

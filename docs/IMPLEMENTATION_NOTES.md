@@ -290,3 +290,25 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 
 ### Deviations
 - None beyond D1 to D15. Design choices above fill gaps the spec leaves open.
+
+## Phase 4: skills
+
+### Personal-use topology (D16)
+The spec assumes an agency: platform admins, a central `gtm-review` runner with a GitHub App that reads every client repo, and maintainer approvals. Donta uses the platform alone, at each company they work for, so "client" means "the company you work at" (decided 2026-11-25):
+- The plugin, the shared brain and the `gtm-review` workspace (registry, `GTM_REF_SALT`) live in the operator's personal accounts. Each company's workspace repo lives on that company's GitHub.
+- The Friday review runs locally (`gtm review --local`, Phase 7) over the operator's clones of company workspaces. No GitHub App reads company repos.
+- Lesson sharing is opt-in per company: registry entries gained `share_lessons` (boolean, default `false`). `friday_prep.py` will skip companies without it and report only a count (`skipped_clients`).
+- Offboarding withdraws the company's evidence from the shared brain **by default**, so the operator can tell an employer that nothing of theirs stays behind. Lessons stay only with `share_lessons: true` and an explicit request. The skill ends with a removal receipt.
+- Two-maintainer approval for universal promotions is replaced by a flag in the review log, since a solo operator can't require it.
+- Single-command onboarding and offboarding (`gtm onboard`, `gtm offboard` with key storage and cleanup) are built in Phase 5.
+
+### Skills
+- Eight skills with spec frontmatter. `friday-review`, `new-client` and `offboard-client` set `disable-model-invocation: true`; the model-invoked five carry `when_to_use`. `tests/test_skills.py` checks names, the 1,536-character listing limit, the 200-line limit, relative links and referenced scripts.
+- `shared-brain/query.py` searches `index.json` only (standard library, read-only) and ranks results like the SessionStart loader, marking out-of-segment entries as hypotheses.
+- `friday-review` depends on `scripts/friday_prep.py` (Phase 7). Its `report.json` contract is fixed now in `skills/friday-review/report-format.md` so Phase 7 implements against it.
+- `sending` keeps a `TODO(discovery)` tool-class table until the Phase 6 discovery run with a test key.
+
+### Offboarding core
+- `gtm/promotion.py` holds the promotion bars as pure functions (`scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`), shared by offboarding now and `friday_prep.py` later.
+- `gtm/offboard.py` (`scripts/offboard_evidence.py`) removes one `client_ref` from every lesson, pattern, anti-pattern and playbook, recomputes effect ranges and confidence, demotes (universal → segment, active → candidate, no evidence → deprecated with `deprecation_reason`), retires playbooks with no sources left and rebuilds the index. The lesson schema has no field for a demotion note, so it goes in the body. The summary carries `client_ref` only.
+- `gtm offboard <id>` opens `/gtm:offboard-client` in `$GTM_REVIEW_DIR` (default `~/gtm/gtm-review`) in review mode, with `GTM_REF_SALT` resolved from `GTM_REF_SALT_REF` and no company key in the environment.

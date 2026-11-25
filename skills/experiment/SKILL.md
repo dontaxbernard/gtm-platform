@@ -1,9 +1,89 @@
 ---
 name: experiment
-description: Pre-register, run, and conclude an outbound experiment with locked hypothesis, metric, arms and minimum sample.
+description: Run an outbound experiment end to end with scripts/new_entry.py. Pre-register the hypothesis, primary metric, arms and minimum sample (plan), lock it at launch, attach metric snapshots, conclude with computed statistics and peeking rules enforced, then promote a winner with its mechanism, log an anti-pattern, or abandon.
+when_to_use: Use when the operator wants to test copy, targeting, offers, sequences, deliverability or channels, record a strategic decision, check whether a test is ready, read a result, or write up why something won or lost.
 ---
 
 # /gtm:experiment
 
-Status: stub (Phase 1 skeleton). The full procedure arrives in Phase 4 of the build spec (§8).
-Do not rely on this skill yet; tell the operator it is not implemented.
+Every experiment is pre-registered and every number comes from a hashed snapshot. You run the scripts; you never type results, hashes or arm mappings yourself (the guard denies it, rule G4). Field details, metrics and the interview guide are in [reference.md](reference.md).
+
+All commands run from the client workspace root:
+```bash
+NE="python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py"
+```
+
+## Lifecycle
+
+`planned` → (`lock`) → `running` → (`conclude`) → `concluded`, or `abandoned` at any point before conclusion.
+
+### 1. Plan (pre-register)
+1. Read context first (`/gtm:client-brain`) and search the shared brain (`/gtm:shared-brain`) for the pattern keys involved.
+2. Agree with the operator on: one falsifiable hypothesis naming the buyer and the mechanism; arms (one `control`, one or more `treatment`); pattern keys from `shared/taxonomy/patterns.json`; segment; any shared lessons that shaped the design.
+3. Leave the primary metric, `min_delivered_per_arm` and `min_days` at the defaults (from `shared/config/gtm.json` and the channel) unless the operator has a reason. Low volume means fewer conclusive tests, not lower bars.
+4. Check `shared/taxonomy/banned.json`. Never plan a banned tactic.
+5. Run:
+   ```bash
+   $NE plan --slug question-subjects --hypothesis "Question subjects lift positive replies for VP Engineering buyers with an active audit trigger." \
+     --arm A:control:"Statement subject" --arm B:treatment:"Question subject" \
+     --pattern-key subject_line.question --pattern-key angle.trigger_event \
+     --segment vertical=fintech --segment persona="VP Engineering" \
+     --lesson les-20261010-trigger-event-angle-q7d1 --rationale "Audit season; prior lesson suggests trigger angles work."
+   ```
+   Slugs and ids never contain client names. Show the operator the new file path and the pre-registration.
+
+### 2. Lock (at launch)
+Lock when the campaign actually starts sending. Locking freezes the design with `prereg_hash`; any later edit to the pre-registration fails validation.
+```bash
+$NE lock dec-20261104-question-subjects-k2p9
+```
+Launching the campaign itself is an Sending write: the guard asks the operator, and you state client, campaign and effect first (`/gtm:sending`).
+
+### 3. Attach snapshots
+Pull metrics with `/gtm:sending` (it stores a hashed snapshot through `scripts/snapshot.py`), then map each arm to a snapshot arm:
+```bash
+$NE attach-snapshot dec-20261104-question-subjects-k2p9 \
+  --arm A=snap-20261121T2104Z-sending-cmp7f3a:step1-varA --arm B=snap-20261121T2104Z-sending-cmp7f3a:step1-varB
+```
+Re-attach newer snapshots as data accrues. Hand-entered numbers use `snapshot.py --source manual`; they cap confidence at `low` until a second person runs `$NE verify <id> --by @handle`.
+
+### 4. Conclude
+```bash
+$NE conclude dec-20261104-question-subjects-k2p9
+```
+The script refuses before `min_days` have passed and before every arm reaches `min_delivered_per_arm` (peeking rule). The only early exit is a guardrail breach (bounce, spam complaint or unsubscribe rate over the limit), which concludes as a loss. If it refuses, report what is missing (days, per-arm sample) and stop; don't look for a workaround.
+
+Report the computed result exactly as written in the file: outcome, confidence, `p_beat_control`, relative lift with its 95% interval, guardrails, validation level. Explain it in plain words, including what an `inconclusive` or `insufficient` result means. Never round up a result or call an inconclusive test a win.
+
+### 5. After conclusion
+- **`outcome: win` with confidence medium or higher and guardrails ok** → offer to promote a winner. Interview the operator for `why_it_won` (see the guide in reference.md): a mechanism of at least 80 characters naming the buyer-side cause, a falsifier, and a boundary.
+  ```bash
+  $NE promote-winner <id> --mechanism "..." --falsifier "..." --boundary "..." --title "..."
+  ```
+- **`outcome: loss`** → offer to log an anti-pattern with the failure mode, suspected cause and what to do instead. Guardrail losses are tagged `failure_class: deliverability` automatically.
+  ```bash
+  $NE log-anti-pattern <id> --failure-mode "..." --suspected-cause "..." --do-instead "..."
+  ```
+- **`inconclusive`** → record what was learned in the notes; suggest a larger or sharper follow-up test as a new decision.
+
+### Abandon
+Changing the design of a running test means abandoning it and planning a new one:
+```bash
+$NE abandon <id> --reason "Sending domain paused for warm-up; design changes."
+```
+
+### Strategic decisions
+Decisions without arms (`--type strategy|targeting|offer|channel`) record the rationale and the owner; they are planned and locked the same way so the reasoning is on record.
+
+## After every step
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate.py .
+```
+Scripts rebuild `index.json` themselves. Commit on a branch and open a PR; never push without the operator's go-ahead (the guard asks).
+
+## Rules
+
+- You may edit a decision's notes and `rationale`. Everything else after locking is computed or frozen.
+- Opens are never a success metric. The primary metric for email is positive replies per delivered.
+- Ready-to-conclude tests and tests running past 3 × `min_days` show up in the session's context; raise them with the operator.

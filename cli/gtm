@@ -11,6 +11,7 @@ set -euo pipefail
 GTM_ROOT="$(cd "$(dirname "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")/.." && pwd)"
 VERSION="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$GTM_ROOT/.claude-plugin/plugin.json")"
 CLIENTS_DIR="${GTM_CLIENTS_DIR:-$HOME/gtm/clients}"
+REVIEW_DIR="${GTM_REVIEW_DIR:-$HOME/gtm/gtm-review}"
 CLAUDE_BIN="${GTM_CLAUDE_BIN:-claude}"
 
 die() { printf 'gtm: %s\n' "$*" >&2; exit 1; }
@@ -27,11 +28,16 @@ Usage: gtm <command> [args]
                       Sending key in the session environment only (runs pre-flight first)
   status [client-id]  Active client, open experiments, shared-brain version gap, lesson warnings
   validate [dir]      validate.py + build_index.py --check + scan_leaks.py (+ tests in the platform repo)
+  offboard <client-id>
+                      Open /gtm:offboard-client in your gtm-review workspace for a company you are
+                      leaving (resolves GTM_REF_SALT from GTM_REF_SALT_REF for evidence removal)
   version             Print the platform version
   help                Show this help
 
 Environment:
   GTM_CLIENTS_DIR     Where client workspaces live (default ~/gtm/clients; each is gtm-client-<id>)
+  GTM_REVIEW_DIR      Your personal review workspace (default ~/gtm/gtm-review)
+  GTM_REF_SALT_REF    secret_ref (op://, vault: or env:) of the salt that computes client_ref
   GTM_OPERATOR        Your GitHub handle for audit lines (default: from gh or git config)
 USAGE
 }
@@ -162,10 +168,36 @@ cmd_validate() {
   return $rc
 }
 
+cmd_offboard() {
+  [[ $# -eq 1 ]] || die "usage: gtm offboard <client-id>"
+  local id="$1"; valid_id "$id"
+  local dir="$REVIEW_DIR"
+  [[ -d "$dir" ]] || die "no review workspace at $dir (set GTM_REVIEW_DIR)"
+  [[ -f "$dir/registry/clients.json" ]] || die "$dir has no registry/clients.json"
+  [[ -d "$dir/shared" ]] || die "$dir has no shared/ checkout of the shared brain"
+  python3 - "$dir/registry/clients.json" "$id" <<'PY' || die "client $id is not in $dir/registry/clients.json"
+import json, sys
+clients = json.load(open(sys.argv[1])).get("clients", [])
+sys.exit(0 if any(c.get("id") == sys.argv[2] for c in clients) else 1)
+PY
+  local salt="${GTM_REF_SALT:-}"
+  if [[ -z "$salt" && -n "${GTM_REF_SALT_REF:-}" ]]; then
+    salt="$(resolve_secret "$GTM_REF_SALT_REF")" || die "could not resolve GTM_REF_SALT_REF"
+  fi
+  [[ -n "$salt" ]] || warn "GTM_REF_SALT is not set: evidence removal (step 3) will be unavailable"
+
+  local operator; operator="$(operator_handle)"
+  info "offboarding $id in $dir as $operator (plugin $VERSION)"
+  cd "$dir"
+  unset SENDING_API_KEY GTM_CLIENT
+  GTM_MODE=review GTM_REF_SALT="$salt" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "/gtm:offboard-client $id"
+}
+
 case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
   status) shift; cmd_status "$@" ;;
   validate) shift; cmd_validate "$@" ;;
+  offboard) shift; cmd_offboard "$@" ;;
   --version|version) echo "gtm ${VERSION}" ;;
   help|-h|--help) usage ;;
   *) printf 'gtm: unknown command %s\n\n' "'$1'" >&2; usage >&2; exit 2 ;;
