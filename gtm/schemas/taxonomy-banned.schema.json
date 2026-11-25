@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/taxonomy-banned.schema.json",
+  "title": "Banned tactics",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "banned"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "banned": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "reason"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z_]+\\.[a-z0-9_]+$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5
+          }
+        }
+      }
+    }
+  }
+}

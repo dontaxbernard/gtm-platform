@@ -1,0 +1,401 @@
+"""Decision lifecycle via gtm.entries and the new_entry.py CLI (acceptance #2-#4 at the script level)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from conftest import ARMS_AB, T0, RunExperiment, add_snapshot, arm_counts, ts
+
+from gtm import entries, prereg
+from gtm.util import read_frontmatter, read_json
+from gtm.validation import validate_repo
+
+
+def test_full_lifecycle_produces_a_valid_repo(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
+    dec_id, d = run_experiment()
+    assert d["status"] == "concluded"
+    assert d["provenance"] == "api"
+    assert d["results"]["outcome"] == "win"
+    assert d["ended"] == ts(8).date().isoformat()
+    path = entries.promote_winner(
+        repo,
+        dec_id,
+        mechanism=(
+            "Technical buyers mid-audit read a question subject as a peer checking on a live problem, "
+            "so they open and answer instead of filing it as vendor noise."
+        ),
+        falsifier="Question subjects show no lift for the same segment when no audit trigger is present.",
+        boundary="Probably does not apply to non-technical economic buyers or cold lists without a trigger.",
+        now=ts(9),
+    )
+    w = read_frontmatter(path)[0]
+    assert w["confidence"] == "medium"
+    assert w["why_it_won"]["evidence_refs"] == [dec_id]
+    assert validate_repo(repo.root) == []
+    idx = read_json(repo.root / "index.json")
+    assert idx["entries"]["winners"][0]["decision_ref"] == dec_id
+    assert idx["entries"]["decisions"][0]["arm_progress"] == {"A": 1170, "B": 1150}
+
+
+def test_plan_defaults(repo: entries.ClientRepo) -> None:
+    path = entries.plan(
+        repo,
+        slug="Question Subjects!",
+        hypothesis="Question subjects lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        now=T0,
+    )
+    assert path.name == "2026-11-04-question-subjects-0000.md"
+    d = read_frontmatter(path)[0]
+    assert d["id"] == "dec-20261104-question-subjects-0000"
+    assert d["owner"] == "@alex-operator"
+    p = d["prereg"]
+    assert p["primary_metric"] == "positive_reply_rate"
+    assert p["min_delivered_per_arm"] == 500
+    assert p["min_days"] == 7
+    assert p["segment"] == {"vertical": "fintech", "persona": "VP Engineering", "company_size": "51-200", "geo": "US"}
+    assert d["status"] == "planned"
+    assert prereg.verify(d) == []
+
+
+def test_plan_strategy_decision_has_no_arms(repo: entries.ClientRepo) -> None:
+    path = entries.plan(
+        repo, slug="move-upmarket", hypothesis="Shift to 201-400 accounts.", arms=[], type_="strategy", now=T0
+    )
+    d = read_frontmatter(path)[0]
+    assert "arms" not in d["prereg"]
+    dec_id = d["id"]
+    entries.lock(repo, dec_id, T0)
+    assert entries.conclude(repo, dec_id, ts(1))["status"] == "concluded"
+    assert validate_repo(repo.root) == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "msg"),
+    [
+        ({"slug": "northwind-subjects"}, "client identifier"),
+        ({"slug": "northwindpay-test"}, "client identifier"),
+        ({"pattern_keys": ["subject_line.fake_reply_prefix"]}, "banned"),
+        ({"pattern_keys": ["subject_line.emoji"]}, "not in taxonomy"),
+        ({"channel": "linkedin"}, "not enabled"),
+        ({"type_": "vibes"}, "type must be"),
+        ({"arms": [{"id": "A", "role": "control"}]}, "exactly two arms"),
+        ({"primary_metric": "open_rate"}, "measurement standard"),
+        ({"pattern_keys": []}, "at least one taxonomy key"),
+    ],
+)
+def test_plan_rejections(repo: entries.ClientRepo, kwargs: dict, msg: str) -> None:
+    base = {
+        "slug": "subjects",
+        "hypothesis": "Question subjects lift replies.",
+        "arms": ARMS_AB,
+        "pattern_keys": ["subject_line.question"],
+        "now": T0,
+    }
+    base.update(kwargs)
+    with pytest.raises(entries.EntryError, match=msg):
+        entries.plan(repo, **base)
+
+
+def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GTM_OPERATOR")
+    with pytest.raises(entries.EntryError, match="owner"):
+        entries.plan(
+            repo,
+            slug="x-test",
+            hypothesis="Question subjects lift replies.",
+            arms=ARMS_AB,
+            pattern_keys=["subject_line.question"],
+            now=T0,
+        )
+
+
+def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
+    path = entries.plan(
+        repo,
+        slug="tiny",
+        hypothesis="Question subjects lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        min_delivered_per_arm=50,
+        now=T0,
+    )
+    with pytest.raises(entries.EntryError, match="below the floor"):
+        entries.lock(repo, read_frontmatter(path)[0]["id"], T0)
+    path = entries.plan(
+        repo,
+        slug="short",
+        hypothesis="Question subjects lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        min_days=2,
+        now=T0,
+    )
+    with pytest.raises(entries.EntryError, match="min_days"):
+        entries.lock(repo, read_frontmatter(path)[0]["id"], T0)
+
+
+def test_lock_twice_fails(repo: entries.ClientRepo) -> None:
+    path = entries.plan(
+        repo,
+        slug="subjects",
+        hypothesis="Question subjects lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        now=T0,
+    )
+    dec_id = read_frontmatter(path)[0]["id"]
+    entries.lock(repo, dec_id, T0)
+    with pytest.raises(entries.EntryError, match="only planned"):
+        entries.lock(repo, dec_id, T0)
+
+
+def test_peeking_before_min_days_is_rejected(run_experiment: RunExperiment) -> None:
+    with pytest.raises(entries.EntryError, match=r"peeking.*days"):
+        run_experiment(days=3)
+
+
+def test_peeking_before_min_sample_is_rejected(run_experiment: RunExperiment) -> None:
+    with pytest.raises(entries.EntryError, match="needs 500"):
+        run_experiment(a=(400, 10), b=(400, 20), days=10)
+
+
+def test_guardrail_breach_allows_early_loss(run_experiment: RunExperiment) -> None:
+    _dec_id, d = run_experiment(a=(200, 2), b=(200, 3), days=2, b_extra={"spam_complaints": 2})
+    assert d["status"] == "concluded"
+    assert d["results"]["outcome"] == "loss"
+    assert d["results"]["guardrails_ok"] is False
+
+
+def test_guardrail_breach_on_control_only_cannot_conclude_early(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(a=(200, 2), b=(200, 3), days=2, conclude=False)
+    # Re-attach with a control that breaches: the treatment is not a loss, so no early stop.
+    snap = add_snapshot(
+        repo.root,
+        {"a": arm_counts(200, 2, spam_complaints=2), "b": arm_counts(200, 3)},
+        ts(2, T0),
+        campaign_ref="cmp-ctrl",
+    )
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
+    with pytest.raises(entries.EntryError, match="only allowed as a loss"):
+        entries.conclude(repo, dec_id, ts(2))
+
+
+def test_conclude_requires_complete_arm_map(repo: entries.ClientRepo) -> None:
+    path = entries.plan(
+        repo,
+        slug="subjects",
+        hypothesis="Question subjects lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        now=T0,
+    )
+    dec_id = read_frontmatter(path)[0]["id"]
+    with pytest.raises(entries.EntryError, match="only running"):
+        entries.conclude(repo, dec_id, ts(8))
+    entries.lock(repo, dec_id, T0)
+    snap = add_snapshot(repo.root, {"a": arm_counts(1000, 10)}, ts(8))
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a")})
+    with pytest.raises(entries.EntryError, match="no entry for arm"):
+        entries.conclude(repo, dec_id, ts(8))
+
+
+def test_attach_snapshot_errors(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    dec_id, _ = run_experiment(conclude=False)
+    with pytest.raises(entries.EntryError, match="unknown arm"):
+        entries.attach_snapshot(repo, dec_id, {"Z": ("snap-x", "a")})
+    with pytest.raises(entries.EntryError, match="not found"):
+        entries.attach_snapshot(repo, dec_id, {"A": ("snap-20990101T0000Z-sending-nope", "a")})
+    snap_id = read_frontmatter(repo.decision(dec_id)[0])[0]["arm_map"]["A"]["snapshot"]
+    with pytest.raises(Exception, match="no arm_ref"):
+        entries.attach_snapshot(repo, dec_id, {"A": (snap_id, "missing")})
+    entries.conclude(repo, dec_id, ts(8))
+    with pytest.raises(entries.EntryError, match="running"):
+        entries.attach_snapshot(repo, dec_id, {"A": (snap_id, "step1-varA")})
+
+
+def test_attach_rejects_tampered_snapshot(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    dec_id, _d = run_experiment(conclude=False)
+    snap_path = next((repo.root / "snapshots").glob("*.json"))
+    data = json.loads(snap_path.read_text())
+    data["arms"][1]["positive_replies"] = 99
+    snap_path.write_text(json.dumps(data))
+    with pytest.raises(entries.EntryError, match="sha256 mismatch"):
+        entries.attach_snapshot(repo, dec_id, {"A": (data["id"], "step1-varA")})
+
+
+def test_manual_provenance_caps_and_verification(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    a, b = (1200, 20), (1200, 45)
+    dec_id, d = run_experiment(a=a, b=b, source="manual")
+    assert d["provenance"] == "manual"
+    assert d["results"]["confidence"] == "low"
+    with pytest.raises(entries.EntryError, match=r"below 'medium'.*manual"):
+        entries.promote_winner(repo, dec_id, mechanism="x" * 90, falsifier="falsifier text", boundary="boundary text")
+    with pytest.raises(entries.EntryError, match="different person"):
+        entries.verify_manual(repo, dec_id, "@alex-operator")
+    d = entries.verify_manual(repo, dec_id, "reviewer-two")
+    assert d["verified_by"] == "@reviewer-two"
+    assert d["results"]["confidence"] == "high"
+    assert validate_repo(repo.root) == []
+
+
+def test_verify_only_for_manual(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    dec_id, _ = run_experiment()
+    with pytest.raises(entries.EntryError, match="manual provenance"):
+        entries.verify_manual(repo, dec_id, "@reviewer-two")
+
+
+def test_promote_winner_rules(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    dec_id, _ = run_experiment(a=(1000, 30), b=(1000, 31), slug="flat-test")
+    with pytest.raises(entries.EntryError, match="outcome 'win'"):
+        entries.promote_winner(repo, dec_id, mechanism="m" * 90, falsifier="falsifier text", boundary="boundary text")
+    dec2, _ = run_experiment(slug="subjects-two", start=ts(20))
+    with pytest.raises(entries.EntryError, match="80 characters"):
+        entries.promote_winner(repo, dec2, mechanism="too short", falsifier="falsifier text", boundary="boundary text")
+    with pytest.raises(entries.EntryError, match="banned"):
+        entries.promote_winner(
+            repo,
+            dec2,
+            mechanism="m" * 90,
+            falsifier="falsifier text",
+            boundary="boundary text",
+            pattern_keys=["subject_line.fake_reply_prefix"],
+        )
+
+
+def test_log_anti_pattern(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    win_id, _ = run_experiment()
+    with pytest.raises(entries.EntryError, match="outcome 'loss'"):
+        entries.log_anti_pattern(
+            repo, win_id, failure_mode="aaaaaaaaaaaa", suspected_cause="bbbbbbbbbbbb", do_instead="cccccccccccc"
+        )
+    loss_id, _ = run_experiment(a=(1200, 45), b=(1200, 20), slug="pain-cost", start=ts(30))
+    path = entries.log_anti_pattern(
+        repo,
+        loss_id,
+        failure_mode="Cost-of-inaction framing read as fear-mongering.",
+        suspected_cause="Buyers mid-audit already feel the pain; numbers felt manipulative.",
+        do_instead="Lead with a peer's result and let the buyer infer the cost.",
+        now=ts(40),
+    )
+    a = read_frontmatter(path)[0]
+    assert a["failure_class"] == "performance"
+    assert a["confidence"] == "high"
+    breach_id, _ = run_experiment(
+        a=(200, 2), b=(200, 3), days=2, b_extra={"spam_complaints": 2}, slug="aggr", start=ts(50)
+    )
+    path = entries.log_anti_pattern(
+        repo,
+        breach_id,
+        failure_mode="Spam complaints spiked.",
+        suspected_cause="Aggressive copy.",
+        do_instead="Soften the CTA.",
+    )
+    assert read_frontmatter(path)[0]["failure_class"] == "deliverability"
+    assert validate_repo(repo.root) == []
+
+
+def test_abandon(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
+    path = entries.plan(
+        repo,
+        slug="never-run",
+        hypothesis="Question subjects lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        now=T0,
+    )
+    dec_id = read_frontmatter(path)[0]["id"]
+    with pytest.raises(entries.EntryError, match="reason"):
+        entries.abandon(repo, dec_id, "  ")
+    d = entries.abandon(repo, dec_id, "Client paused outbound.", now=ts(1))
+    assert d["status"] == "abandoned"
+    assert d["prereg"]["prereg_hash"]
+    running_id, _ = run_experiment(conclude=False, slug="mid-flight")
+    assert entries.abandon(repo, running_id, "Design changed; reopening.", now=ts(2))["status"] == "abandoned"
+    with pytest.raises(entries.EntryError, match="cannot abandon"):
+        entries.abandon(repo, running_id, "again")
+    assert validate_repo(repo.root) == []
+
+
+def test_missing_decision_and_non_client_root(repo: entries.ClientRepo, tmp_path: Path) -> None:
+    with pytest.raises(entries.EntryError, match="not found"):
+        repo.decision("dec-20260101-nope-0000")
+    with pytest.raises(entries.EntryError, match="not a client repo"):
+        entries.ClientRepo(tmp_path)
+
+
+def _cli(root: Path, *args: str) -> tuple[int, dict]:
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = entries.main(["--root", str(root), *args])
+    return code, (json.loads(buf.getvalue()) if code == 0 else {})
+
+
+def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, out = _cli(
+        client_repo,
+        "--now", "2026-11-04T17:00:00Z",
+        "plan", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
+        "--arm", "A:control:Statement subject", "--arm", "B:treatment:Question subject",
+        "--segment", "vertical=fintech", "--pattern-key", "subject_line.question",
+        "--secondary-metric", "meetings_per_1k", "--lesson", "les-20261010-trigger-event-angle-q7d1",
+    )  # fmt: skip
+    assert code == 0
+    dec_id = out["id"]
+    assert _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)[1]["status"] == "running"
+    snap = add_snapshot(client_repo, {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)}, ts(8))
+    code, out = _cli(client_repo, "attach-snapshot", dec_id, "--arm", f"A={snap['id']}:a", "--arm", f"B={snap['id']}:b")
+    assert code == 0 and out["arm_map"]["B"]["arm_ref"] == "b"
+    code, out = _cli(client_repo, "--now", "2026-11-12T18:00:00Z", "conclude", dec_id)
+    assert out == {
+        "id": dec_id,
+        "status": "concluded",
+        "outcome": "win",
+        "confidence": "medium",
+        "p_beat_control": 0.9374,
+    }
+    code, out = _cli(
+        client_repo, "promote-winner", dec_id, "--mechanism", "m" * 90, "--falsifier", "falsifier text",
+        "--boundary", "boundary text", "--title", "Question subjects",
+    )  # fmt: skip
+    assert code == 0 and out["path"].startswith("winners/")
+    assert validate_repo(client_repo) == []
+    # errors go to stderr with exit 1
+    assert _cli(client_repo, "conclude", dec_id)[0] == 1
+    assert "only running" in capsys.readouterr().err
+    assert _cli(client_repo, "plan", "--slug", "s", "--hypothesis", "hypothesis!", "--segment", "colour=red")[0] == 1
+
+
+def test_cli_other_commands(client_repo: Path) -> None:
+    code, out = _cli(
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
+        "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "angle.pain_cost",
+    )  # fmt: skip
+    dec_id = out["id"]
+    _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)
+    snap = add_snapshot(client_repo, {"a": arm_counts(1200, 45), "b": arm_counts(1200, 20)}, ts(8), source="manual")
+    _cli(client_repo, "attach-snapshot", dec_id, "--arm", f"A={snap['id']}:a", "--arm", f"B={snap['id']}:b")
+    assert _cli(client_repo, "--now", "2026-11-13T00:00:00Z", "conclude", dec_id)[1]["confidence"] == "low"
+    assert _cli(client_repo, "verify", dec_id, "--by", "@reviewer-two")[1]["verified_by"] == "@reviewer-two"
+    code, out = _cli(
+        client_repo, "log-anti-pattern", dec_id, "--failure-mode", "Pain framing backfired.",
+        "--suspected-cause", "Felt manipulative.", "--do-instead", "Lead with peer proof.",
+    )  # fmt: skip
+    assert code == 0 and out["path"].startswith("anti-patterns/")
+    code, out = _cli(
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
+        "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.statement",
+    )  # fmt: skip
+    assert _cli(client_repo, "abandon", out["id"], "--reason", "Out of scope.")[1]["status"] == "abandoned"
+    with pytest.raises(SystemExit):
+        entries.main(["--root", str(client_repo), "plan", "--slug", "x", "--hypothesis", "h", "--arm", "A:boss"])
+    with pytest.raises(SystemExit):
+        entries.main(["--root", str(client_repo), "attach-snapshot", dec_id, "--arm", "nonsense"])
+    with pytest.raises(SystemExit):
+        entries.main(["--root", str(client_repo), "plan", "--slug", "x", "--hypothesis", "h", "--segment", "novalue"])

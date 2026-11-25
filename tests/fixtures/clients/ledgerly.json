@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "ledgerly",
+  "display_name": "Ledgerly",
+  "aliases": ["Ledgerly Labs"],
+  "domains": ["ledgerly.test"],
+  "segment": { "verticals": ["fintech"], "company_sizes": ["201-400"], "personas": ["CISO"], "geos": ["US", "CA"] },
+  "offer_type": "audit-readiness",
+  "channels": ["email"],
+  "connectors": { "sending": { "secret_ref": "env:SENDING_API_KEY" } },
+  "owners": ["@sam-operator"],
+  "data_retention_days": 365,
+  "status": "active"
+}

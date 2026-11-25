@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/client-anti-pattern.schema.json",
+  "title": "Client anti-pattern",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "decision_ref",
+    "channel",
+    "failure_mode",
+    "suspected_cause",
+    "do_instead",
+    "pattern_keys",
+    "confidence",
+    "created"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^anti-\\d{8}-[a-z0-9-]+-[a-z0-9]{4}$"
+    },
+    "decision_ref": {
+      "type": "string",
+      "pattern": "^dec-\\d{8}-[a-z0-9]+(-[a-z0-9]+)*-[a-z0-9]{4}$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "failure_mode": {
+      "type": "string",
+      "minLength": 10
+    },
+    "suspected_cause": {
+      "type": "string",
+      "minLength": 10
+    },
+    "do_instead": {
+      "type": "string",
+      "minLength": 10
+    },
+    "pattern_keys": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z_]+\\.[a-z0-9_]+$"
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "confidence": {
+      "enum": [
+        "insufficient",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "failure_class": {
+      "enum": [
+        "performance",
+        "deliverability"
+      ]
+    },
+    "segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vertical": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          ]
+        },
+        "persona": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          ]
+        },
+        "company_size": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          ]
+        },
+        "geo": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          ]
+        },
+        "offer_type": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          ]
+        }
+      }
+    },
+    "created": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+  }
+}

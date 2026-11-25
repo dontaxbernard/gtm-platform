@@ -1,0 +1,318 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/lesson.schema.json",
+  "title": "Shared lesson / pattern / anti-pattern",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "title",
+    "status",
+    "scope",
+    "polarity",
+    "channel",
+    "applies_to",
+    "pattern_keys",
+    "confidence",
+    "validation_level",
+    "evidence",
+    "mechanism",
+    "how_to_apply",
+    "boundary",
+    "efficacy",
+    "first_promoted",
+    "last_validated",
+    "review_by"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^(les|pat|anti)-\\d{8}-[a-z0-9-]+-[a-z0-9]{4}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 5
+    },
+    "status": {
+      "enum": [
+        "candidate",
+        "active",
+        "deprecated",
+        "superseded",
+        "seed"
+      ]
+    },
+    "scope": {
+      "enum": [
+        "segment",
+        "universal"
+      ]
+    },
+    "polarity": {
+      "enum": [
+        "positive",
+        "negative"
+      ]
+    },
+    "channel": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "applies_to": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verticals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "personas": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "company_sizes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "geos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "offer_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "pattern_keys": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z_]+\\.[a-z0-9_]+$"
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "confidence": {
+      "enum": [
+        "insufficient",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "validation_level": {
+      "enum": [
+        "leading",
+        "meetings",
+        "pipeline",
+        "revenue"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "client_ref",
+          "decision_id",
+          "relative_lift",
+          "confidence",
+          "provenance"
+        ],
+        "properties": {
+          "client_ref": {
+            "type": "string",
+            "pattern": "^c-[0-9a-f]{8}$"
+          },
+          "decision_id": {
+            "type": "string",
+            "pattern": "^dec-\\d{8}-[a-z0-9]+(-[a-z0-9]+)*-[a-z0-9]{4}$"
+          },
+          "relative_lift": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ci95_relative": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "delivered_per_arm": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confidence": {
+            "enum": [
+              "insufficient",
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "provenance": {
+            "enum": [
+              "api",
+              "manual"
+            ]
+          },
+          "vertical": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "win",
+              "loss",
+              "inconclusive"
+            ]
+          }
+        }
+      }
+    },
+    "effect_range_relative": {
+      "type": "array",
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "mechanism": {
+      "type": "string",
+      "minLength": 20
+    },
+    "how_to_apply": {
+      "type": "string",
+      "minLength": 10
+    },
+    "boundary": {
+      "type": "string",
+      "minLength": 10
+    },
+    "efficacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "applications",
+        "wins_when_applied",
+        "baseline_win_rate",
+        "status"
+      ],
+      "properties": {
+        "applications": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wins_when_applied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline_win_rate": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "baseline_tests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p_better": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "unmeasured",
+            "helping",
+            "neutral",
+            "hurting"
+          ]
+        }
+      }
+    },
+    "first_promoted": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "last_validated": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "review_by": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "supersedes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "contradicted_by": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "released_in": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^v\\d+\\.\\d+\\.\\d+$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deprecation_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

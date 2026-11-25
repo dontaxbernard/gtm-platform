@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/decision.schema.json",
+  "title": "Decision (pre-registered experiment or strategic decision)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "owner",
+    "type",
+    "channel",
+    "status",
+    "prereg"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^dec-\\d{8}-[a-z0-9]+(-[a-z0-9]+)*-[a-z0-9]{4}$"
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9._-]+)?$"
+    },
+    "type": {
+      "enum": [
+        "ab_test",
+        "multivariate",
+        "strategy",
+        "targeting",
+        "offer",
+        "sequence",
+        "deliverability",
+        "copy",
+        "channel"
+      ]
+    },
+    "channel": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "status": {
+      "enum": [
+        "planned",
+        "running",
+        "concluded",
+        "abandoned"
+      ]
+    },
+    "prereg": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hypothesis": {
+          "type": "string",
+          "minLength": 10
+        },
+        "primary_metric": {
+          "type": "string"
+        },
+        "secondary_metrics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "arms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "role"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,16}$"
+              },
+              "role": {
+                "enum": [
+                  "control",
+                  "treatment"
+                ]
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "min_delivered_per_arm": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "segment": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vertical": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                }
+              ]
+            },
+            "persona": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                }
+              ]
+            },
+            "company_size": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                }
+              ]
+            },
+            "geo": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                }
+              ]
+            },
+            "offer_type": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "uniqueItems": true
+                }
+              ]
+            }
+          }
+        },
+        "pattern_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+\\.[a-z0-9_]+$"
+          },
+          "uniqueItems": true
+        },
+        "lessons_applied": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(les|pat|anti)-"
+          }
+        },
+        "locked_at": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prereg_hash": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "rationale": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "arm_map": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "snapshot",
+          "arm_ref"
+        ],
+        "properties": {
+          "snapshot": {
+            "type": "string",
+            "pattern": "^snap-\\d{8}T\\d{4}Z-[a-z0-9]+-[a-z0-9]+$"
+          },
+          "arm_ref": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "provenance": {
+      "enum": [
+        "api",
+        "manual",
+        null
+      ]
+    },
+    "verified_by": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9._-]+)?$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "results": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "crm_outcomes": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "opportunities": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pipeline_usd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "closed_won_usd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "source": {
+              "type": "string"
+            },
+            "pulled_at": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+            }
+          }
+        }
+      ]
+    },
+    "started": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ended": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "concluded_at": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "abandon_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

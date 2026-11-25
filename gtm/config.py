@@ -1,0 +1,66 @@
+"""Load `config/gtm.json` with spec defaults (spec §5)."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+from gtm.util import read_json
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "schema_version": 1,
+    "timezone": "America/Los_Angeles",
+    "review_day": "Friday",
+    "review_local_time": "13:00",
+    "thresholds": {
+        "min_delivered_per_arm": 300,
+        "min_positive_events_per_arm": 5,
+        "min_days": 7,
+        "low": {"p_beat": 0.80, "min_delivered_per_arm": 300},
+        "medium": {"p_beat": 0.90, "min_delivered_per_arm": 500},
+        "high": {"p_beat": 0.95, "min_delivered_per_arm": 1000},
+        "max_bounce_rate": 0.03,
+        "max_spam_complaint_rate": 0.001,
+        "max_unsubscribe_rate": 0.01,
+    },
+    "promotion": {
+        "min_clients_segment": 2,
+        "min_clients_universal": 3,
+        "min_verticals_universal": 2,
+        "min_confidence": "medium",
+        "max_effect_ratio": 5,
+        "manual_provenance_cap": "low",
+    },
+    "efficacy_min_applications": 8,
+    "lesson_review_days": 90,
+    "session_context_max_lessons": 8,
+    "allowed_mcp_servers": ["sending"],
+}
+
+
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def config_path(root: Path) -> Path | None:
+    """Locate gtm.json for a shared brain, client repo, or review workspace."""
+    for candidate in (root / "config" / "gtm.json", root / "shared" / "config" / "gtm.json"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def load_config(root: Path | None = None) -> dict[str, Any]:
+    if root is None:
+        return copy.deepcopy(DEFAULT_CONFIG)
+    path = config_path(root)
+    if path is None:
+        return copy.deepcopy(DEFAULT_CONFIG)
+    return _merge(DEFAULT_CONFIG, read_json(path))

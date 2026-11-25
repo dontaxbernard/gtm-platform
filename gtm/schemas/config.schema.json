@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/config.schema.json",
+  "title": "Shared brain config (config/gtm.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "thresholds",
+    "promotion"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "review_day": {
+      "enum": [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday"
+      ]
+    },
+    "review_local_time": {
+      "type": "string",
+      "pattern": "^\\d{2}:\\d{2}$"
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_delivered_per_arm": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_positive_events_per_arm": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "low": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "p_beat",
+            "min_delivered_per_arm"
+          ],
+          "properties": {
+            "p_beat": {
+              "type": "number",
+              "exclusiveMinimum": 0.5,
+              "exclusiveMaximum": 1
+            },
+            "min_delivered_per_arm": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "medium": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "p_beat",
+            "min_delivered_per_arm"
+          ],
+          "properties": {
+            "p_beat": {
+              "type": "number",
+              "exclusiveMinimum": 0.5,
+              "exclusiveMaximum": 1
+            },
+            "min_delivered_per_arm": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "high": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "p_beat",
+            "min_delivered_per_arm"
+          ],
+          "properties": {
+            "p_beat": {
+              "type": "number",
+              "exclusiveMinimum": 0.5,
+              "exclusiveMaximum": 1
+            },
+            "min_delivered_per_arm": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "max_bounce_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_spam_complaint_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_unsubscribe_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "promotion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_clients_segment": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_clients_universal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_verticals_universal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_confidence": {
+          "enum": [
+            "insufficient",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "max_effect_ratio": {
+          "type": "number",
+          "minimum": 1
+        },
+        "manual_provenance_cap": {
+          "enum": [
+            "insufficient",
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      }
+    },
+    "efficacy_min_applications": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "lesson_review_days": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "session_context_max_lessons": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "allowed_mcp_servers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "webfetch_allowed_domains": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "families": {
+    "angle": { "description": "Why the buyer should care now", "keys": {
+      "trigger_event": "Opens on a recent, observable event at the account",
+      "pain_cost": "Quantifies the cost of the status quo",
+      "peer_proof": "Leads with a comparable peer's result" } },
+    "subject_line": { "description": "Subject line form", "keys": {
+      "question": "Subject phrased as a question",
+      "statement": "Subject phrased as a plain statement",
+      "personalized_company": "Subject names the recipient's company" } },
+    "cta": { "description": "What the email asks for", "keys": {
+      "soft_interest": "Asks whether the topic is worth exploring",
+      "meeting_ask": "Asks directly for a meeting",
+      "resource_offer": "Offers a resource instead of a meeting" } },
+    "deliverability": { "description": "Sending hygiene", "keys": {
+      "plain_text": "Plain-text emails without tracking",
+      "low_volume_inbox": "Low daily volume per inbox",
+      "warmed_domain": "Sends only from warmed secondary domains" } }
+  }
+}

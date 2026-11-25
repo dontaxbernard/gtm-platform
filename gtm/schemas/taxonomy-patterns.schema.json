@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/taxonomy-patterns.schema.json",
+  "title": "Pattern taxonomy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "version",
+    "families"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "families": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "targeting",
+          "angle",
+          "offer",
+          "subject_line",
+          "personalization",
+          "cta",
+          "sequence",
+          "channel_mix",
+          "deliverability",
+          "timing"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "object",
+            "minProperties": 3,
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-z0-9_]+$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 5
+            }
+          }
+        }
+      }
+    }
+  }
+}

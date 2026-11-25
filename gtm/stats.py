@@ -1,0 +1,366 @@
+"""Measurement standard (spec §4).
+
+Bayesian Beta-Binomial inference with a Beta(1,1) prior. Posterior
+probabilities and intervals come from Monte Carlo with a fixed seed and 40,000
+draws per arm, so the same snapshot always yields the same numbers.
+
+The sampler is implemented here on top of `random.Random.random()` (whose
+output for a given seed is stable across Python versions) instead of
+`random.betavariate`, so stored results stay reproducible across interpreters.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from gtm.config import DEFAULT_CONFIG
+
+SEED = 20261121
+DRAWS = 40_000
+ENGINE = "gtm.stats/1"
+ROUND = 4
+
+CONFIDENCE_ORDER = ("insufficient", "low", "medium", "high")
+OUTCOMES = ("win", "loss", "inconclusive")
+
+
+@dataclass(frozen=True)
+class Metric:
+    name: str
+    numerator: str
+    denominator: str
+    scale: float
+    validation_level: str
+
+
+METRICS: dict[str, Metric] = {
+    m.name: m
+    for m in (
+        Metric("positive_reply_rate", "positive_replies", "delivered", 1, "leading"),
+        Metric("reply_rate", "replies", "delivered", 1, "leading"),
+        Metric("meetings_per_1k", "meetings", "delivered", 1000, "meetings"),
+        Metric("opportunities_per_1k", "opportunities", "delivered", 1000, "pipeline"),
+        Metric("closed_won_per_1k", "closed_won", "delivered", 1000, "revenue"),
+        Metric(
+            "linkedin_positive_reply_rate",
+            "positive_replies",
+            "connection_requests_accepted",
+            1,
+            "leading",
+        ),
+        Metric("phone_meeting_rate", "meetings", "connects", 1, "meetings"),
+    )
+}
+
+# Adding a channel = adding its primary metric here plus a connector.
+CHANNEL_PRIMARY_METRIC: dict[str, str] = {
+    "email": "positive_reply_rate",
+    "linkedin": "linkedin_positive_reply_rate",
+    "phone": "phone_meeting_rate",
+}
+
+# Guardrail: (rate name, numerator, denominator, threshold key)
+GUARDRAILS = (
+    ("bounce_rate", "bounces", "contacted", "max_bounce_rate"),
+    ("spam_complaint_rate", "spam_complaints", "delivered", "max_spam_complaint_rate"),
+    ("unsubscribe_rate", "unsubscribes", "delivered", "max_unsubscribe_rate"),
+)
+
+
+class StatsError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Sampling
+# --------------------------------------------------------------------------- #
+
+
+class _Sampler:
+    """Deterministic Beta sampler (Marsaglia-Tsang gamma, Box-Muller normal)."""
+
+    def __init__(self, seed: int = SEED) -> None:
+        self._rng = random.Random(seed)
+        self._spare: float | None = None
+
+    def _normal(self) -> float:
+        if self._spare is not None:
+            z, self._spare = self._spare, None
+            return z
+        u1 = 1.0 - self._rng.random()  # (0, 1]
+        u2 = self._rng.random()
+        r = math.sqrt(-2.0 * math.log(u1))
+        self._spare = r * math.sin(2.0 * math.pi * u2)
+        return r * math.cos(2.0 * math.pi * u2)
+
+    def _gamma(self, shape: float) -> float:
+        # Shapes here are always >= 1 because of the Beta(1,1) prior.
+        d = shape - 1.0 / 3.0
+        c = 1.0 / math.sqrt(9.0 * d)
+        rnd = self._rng.random
+        while True:
+            x = self._normal()
+            v = 1.0 + c * x
+            if v <= 0.0:
+                continue
+            v = v * v * v
+            u = 1.0 - rnd()
+            if u < 1.0 - 0.0331 * x**4:
+                return d * v
+            if math.log(u) < 0.5 * x * x + d * (1.0 - v + math.log(v)):
+                return d * v
+
+    def beta(self, a: float, b: float, n: int) -> list[float]:
+        out = []
+        for _ in range(n):
+            x = self._gamma(a)
+            y = self._gamma(b)
+            out.append(x / (x + y))
+        return out
+
+
+def posterior_draws(
+    successes: Sequence[int], trials: Sequence[int], *, seed: int = SEED, draws: int = DRAWS
+) -> list[list[float]]:
+    """Posterior draws for each arm, in the order given, from one seeded stream."""
+    sampler = _Sampler(seed)
+    return [sampler.beta(1 + s, 1 + (t - s), draws) for s, t in zip(successes, trials, strict=True)]
+
+
+def _quantile(sorted_vals: Sequence[float], q: float) -> float:
+    if not sorted_vals:
+        raise StatsError("no values")
+    pos = q * (len(sorted_vals) - 1)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    frac = pos - lo
+    return sorted_vals[lo] * (1 - frac) + sorted_vals[hi] * frac
+
+
+def _r(x: float | None) -> float | None:
+    return None if x is None else round(x, ROUND)
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def metric_for(name: str) -> Metric:
+    try:
+        return METRICS[name]
+    except KeyError as exc:
+        raise StatsError(f"unknown metric '{name}'") from exc
+
+
+def primary_metric_for_channel(channel: str) -> str:
+    try:
+        return CHANNEL_PRIMARY_METRIC[channel]
+    except KeyError as exc:
+        raise StatsError(f"no primary metric defined for channel '{channel}'") from exc
+
+
+def _int(counts: Mapping[str, Any], key: str) -> int:
+    value = counts.get(key, 0)
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise StatsError(f"'{key}' must be a non-negative integer, got {value!r}")
+    return value
+
+
+def exposure(counts: Mapping[str, Any], metric: Metric) -> int:
+    """The denominator of the primary metric (e.g. delivered for email)."""
+    return _int(counts, metric.denominator)
+
+
+def guardrail_rates(counts: Mapping[str, Any]) -> dict[str, float]:
+    rates: dict[str, float] = {}
+    for name, num_key, den_key, _ in GUARDRAILS:
+        num = _int(counts, num_key)
+        den = _int(counts, den_key)
+        if den_key == "contacted" and den == 0:
+            den = _int(counts, "delivered") + _int(counts, "bounces")
+        rates[name] = num / den if den else 0.0
+    return rates
+
+
+def guardrail_breaches(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
+    th = dict(DEFAULT_CONFIG["thresholds"])
+    th.update(thresholds or {})
+    rates = guardrail_rates(counts)
+    return [name for name, _, _, key in GUARDRAILS if rates[name] > float(th[key])]
+
+
+def cap_confidence(confidence: str, cap: str) -> str:
+    if CONFIDENCE_ORDER.index(confidence) > CONFIDENCE_ORDER.index(cap):
+        return cap
+    return confidence
+
+
+def confidence_at_least(confidence: str, minimum: str) -> bool:
+    return CONFIDENCE_ORDER.index(confidence) >= CONFIDENCE_ORDER.index(minimum)
+
+
+def adjusted_bar(bar: float, k: int) -> float:
+    """Bonferroni-adjusted p_beat bar for k treatments: 1 - (1 - bar)/k."""
+    return 1.0 - (1.0 - bar) / max(k, 1)
+
+
+# --------------------------------------------------------------------------- #
+# Analysis
+# --------------------------------------------------------------------------- #
+
+
+def analyze(
+    counts: Mapping[str, Mapping[str, Any]],
+    arms: Sequence[Mapping[str, Any]],
+    primary_metric: str,
+    config: Mapping[str, Any] | None = None,
+    *,
+    provenance: str = "api",
+    verified_by: str | None = None,
+) -> dict[str, Any]:
+    """Compute the full `results` block for a decision.
+
+    `counts` maps arm id -> snapshot arm counts. `arms` is the pre-registered
+    list of `{id, role}` with exactly one control.
+    """
+    cfg = dict(DEFAULT_CONFIG)
+    if config:
+        cfg.update(config)
+    th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
+    th.update(cfg.get("thresholds", {}))
+    promo: dict[str, Any] = dict(DEFAULT_CONFIG["promotion"])
+    promo.update(cfg.get("promotion", {}))
+    metric = metric_for(primary_metric)
+
+    arm_ids = [str(a["id"]) for a in arms]
+    if len(arm_ids) < 2:
+        raise StatsError("at least two arms are required")
+    if len(set(arm_ids)) != len(arm_ids):
+        raise StatsError("arm ids must be unique")
+    controls = [str(a["id"]) for a in arms if a.get("role") == "control"]
+    if len(controls) != 1:
+        raise StatsError("exactly one arm must have role 'control'")
+    control = controls[0]
+    treatments = [a for a in arm_ids if a != control]
+    missing = [a for a in arm_ids if a not in counts]
+    if missing:
+        raise StatsError(f"no counts for arm(s): {', '.join(missing)}")
+
+    succ: list[int] = []
+    trials: list[int] = []
+    for arm in arm_ids:
+        s = _int(counts[arm], metric.numerator)
+        t = exposure(counts[arm], metric)
+        if s > t:
+            raise StatsError(f"arm {arm}: {metric.numerator} ({s}) exceeds {metric.denominator} ({t})")
+        succ.append(s)
+        trials.append(t)
+
+    draws = posterior_draws(succ, trials)
+    by_arm = dict(zip(arm_ids, draws, strict=True))
+    idx = {a: i for i, a in enumerate(arm_ids)}
+
+    # P(each arm is best)
+    best_counts = dict.fromkeys(arm_ids, 0)
+    for j in range(DRAWS):
+        best = max(arm_ids, key=lambda a: by_arm[a][j])
+        best_counts[best] += 1
+
+    k = len(treatments)
+    bars = {tier: adjusted_bar(float(th[tier]["p_beat"]), k) for tier in ("low", "medium", "high")}
+
+    def rate(arm: str) -> float:
+        t = trials[idx[arm]]
+        return succ[idx[arm]] / t if t else 0.0
+
+    per_arm: dict[str, Any] = {}
+    for arm in arm_ids:
+        c = counts[arm]
+        breaches = guardrail_breaches(c, th)
+        entry: dict[str, Any] = {
+            "role": "control" if arm == control else "treatment",
+            metric.denominator: trials[idx[arm]],
+            metric.numerator: succ[idx[arm]],
+            primary_metric: _r(rate(arm) * metric.scale),
+        }
+        entry.update({name: _r(v) for name, v in guardrail_rates(c).items()})
+        entry["guardrails_ok"] = not breaches
+        entry["guardrail_breaches"] = breaches
+        entry["p_best"] = _r(best_counts[arm] / DRAWS)
+        per_arm[arm] = entry
+
+    ctrl = by_arm[control]
+    t_results: dict[str, Any] = {}
+    for arm in treatments:
+        tr = by_arm[arm]
+        p_beat = sum(1 for x, y in zip(tr, ctrl, strict=True) if x > y) / DRAWS
+        rel = sorted(x / y - 1.0 for x, y in zip(tr, ctrl, strict=True) if y > 0)
+        rc, rt = rate(control), rate(arm)
+        t_results[arm] = {
+            "p_beat": _r(p_beat),
+            "relative": _r(rt / rc - 1.0) if rc > 0 else None,
+            "absolute": _r((rt - rc) * metric.scale),
+            "ci95_relative": [_r(_quantile(rel, 0.025)), _r(_quantile(rel, 0.975))],
+            "guardrails_ok": per_arm[arm]["guardrails_ok"],
+        }
+
+    # Judge the strongest treatment that passes guardrails.
+    passing = [a for a in treatments if per_arm[a]["guardrails_ok"]]
+    pool = passing or treatments
+    chosen = max(pool, key=lambda a: (t_results[a]["p_beat"], -treatments.index(a)))
+    p = float(t_results[chosen]["p_beat"])
+    guardrails_ok = bool(passing)
+
+    # Confidence tier
+    min_exposure = min(trials)
+    min_events = min(succ)
+    certainty = max(p, 1.0 - p)
+    confidence = "insufficient"
+    if min_events >= int(th["min_positive_events_per_arm"]):
+        for tier in ("high", "medium", "low"):
+            if certainty >= bars[tier] and min_exposure >= int(th[tier]["min_delivered_per_arm"]):
+                confidence = tier
+                break
+    if provenance == "manual" and not verified_by:
+        confidence = cap_confidence(confidence, str(promo["manual_provenance_cap"]))
+
+    medium_bar = bars["medium"]
+    if not guardrails_ok:
+        outcome = "loss"
+    elif p >= medium_bar:
+        outcome = "win"
+    elif p <= 1.0 - medium_bar:
+        outcome = "loss"
+    else:
+        outcome = "inconclusive"
+
+    chosen_res = t_results[chosen]
+    return {
+        "per_arm": per_arm,
+        "treatments": t_results,
+        "lift": {
+            "metric": primary_metric,
+            "arm": chosen,
+            "relative": chosen_res["relative"],
+            "absolute": chosen_res["absolute"],
+            "ci95_relative": chosen_res["ci95_relative"],
+        },
+        "p_beat_control": chosen_res["p_beat"],
+        "required_p_beat": _r(medium_bar),
+        "guardrails_ok": guardrails_ok,
+        "confidence": confidence,
+        "outcome": outcome,
+        "validation_level": metric.validation_level,
+        "method": {"engine": ENGINE, "prior": "beta(1,1)", "draws": DRAWS, "seed": SEED},
+    }
+
+
+def any_guardrail_breach(counts: Mapping[str, Mapping[str, Any]], thresholds: Mapping[str, Any] | None = None) -> bool:
+    return any(guardrail_breaches(c, thresholds) for c in counts.values())

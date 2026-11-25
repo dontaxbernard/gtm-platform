@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "northwind-pay",
+  "display_name": "Northwind Pay",
+  "aliases": ["Northwind"],
+  "domains": ["northwindpay.test"],
+  "segment": { "verticals": ["fintech"], "company_sizes": ["51-200"], "personas": ["VP Engineering"], "geos": ["US"] },
+  "offer_type": "compliance-automation",
+  "channels": ["email"],
+  "connectors": { "sending": { "secret_ref": "op://GTM/northwind-pay-sending/credential" } },
+  "crm": { "system": "hubspot", "attribution_enabled": false },
+  "owners": ["@alex-operator"],
+  "data_retention_days": 730,
+  "status": "active"
+}

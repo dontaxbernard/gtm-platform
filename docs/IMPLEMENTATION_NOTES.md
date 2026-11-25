@@ -223,3 +223,31 @@ Checked against code.claude.com/docs/en/plugins, /plugin-marketplaces and the pl
 ### Open TODOs
 - Replace `@dontabernard-crypto` in `CODEOWNERS` with org teams once they exist (ADMIN_GUIDE).
 - Acceptance test 15 evidence (plugin install from the marketplace, `/gtm:*` skills and 4 hooks in debug output) goes here.
+
+## Phase 2: deterministic core
+
+Delivered: `gtm/` (schemas, `stats`, `prereg`, `provenance`, `compliance`, `anonymize`, `index`, `efficacy`, `validation`, `entries`, `snapshots`, `leaks`, `config`, `util`), thin CLIs in `scripts/` (`validate.py`, `new_entry.py`, `snapshot.py`, `build_index.py`, `scan_leaks.py`), and `tests/` (unit tests plus fixtures for three fictional clients on `.test` domains). Module map and the `index.json` contract: `gtm/README.md`. Lint, type-check and test config live in `pyproject.toml` (ruff with E/F/W/I/B/UP/SIM/RUF at 120 columns, mypy `strict`, branch coverage on `gtm/`).
+
+Verified on Python 3.11, 3.12 and 3.13: all tests pass, ruff and `mypy --strict gtm` are clean, and line+branch coverage on `gtm/` is 98%. Stats results are byte-identical across the three interpreters.
+
+### Design decisions (spec silent or ambiguous)
+- **Sampler.** `stats.py` draws Beta variates with its own Marsaglia-Tsang gamma sampler on top of `random.Random(20261121).random()`, whose output is stable across Python versions. `random.betavariate` is not guaranteed stable, and `results` must be recomputable by CI forever (§3.8.2). Draw order: arms in pre-registered order, 40,000 each, one stream.
+- **Expected values in tests** come from the closed-form P(B > A) for Beta posteriors and grid integration for P(best), not from the sampler itself.
+- **Confidence tier** uses directional certainty `max(p_beat, 1 - p_beat)` so a clear loss can be `high` confidence (anti-patterns inherit it). Tier sample floors apply to the smallest arm. `insufficient` when any arm has fewer than `min_positive_events_per_arm` positive events.
+- **Which treatment is judged.** The strongest treatment by `p_beat` among those that pass guardrails; if none pass, the outcome is `loss` and `guardrails_ok: false`. Results always list every treatment under `results.treatments`, plus `p_best` per arm.
+- **Guardrail denominators.** Bounce rate = bounces / contacted (falls back to delivered + bounces). Spam complaint and unsubscribe rates = count / delivered.
+- **Early conclusion.** A guardrail breach lifts the peeking block only if the computed outcome is `loss`. A breach on the control alone cannot end a test early; abandon it instead.
+- **`validation_level`** follows the primary metric: `positive_reply_rate` → leading, `meetings_per_1k` → meetings, `opportunities_per_1k` → pipeline, `closed_won_per_1k` → revenue.
+- **Rounding.** Every float in `results` is rounded to 4 decimals so YAML round-trips compare exactly.
+- **New decision fields.** `concluded_at` (timestamp used for the after-the-fact peeking check) and `abandon_reason`. `new_entry.py verify <id> --by @handle` records the second-person check for manual provenance and recomputes results; the verifier must differ from the owner.
+- **Abandoning a planned experiment** locks its design first so the abandoned design stays on record.
+- **Experiments require at least one `pattern_keys` entry**, otherwise the result can never feed the learning loop.
+- **Shared entries.** `status` also accepts `seed` (§0.2 "mark seed content `status: seed`"). An `active` lesson/pattern/anti-pattern must have evidence from `min_clients_segment` (segment) or `min_clients_universal` (universal) distinct `client_ref`s, each at `min_confidence` or better, and an `active`/`candidate` mechanism must contain `{{placeholders}}`.
+- **Snapshot ids.** `snap-YYYYMMDDTHHMMZ-<source>-<ref>` where `<ref>` is the first 7 alphanumerics of `campaign_ref` (matches the §3.2 example). Snapshots are immutable; `store` refuses to overwrite.
+- **Playbooks** follow addendum A1: YAML at `playbooks/<channel>/<id>.yaml`. `compliance.tracking` must equal `deliverability.tracking`; shared playbooks must not track opens or links and must not carry `campaign_ref`, `performance_refs` or `body_template_ref`.
+- **Leak heuristics.** Emails and formatted phone numbers are PII unless they use `example.com/.org/.net`, a `.test/.example/.invalid/.localhost` domain, a `{{…}}` local part, or a 555-01xx number. Key-like secrets: known prefixes (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`, PEM headers) or a 24+ character token mixing upper, lower and digits with Shannon entropy ≥ 3.5. Hex digests, GTM entry ids and hyphen/slash-structured identifiers are excluded. Findings are printed redacted. Like G8, these are heuristics; access control and CI are the backstops.
+- **Index freshness** is a byte-equal rebuild. `index.json` holds no timestamps and carries `source_digest`.
+- **Config** adds `allowed_mcp_servers` and `webfetch_allowed_domains` (A3) to the schema and to `DEFAULT_CONFIG`.
+
+### Deviations
+- None from the spec's mechanics. The additions above fill gaps.

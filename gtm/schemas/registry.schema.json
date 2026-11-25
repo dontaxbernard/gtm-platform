@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/registry.schema.json",
+  "title": "Client registry (gtm-review)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "clients"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "display_name",
+          "domains",
+          "repo",
+          "owners",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "repo": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/gtm-client-[a-z0-9-]+$"
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9._-]+)?$"
+            }
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "inactive"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
