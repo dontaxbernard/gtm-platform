@@ -5,4 +5,4 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
-- Phase 1 skeleton: `gtm` plugin and `gtm-platform` marketplace manifests, directory layout, stub skills, empty hook registration, hashed `requirements.txt`, CI (test, lint, type-check, plugin validation, release on tag), Dependabot, CODEOWNERS, `bin/gtm` stub, and documentation stubs.
+- Phase 1 skeleton: `gtm` plugin and `gtm-platform` marketplace manifests, directory layout, stub skills, empty hook registration, hashed `requirements.txt`, CI (test, lint, type-check, plugin validation, release on tag), Dependabot, CODEOWNERS, `cli/gtm` stub with `cli/install.sh`, `hooks/workflows.json` in the A2 format, and documentation stubs.

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # gtm: operator CLI for the GTM Brain Platform.
+# Lives in cli/, not bin/ (decision D1): a plugin's top-level bin/ goes on Claude's Bash PATH
+# and claude.ai/Cowork refuse to install such a plugin. Install it on your PATH with cli/install.sh.
 # Phase 1 stub. Commands (start, status, validate, ...) and pre-flight checks arrive in Phase 3 (spec §7).
 set -euo pipefail
 

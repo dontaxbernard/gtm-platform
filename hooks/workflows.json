@@ -1,1 +1,23 @@
-{ "workflows": [] }
+{
+  "schema_version": 1,
+  "window": { "max_calls": 40, "max_minutes": 120 },
+  "suggest_after": 5,
+  "workflows": [
+    {
+      "id": "weekly-metrics-pull",
+      "name": "Pull campaign metrics and snapshot them",
+      "steps": [
+        { "tool": "^mcp__sending__(list|get)_campaign" },
+        { "tool": "^mcp__sending__get_campaign_analytics" },
+        { "tool": "^Bash$", "input_match": { "command": "scripts/snapshot\\.py" } }
+      ],
+      "allow_gaps": true
+    }
+  ],
+  "ngram": {
+    "min_len": 3,
+    "max_len": 6,
+    "min_repeats": 5,
+    "ignore_tools": ["^Read$", "^Grep$", "^Glob$", "^TaskUpdate$"]
+  }
+}

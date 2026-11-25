@@ -6,7 +6,7 @@ This repository holds:
 - the Claude Code plugin **`gtm`** (skills invoked as `/gtm:<name>`, hooks, schemas);
 - a private plugin marketplace (`.claude-plugin/marketplace.json`);
 - the `gtm` Python package and scripts used by hooks and CI;
-- the `bin/gtm` operator CLI;
+- the `cli/gtm` operator CLI (install it on your PATH with `cli/install.sh`);
 - templates for `gtm-shared-brain`, `gtm-client-<id>` and `gtm-review`.
 
 > Status: Phase 1 skeleton. Most components are stubs; see `CHANGELOG.md`.
@@ -16,6 +16,13 @@ This repository holds:
 ```
 /plugin marketplace add dontabernard-crypto/gtm-platform
 /plugin install gtm@gtm-platform
+```
+
+## Install the operator CLI
+
+```
+cli/install.sh            # symlinks cli/gtm into ~/.local/bin
+gtm version
 ```
 
 ## Develop

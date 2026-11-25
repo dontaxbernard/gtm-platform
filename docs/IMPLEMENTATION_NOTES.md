@@ -6,7 +6,7 @@ Confirmed mechanics, deviations from the build spec, and open TODOs. Where the C
 
 Checked on 2026-11-25 against the live Claude Code docs (code.claude.com/docs/en: hooks, skills, plugins, plugins-reference, plugin-marketplaces, plugins/marketplace-reference, plugins/host-marketplace, settings-reference, managed-settings, mcp, headless, cli-reference, github-actions, tools-reference, env-vars) and the Sending MCP docs (sender.example/mcp/quickstart, /mcp/authentication, /mcp/tools).
 
-None of the deviations below changes the architecture. D1 and gaps G-1/G-2 need an owner decision and are marked ⚠.
+None of the deviations below changes the architecture. D1, G-1 and G-2 were decided on 2026-11-25.
 
 Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it in CI and set `plugin.json` `engines: { "claude-code": ">=2.1.332" }` (the `engines` field needs v2.1.323+).
 
@@ -80,7 +80,7 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 ### Phase 0 deviations
 | # | Spec | Docs | Plan |
 |---|---|---|---|
-| D1 ⚠ | `bin/gtm` operator CLI at plugin root | A plugin's `bin/` goes on **Claude's Bash PATH**, and claude.ai/Cowork refuse to install a plugin with a top-level `bin/` | Move to `cli/gtm`, installed on the operator's PATH by a small install script. Needs owner OK; affects the Phase 1 skeleton |
+| D1 (decided 2026-11-25) | `bin/gtm` operator CLI at plugin root | A plugin's `bin/` goes on **Claude's Bash PATH**, and claude.ai/Cowork refuse to install a plugin with a top-level `bin/` | **Decided:** move to `cli/gtm`, installed on the operator's PATH by a small install script |
 | D2 | Guard fail-closed "if an option exists" | `onFailure: "block"` exists | Set on guard only; guard also prints deny JSON on exception |
 | D3 | Matcher relies on `Grep`/`Glob` | On macOS/Linux these tools are **off by default**; searches arrive as `Bash` (`find`/`grep`) | G1/G8 parse path args of `find`/`grep`/`rg` in Bash |
 | D4 | `Read\|...\|mcp__.*` | Any non-word char makes it an **unanchored regex** (`Read` matches `ReadMcpResourceTool`) | `^(Read\|Grep\|Glob\|Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|PowerShell\|Monitor\|WebFetch\|WebSearch\|ReadMcpResourceTool\|ListMcpResourcesTool)$\|^mcp__.*` |
@@ -97,12 +97,106 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 | D15 | G10 verb regex | Tools are `{action}_{resource}` | Match the leading action token; always deny API keys, OAuth and Webhooks tools; G11 reads = `list_`/`get_`, finalized after discovery |
 
 ### Phase 0 spec gaps
-- **G-1 ⚠ "Same as v1" with no v1.** §3.7 (playbook base fields) and §6.3 (workflow counter base design and `hooks/workflows.json` format) point to a v1 spec that wasn't uploaded. Either upload v1, or we define both and log them as new design.
-- **G-2 ⚠ `allowed_mcp_servers` missing from §5.** Proposed `"allowed_mcp_servers": ["sending"]` in `gtm.json`, mirrored by managed `allowedMcpServers`.
+- **G-1 (resolved 2026-11-25) "Same as v1" with no v1.** The owner confirmed v2 is the only spec. §3.7 and §6.3 are now defined in the addenda below.
+- **G-2 (decided 2026-11-25) `allowed_mcp_servers` missing from §5.** Decided: add `"allowed_mcp_servers": ["sending"]` in `gtm.json`, mirrored by managed `allowedMcpServers`.
 - **G-3 WebFetch allowlist source.** G13 names no list. Proposed `gtm.json.webfetch_allowed_domains`, mirrored as `WebFetch(domain:…)` allow rules.
 - **G-4 `client.json` min plugin version.** §7.1 checks it; §3.1 example lacks it. Proposed `"min_plugin_version"`.
 - **G-5 Audit `operator`.** Source unspecified. Proposed `GTM_OPERATOR` set by `gtm start` from the GitHub handle.
 - **G-6 Sending test key.** Phase 6 discovery needs a test-workspace API v2 key; otherwise `TODO(discovery)` per spec.
+
+### Phase 0 spec addenda (G-1 resolved 2026-11-25: v2 is the only spec, so these replace "same as v1")
+
+#### A1. Playbook schema (§3.7)
+One file per playbook. Client raw: `playbooks/<channel>/pb-YYYYMMDD-<slug>-<rand4>.yaml` in the client repo. Shared anonymized: `playbooks/<channel>/` in `gtm-shared-brain`. Same schema; `scope` tells them apart.
+
+```yaml
+schema_version: 1
+id: pb-20261121-audit-trigger-3step-m4k8
+title: "3-step audit-trigger sequence for technical buyers"
+scope: client                # client | shared
+status: active               # draft | active | retired   (shared adds: candidate | deprecated)
+channel: email
+connector: sending
+connector_version: "1.0.0"
+source:                      # client: refs only. shared: client_ref list, no campaign refs
+  campaign_ref: cmp-7f3a91c2       # client scope only; removed by anonymize.py
+  decision_refs: [dec-20261104-question-subjects-k2p9]
+  client_refs: []                  # shared scope only (HMAC refs)
+applies_to: { verticals: [], personas: [], company_sizes: [], offer_types: [], geos: [] }
+pattern_keys: [angle.trigger_event, subject_line.question, cta.soft_interest]
+lessons_applied: []          # shared lesson ids
+sequence:
+  - step: 1
+    delay_days: 0            # days after previous step (step 1 = 0)
+    send_window: { days: [mon, tue, wed, thu], local_start: "08:00", local_end: "11:00" }   # optional
+    variants:
+      - id: A
+        subject: "{{trigger_event}} at {{company}}?"          # shared: {{placeholders}} only
+        body_template_ref: bodies/step1-A.md                  # client: path in repo; shared: inline `body_template`
+        pattern_keys: [subject_line.question]
+        winner: true                                          # set from a concluded decision only
+    stop_on: [reply, bounce, unsubscribe]
+  - step: 2
+    delay_days: 3
+    variants: [ { id: A, subject: null, body_template_ref: bodies/step2-A.md, thread_reply: true } ]
+deliverability:              # aggregate settings, no mailbox identities
+  daily_cap_per_inbox: 30
+  warmup_required: true
+  tracking: { opens: false, links: false }
+compliance:                  # required; compliance.py fails shared playbooks without it
+  opt_out_mechanism: true
+  physical_address: true
+  suppression_honored: true
+  tracking: { opens: false, links: false }
+performance_refs: [snap-20261121T2104Z-sending-cmp7f3a]   # client only; shared gets effect_range from lessons
+created: 2026-11-21
+updated: 2026-11-21
+```
+Rules:
+- `normalize_playbook(campaign)` builds the client version from connector output: structure, delays, variant ids, subjects and bodies saved to `bodies/` in the client repo. Never lead data or reply text.
+- `anonymize.py` builds the shared version: drops `campaign_ref`, `performance_refs` and `body_template_ref`, turns client refs into `client_refs`, replaces names, domains, products and numbers that identify the client with `{{placeholders}}`, and inlines a generalized `body_template`. It refuses any text that matches the denylist or PII patterns.
+- `compliance.tracking` must equal `deliverability.tracking`, and opens/links must be false in shared playbooks (in line with spec §4: opens are never a metric).
+- Only `friday-review` writes shared playbooks, and only behind a winning decision (spec §10.3 step 6).
+
+#### A2. Workflow counter (§6.3)
+`hooks/workflows.json` holds named, ordered signatures. Tool names are regexes so they survive Phase 6 discovery.
+
+```json
+{
+  "schema_version": 1,
+  "window": { "max_calls": 40, "max_minutes": 120 },
+  "suggest_after": 5,
+  "workflows": [
+    {
+      "id": "weekly-metrics-pull",
+      "name": "Pull campaign metrics and snapshot them",
+      "steps": [
+        { "tool": "^mcp__sending__(list|get)_campaign" },
+        { "tool": "^mcp__sending__get_campaign_analytics" },
+        { "tool": "^Bash$", "input_match": { "command": "scripts/snapshot\\.py" } }
+      ],
+      "allow_gaps": true
+    }
+  ],
+  "ngram": { "min_len": 3, "max_len": 6, "min_repeats": 5, "ignore_tools": ["^Read$", "^Grep$", "^Glob$", "^TaskUpdate$"] }
+}
+```
+Algorithm (`workflow_counter.py`, PostToolUse, stdlib only, under 200 ms):
+1. Load state `${CLAUDE_PLUGIN_DATA}/workflow/<client_ref>.json`: a ring buffer of the last 40 `{ts, tool, input_digest}` entries (`input_digest` is a short hash of the matched `input_match` fields; never raw content), per-workflow completion counts, `suggested` flags, and the `session_id` that last got a suggestion.
+2. Append the current call, then drop entries older than 120 minutes or beyond 40 calls.
+3. For each signature, match the steps in order as a subsequence of the buffer (gaps allowed when `allow_gaps`). A run counts once: when the last step matches, increment the count and record the index of the last matched entry so the same calls can't complete it twice.
+4. When the count reaches `suggest_after`, `suggested` is false, and this session hasn't had a suggestion yet: return `additionalContext` (factual phrasing, per D9) and set both flags.
+5. N-gram mining for unknown repeats: count tool-name sequences of length 3 to 6 in the buffer, ignoring `ignore_tools`. A sequence seen `min_repeats` times that matches no signature is suggested as "unnamed workflow: A → B → C", with the same once-per-session rule. Its state key is the hash of the sequence.
+6. Append an audit line `{rule_id: "WF", workflow_id, count}` for the weekly ops metrics.
+7. Write state atomically (temp file + `os.replace`) under an advisory lock (`fcntl.flock`) so parallel hooks don't corrupt it. Any error: exit 0 silently (fail open).
+
+Tests (acceptance #10): 5 runs give exactly one suggestion; the 6th gives none; interleaved noise calls still count; a run spread over more than 120 minutes doesn't count; one set of calls never counts twice; a new session after a suggestion stays silent for that workflow.
+
+#### A3. Other gaps closed
+- G-2: `gtm.json` gets `"allowed_mcp_servers": ["sending"]`.
+- G-3: `gtm.json` gets `"webfetch_allowed_domains": ["sender.example", "code.claude.com"]`, mirrored as `WebFetch(domain:…)` allow rules in the client template.
+- G-4: `client.json` gets an optional `"min_plugin_version": "1.0.0"`.
+- G-5: `gtm start` exports `GTM_OPERATOR` (the GitHub handle from `gh api user` or `git config github.user`). Audit lines use it, or `"unknown"`.
 
 ### Phase 0 open TODOs
 - Phase 3: Bash path parsing for embedded `find`/`grep` (D3).
@@ -113,9 +207,12 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 
 Checked against code.claude.com/docs/en/plugins, /plugin-marketplaces and the plugin manifest reference on 2026-11-25, and validated with `claude plugin validate` (Claude Code 2.1.332).
 
-- `.claude-plugin/plugin.json`: only `name` is required. We set `name: gtm`, so skills are invoked as `/gtm:<skill>`. Component paths are left to the default layout (`skills/<name>/SKILL.md`, `hooks/hooks.json`, `bin/`), so the manifest lists none.
+- `.claude-plugin/plugin.json`: only `name` is required. We set `name: gtm`, so skills are invoked as `/gtm:<skill>`. Component paths are left to the default layout (`skills/<name>/SKILL.md`, `hooks/hooks.json`), so the manifest lists none.
 - `.claude-plugin/marketplace.json`: requires `name`, `owner` (object with `name`) and `plugins`. The plugin lives at the repo root, so its entry uses `"source": "./"`. The marketplace is named `gtm-platform`, which is not reserved. Install id: `gtm@gtm-platform`.
 - Version is kept in two places (`plugin.json` and the marketplace entry). CI fails if they differ, or if a `v*` tag doesn't match.
+- The operator CLI lives at `cli/gtm`, not `bin/gtm` (D1). `cli/install.sh` symlinks it into `~/.local/bin` (or `--prefix DIR`) after checking for Python 3.11+, and `--uninstall` removes only its own link. `cli/gtm` resolves its symlink to find `plugin.json`.
+- `plugin.json` declares `engines.claude-code: >=2.1.332`.
+- `hooks/workflows.json` follows addendum A2.
 - `hooks/hooks.json` ships with an empty `hooks` object until Phase 3; skills ship as stubs until Phase 4.
 - `requirements.txt` is compiled from `requirements.in` with `uv pip compile --python-version 3.11 --generate-hashes`, and verified with `pip install --require-hashes --no-deps` on Python 3.11. Hooks stay stdlib-only; the pins serve scripts, tests and CI.
 - CI pins every third-party action to a full commit SHA (tag in a trailing comment) and uses `contents: read` except for the release job.
