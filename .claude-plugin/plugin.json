@@ -4,8 +4,18 @@
   "displayName": "GTM Brain",
   "version": "0.1.0",
   "description": "GTM Brain Platform: shared and client brains, pre-registered outbound experiments, and the weekly learning loop.",
-  "author": { "name": "GTM Platform Admins" },
+  "author": {
+    "name": "GTM Platform Admins"
+  },
   "repository": "https://github.com/dontabernard-crypto/gtm-platform",
   "license": "UNLICENSED",
-  "keywords": ["gtm", "outbound", "experiments", "learning-loop"]
+  "keywords": [
+    "gtm",
+    "outbound",
+    "experiments",
+    "learning-loop"
+  ],
+  "engines": {
+    "claude-code": ">=2.1.332"
+  }
 }
