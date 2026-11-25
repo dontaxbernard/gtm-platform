@@ -1,0 +1,13 @@
+{
+  "session_id": "0f8f6c2e-sess",
+  "transcript_path": "/home/op/.claude/projects/x/0f8f6c2e.jsonl",
+  "cwd": "/workspace",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "decisions/2026-11-04-q-k2p9.md",
+    "content": "---\nid: dec-20261104-q-k2p9\nresults:\n  outcome: win\n---\n"
+  },
+  "tool_use_id": "toolu_04"
+}

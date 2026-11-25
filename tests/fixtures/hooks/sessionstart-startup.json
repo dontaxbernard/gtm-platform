@@ -1,0 +1,9 @@
+{
+  "session_id": "0f8f6c2e-sess",
+  "transcript_path": "/home/op/.claude/projects/x/0f8f6c2e.jsonl",
+  "cwd": "/workspace",
+  "permission_mode": "default",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "claude-opus"
+}

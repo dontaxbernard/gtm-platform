@@ -1,0 +1,16 @@
+{
+  "session_id": "0f8f6c2e-sess",
+  "transcript_path": "/home/op/.claude/projects/x/0f8f6c2e.jsonl",
+  "cwd": "/workspace",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__sending__activate_campaign",
+  "tool_input": {
+    "campaign_id": "cmp-7f3a91c2"
+  },
+  "tool_use_id": "toolu_02",
+  "mcp_server": {
+    "name": "sending",
+    "source": "project"
+  }
+}

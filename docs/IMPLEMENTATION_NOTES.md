@@ -251,3 +251,42 @@ Verified on Python 3.11, 3.12 and 3.13: all tests pass, ruff and `mypy --strict 
 
 ### Deviations
 - None from the spec's mechanics. The additions above fill gaps.
+
+## Phase 3: hooks and operator CLI
+
+Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start.py`, `workflow_counter.py` (A2), `review_nudge.py`, the full `hooks/hooks.json` registration, `cli/gtm` (`start`, `status`, `validate`), recorded hook-input fixtures in `tests/fixtures/hooks/`, and `tests/test_hooks.py` + `tests/test_cli.py`. `claude plugin validate . --strict` (2.1.332) accepts the exec-form registration (`command` + `args`) and `onFailure: "block"` on the guard. Hooks stay stdlib-only and `mypy --strict` clean; CI now type-checks `hooks/` too.
+
+### Guard behavior
+- **Decisions.** Rules run in order; the first `deny` wins, then the first `ask`. The guard returns an explicit `allow` only for G11 (Sending reads); otherwise it prints `{}` and Claude Code's own permissions decide. Returning `allow` everywhere would skip the operator's permission prompts.
+- **Fail closed.** Malformed stdin, a missing `tool_name`, a non-object `tool_input` or any exception prints a `deny`; `onFailure: "block"` covers crashes and timeouts (D2). Every decision, pass-through included, writes one audit line with the spec's seven fields and no tool content.
+- **Platform mode** passes everything through except Sending, which is denied (G9) because there is no client.
+- **G4** compares the `results:` block and `prereg_hash` before and after the write (Edit/MultiEdit are applied in memory), so Claude can edit notes and rationale in a decision but cannot add, change or remove computed fields. If an Edit cannot be simulated and touches those keys, it is denied.
+- **G6** applies to file writes and Bash commands, using the same patterns as `gtm/anonymize.py` (a test keeps them identical) plus `noreply@…` addresses so commit trailers pass. It does not inspect MCP inputs: Sending writes are already behind G10's ask, and reading lead data is Sending's job.
+- **G7** builds its denylist from `registry/clients.json`, every `clients/*/client.json` and `CLIENT_DENYLIST`, ignoring terms shorter than 3 characters. Hyphenated ids also match with spaces or no separator.
+- **G8** (heuristic, see SECURITY.md) splits compound commands (`;`, `&&`, `||`, `|`, newlines, `$(…)`, backticks, process substitution), follows `cd` within a line, expands `$VAR` from the hook environment, recurses into `bash|sh -c` and `eval`, and checks every path-like argument, redirect target and attached option value (`-C../x`, `--out=/x`). Writes into `shared/` (client), `clients/` (review), `snapshots/`, `index.json`, `.claude/`, `.github/`, `.git/`, `.mcp.json` and `CODEOWNERS` are denied. In review mode, shell writes into `shared/` are also denied so all shared-brain writes go through G7. Unparseable commands and unresolved variables in paths are `ask` in client mode and `deny` in review mode. Network tools may reach only `webfetch_allowed_domains`, never with a request body or write method.
+- **G9** requires a client workspace, `status: active`, `GTM_CLIENT == client.json.id`, a non-empty `SENDING_API_KEY`, and `mcp_server.source == "project"` on MCP calls (D14; a missing `mcp_server` field is denied).
+- **G10/G11** use the leading action token (D15). Tools whose names contain `api_key`, `oauth` or `webhook` are always denied. Unknown verbs are treated as writes (`ask`). Read verbs are `list`, `get`, `count`, `search`, pending Phase 6 discovery.
+- **G12** asks for any server not on `allowed_mcp_servers` (client) and denies in review. MCP resource tools count as MCP calls (D5).
+- **G13**: `WebFetch` to a non-allowlisted domain asks (client) or denies (review). `WebSearch` passes in client mode and is denied in review mode.
+- **PowerShell** is not parsed: `ask` in client mode, `deny` in review mode. `Monitor` commands go through G8.
+
+### SessionStart
+- Reads `client.json`, `index.json`, `shared/index.json`, `shared/VERSION`, `config/gtm.json` and the submodule's git refs (`refs/tags/` and `packed-refs`), never entry files; a test enforces this.
+- The stale-index warning compares the paths in `index.json` with a one-level listing of each indexed directory, so added or deleted files are caught at session start. Edited files are caught by `build_index.py --check` in pre-commit and CI; hashing every file would break the latency budget.
+- Lessons are filtered to `active`, not `hurting`, matching channel, overlapping `applies_to` (universal lessons skip the segment check) and offer type, then ranked by confidence, efficacy, validation level. If the text would exceed 2,500 characters, lessons are dropped from the end before anything is truncated.
+- `session_start.py --status` prints the same summary for `gtm status`.
+
+### Workflow counter and nudge
+- Each buffered call stores its tool name, a 12-character digest of the matched `input_match` fields and the workflow steps it matched, never raw input. N-grams that only rearrange a named workflow's steps are not reported as unnamed workflows.
+- The review nudge is per client and per ISO week in the configured timezone, and fires only when at least one experiment is running.
+
+### `client_ref` on operator machines
+- Operators never hold `GTM_REF_SALT` (§3.6), but audit lines and workflow state need a stable per-client key. Without the salt, hooks use a random per-install salt stored at `${CLAUDE_PLUGIN_DATA}/ref-salt` (mode 0600). Those refs never leave the machine except through the optional audit webhook, and they cannot be matched to the shared brain's refs. The review runner, which has the salt, produces the shared-brain refs.
+
+### CLI
+- `gtm start` checks the id, `status: active`, `min_plugin_version` (G-4), the submodule, index freshness and a dirty tree, resolves `secret_ref` (`op read`, `vault kv get -field=…` from `vault:<path>#<field>`, or `env:VAR`), then `exec`s Claude Code with `SENDING_API_KEY`, `GTM_CLIENT` and `GTM_OPERATOR` (G-5) set only in that process. `GTM_MODE` is cleared. The key is never echoed or written.
+- `gtm new` arrives with `bootstrap.py` in Phase 5, `gtm offboard` with the skill in Phase 4, and `gtm review --local` with `friday_prep.py` in Phase 7. Commands appear in `gtm help` only once they work.
+- Bash 3.2 compatible (macOS default shell).
+
+### Deviations
+- None beyond D1 to D15. Design choices above fill gaps the spec leaves open.

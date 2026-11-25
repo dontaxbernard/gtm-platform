@@ -1,0 +1,952 @@
+#!/usr/bin/env python3
+"""PreToolUse guard for the gtm plugin (spec §6.2, rules G1 to G13).
+
+Fails closed: malformed input or any exception produces a ``deny``; ``hooks.json`` also sets
+``onFailure: "block"`` so a crash or timeout blocks the call (deviation D2).
+
+Rules run in order. The first ``deny`` wins; otherwise the first ``ask`` wins; otherwise an
+explicit ``allow`` (only G11, Sending reads) is returned; otherwise the guard prints ``{}``
+and normal Claude Code permissions decide. Returning ``allow`` for everything would skip the
+operator's own permission prompts, so the guard never does that.
+
+Every decision, including pass-through, is appended to the audit stream (no tool content).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import common
+
+DENY, ASK, ALLOW, PASS = "deny", "ask", "allow", "pass"
+
+READ_TOOLS = {"Read", "Grep", "Glob", "NotebookRead"}
+WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+SHELL_TOOLS = {"Bash", "Monitor"}
+MCP_RESOURCE_TOOLS = {"ReadMcpResourceTool", "ListMcpResourcesTool"}
+
+# G10: Sending tools are named {action}_{resource} (D15); match the leading action token.
+SENDING_WRITE_VERBS = frozenset(
+    [
+        "create",
+        "update",
+        "patch",
+        "delete",
+        "remove",
+        "activate",
+        "launch",
+        "resume",
+        "pause",
+        "move",
+        "add",
+        "import",
+        "upload",
+        "send",
+        "reply",
+        "bulk",
+    ]
+)
+SENDING_READ_VERBS = frozenset({"list", "get", "count", "search"})
+# Credential and integration surfaces are never operated from a session (D15).
+SENDING_ALWAYS_DENY = re.compile(r"api_?key|oauth|webhook", re.IGNORECASE)
+VERB_EFFECT = {
+    "create": "create a new",
+    "update": "change an existing",
+    "patch": "change an existing",
+    "delete": "permanently delete a",
+    "remove": "remove a",
+    "activate": "activate (start sending) a",
+    "launch": "launch (start sending) a",
+    "resume": "resume sending for a",
+    "pause": "pause a",
+    "move": "move a",
+    "add": "add to a",
+    "import": "import into a",
+    "upload": "upload to a",
+    "send": "send a",
+    "reply": "send a reply on a",
+    "bulk": "make a bulk change to a",
+}
+
+NETWORK_TOOLS = {
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "netcat",
+    "ssh",
+    "scp",
+    "sftp",
+    "telnet",
+    "ftp",
+    "http",
+    "https",
+    "xh",
+    "aria2c",
+    "socat",
+}
+WRITE_COMMANDS = {
+    "tee",
+    "cp",
+    "mv",
+    "rm",
+    "rmdir",
+    "dd",
+    "truncate",
+    "touch",
+    "mkdir",
+    "ln",
+    "chmod",
+    "chown",
+    "install",
+    "rsync",
+    "shred",
+    "unlink",
+}
+PREFIX_COMMANDS = {"sudo", "env", "time", "nohup", "nice", "command", "builtin", "exec", "xargs"}
+CODE_WRITE_HINTS = re.compile(
+    r"open\([^)]*['\"][wax+]|\.write|write_text|write_bytes|writeFile|appendFile|unlink|"
+    r"rmtree|remove\(|rename\(|replace\(|copyfile|copy2|os\.system|subprocess|child_process|"
+    r"fs\.rm|mkdir"
+)
+SAFE_DEVICE_PATHS = ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty")
+REDIRECT_RE = re.compile(r"^\d*(?:>>?|>\||&>>?|>&)$")
+SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&", ";;", "\n"}
+
+
+@dataclass
+class Decision:
+    kind: str
+    rule: str
+    reason: str = ""
+
+
+@dataclass
+class Ctx:
+    payload: dict[str, Any]
+    tool: str
+    tool_input: dict[str, Any]
+    root: str
+    cwd: str
+    plugin_root: str
+    mode: str
+    client: dict[str, Any] | None
+    config: dict[str, Any]
+    _denylist: list[str] | None = field(default=None, repr=False)
+
+    @property
+    def client_id(self) -> str | None:
+        return self.client.get("id") if self.client else None
+
+    def rel(self, path: str) -> str | None:
+        """Path relative to the workspace root, or None if outside it."""
+        if not common.is_within(path, self.root):
+            return None
+        rel = os.path.relpath(path, self.root)
+        return "" if rel == "." else rel.replace(os.sep, "/")
+
+    def denylist(self) -> list[str]:
+        if self._denylist is None:
+            self._denylist = load_denylist(self.root)
+        return self._denylist
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def load_denylist(root: str) -> list[str]:
+    """Client identifiers for G7: the registry, each checked-out client.json, CLIENT_DENYLIST."""
+    terms: set[str] = set()
+
+    def add_client(entry: Any) -> None:
+        if not isinstance(entry, Mapping):
+            return
+        for key in ("id", "display_name"):
+            if isinstance(entry.get(key), str):
+                terms.add(entry[key])
+        for key in ("aliases", "domains"):
+            for value in common.as_list(entry.get(key)):
+                if isinstance(value, str):
+                    terms.add(value)
+
+    registry = common.load_json_or(os.path.join(root, "registry", "clients.json"), None)
+    entries = registry.get("clients", []) if isinstance(registry, Mapping) else registry
+    for entry in common.as_list(entries):
+        add_client(entry)
+    clients_dir = os.path.join(root, "clients")
+    try:
+        names = sorted(os.listdir(clients_dir))
+    except OSError:
+        names = []
+    for name in names:
+        add_client(common.load_json_or(os.path.join(clients_dir, name, "client.json"), None))
+    for value in re.split(r"[,\n]", os.environ.get("CLIENT_DENYLIST", "")):
+        if value.strip():
+            terms.add(value.strip())
+    return sorted({t for t in terms if len(t.strip()) >= 3}, key=str.lower)
+
+
+def find_identifiers(text: str, terms: Iterable[str]) -> list[str]:
+    hits = []
+    for term in terms:
+        pattern = r"(?<![\w-])" + re.escape(term) + r"(?![\w-])"
+        if re.search(pattern, text, re.IGNORECASE):
+            hits.append(term)
+            continue
+        # Ids like "acme-health" also show up as "acme health" or "acmehealth".
+        if "-" in term:
+            loose = re.escape(term).replace(r"\-", r"[\s_-]?")
+            if re.search(r"(?<![\w-])" + loose + r"(?![\w-])", text, re.IGNORECASE):
+                hits.append(term)
+    return hits
+
+
+def host_allowed(host: str, domains: Iterable[str]) -> bool:
+    host = host.lower().rstrip(".")
+    for domain in domains:
+        d = str(domain).lower().lstrip("*.").rstrip(".")
+        if d and (host == d or host.endswith("." + d)):
+            return True
+    return False
+
+
+def written_texts(tool: str, ti: Mapping[str, Any]) -> list[str]:
+    """New text a write tool would put on disk."""
+    if tool == "Write":
+        return [str(ti.get("content") or "")]
+    if tool == "Edit":
+        return [str(ti.get("new_string") or "")]
+    if tool == "MultiEdit":
+        return [str(e.get("new_string") or "") for e in common.as_list(ti.get("edits")) if isinstance(e, Mapping)]
+    if tool == "NotebookEdit":
+        return [str(ti.get("new_source") or "")]
+    return []
+
+
+def target_path(tool: str, ti: Mapping[str, Any]) -> str | None:
+    if tool in {"NotebookEdit", "NotebookRead"}:
+        return common.first_str([ti.get("notebook_path"), ti.get("file_path")])
+    if tool in {"Grep", "Glob"}:
+        return common.first_str([ti.get("path")])
+    return common.first_str([ti.get("file_path"), ti.get("path")])
+
+
+# --- G4 helpers: computed fields -------------------------------------------------------
+def computed_fields(text: str) -> tuple[str | None, str | None]:
+    """Return (results block, prereg_hash value) as text, None when absent or null."""
+    results: list[str] | None = None
+    in_results = False
+    prereg_hash: str | None = None
+    for line in text.splitlines():
+        if in_results and results is not None:
+            if line.startswith((" ", "\t")) or not line.strip():
+                results.append(line.rstrip())
+                continue
+            in_results = False
+        m = re.match(r"^results\s*:(.*)$", line)
+        if m and results is None:
+            results = [m.group(1).strip()]
+            in_results = True
+            continue
+        m = re.match(r"^\s*prereg_hash\s*:\s*(.*?)\s*$", line)
+        if m:
+            prereg_hash = m.group(1).strip("'\"") or None
+    block: str | None = None
+    if results is not None:
+        block = "\n".join(results).strip()
+        if block in {"", "null", "~", "{}"}:
+            block = None
+    if prereg_hash in {"null", "~"}:
+        prereg_hash = None
+    return block, prereg_hash
+
+
+def simulate_edit(tool: str, ti: Mapping[str, Any], current: str) -> str | None:
+    """Apply an Edit/MultiEdit in memory; None if it cannot be simulated."""
+    edits = [ti] if tool == "Edit" else [e for e in common.as_list(ti.get("edits")) if isinstance(e, Mapping)]
+    text = current
+    for edit in edits:
+        old = str(edit.get("old_string") or "")
+        new = str(edit.get("new_string") or "")
+        if not old or old not in text:
+            return None
+        text = text.replace(old, new) if edit.get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Bash analysis (G8). Heuristic by design; repository access, branch protection and CI are
+# the enforced backstops (SECURITY.md).
+# ---------------------------------------------------------------------------
+@dataclass
+class Segment:
+    words: list[str]
+    redirect_out: list[str]
+    redirect_in: list[str]
+    base: str
+
+
+def split_shell(command: str, cwd: str) -> list[Segment]:
+    """Split a command line into simple commands; raises ValueError on unparseable input."""
+    text = command.replace("$(", " ; ").replace("<(", " ; ").replace(">(", " ; ").replace("`", " ; ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
+    tokens: list[str] = []
+    for tok in lexer:
+        tokens.extend(["\n"] if tok == "\n" else [tok])
+    # shlex keeps newlines inside tokens when whitespace excludes "\n"; split them out.
+    flat: list[str] = []
+    for tok in tokens:
+        if "\n" in tok and tok != "\n":
+            parts = tok.split("\n")
+            for i, part in enumerate(parts):
+                if part:
+                    flat.append(part)
+                if i < len(parts) - 1:
+                    flat.append("\n")
+        else:
+            flat.append(tok)
+
+    segments: list[Segment] = []
+    base = cwd
+    cur = Segment([], [], [], base)
+    i = 0
+    while i < len(flat):
+        tok = flat[i]
+        if tok in SEPARATORS:
+            if cur.words or cur.redirect_out or cur.redirect_in:
+                segments.append(cur)
+                base = _next_base(cur, base)
+            cur = Segment([], [], [], base)
+        elif REDIRECT_RE.match(tok) or tok in {">", ">>"}:
+            if i + 1 < len(flat) and flat[i + 1] not in SEPARATORS:
+                target = flat[i + 1]
+                if not target.startswith("&"):
+                    cur.redirect_out.append(target)
+                i += 1
+        elif tok in {"<", "<<", "<<<"}:
+            if i + 1 < len(flat) and flat[i + 1] not in SEPARATORS:
+                if tok == "<":
+                    cur.redirect_in.append(flat[i + 1])
+                i += 1
+        elif tok.isdigit() and i + 1 < len(flat) and flat[i + 1] in {">", ">>", "<"}:
+            pass  # file descriptor number before a redirect
+        else:
+            cur.words.append(tok)
+        i += 1
+    if cur.words or cur.redirect_out or cur.redirect_in:
+        segments.append(cur)
+    return segments
+
+
+def _next_base(seg: Segment, base: str) -> str:
+    words = strip_prefix(seg.words)
+    if words and words[0] == "cd" and len(words) > 1:
+        return common.canon(os.path.expandvars(words[1]), base)
+    return base
+
+
+def strip_prefix(words: list[str]) -> list[str]:
+    out = list(words)
+    while out and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", out[0]):
+        out.pop(0)
+    while out and os.path.basename(out[0]) in PREFIX_COMMANDS:
+        out.pop(0)
+        while out and (out[0].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", out[0])):
+            out.pop(0)
+    return out
+
+
+def path_candidates(word: str) -> list[str]:
+    """Strings inside a shell word that could be filesystem paths."""
+    if "://" in word:
+        return []
+    values = [word]
+    if word.startswith("-") and "=" in word:
+        values = [word.split("=", 1)[1]]
+    elif re.match(r"^-[A-Za-z][/~.]", word):
+        values = [word[2:]]  # attached short-option value, e.g. -o/tmp/x or -C../other
+    elif word.startswith("-"):
+        return []
+    elif "=" in word and not word.startswith(("/", ".", "~")):
+        key, _, value = word.partition("=")
+        if re.fullmatch(r"[\w.-]+", key):
+            values = [value]
+    return [v for v in values if v]
+
+
+def looks_like_path(value: str) -> bool:
+    return value.startswith(("/", "~", "./", "../")) or "/" in value or value in {".", ".."}
+
+
+class BashFinding(Exception):
+    def __init__(self, kind: str, reason: str) -> None:
+        super().__init__(reason)
+        self.kind = kind
+        self.reason = reason
+
+
+def bash_protected(ctx: Ctx, rel: str) -> str | None:
+    """Return why ``rel`` must not be written by a shell command, or None."""
+    top = rel.split("/", 1)[0]
+    name = rel.rsplit("/", 1)[-1]
+    if name == "index.json":
+        return "index.json is generated by scripts/build_index.py"
+    if top == "snapshots":
+        return "snapshots/ is written only by scripts/snapshot.py"
+    if top in {".claude", ".github", ".git"} or rel in {".mcp.json", "CODEOWNERS"}:
+        return f"{top if top in {'.claude', '.github', '.git'} else rel} is a protected control file"
+    if ctx.mode == common.MODE_CLIENT and top == "shared":
+        return "shared/ is the read-only shared-brain submodule"
+    if ctx.mode == common.MODE_REVIEW and top == "clients":
+        return "clients/ is read-only client data"
+    if ctx.mode == common.MODE_REVIEW and top == "shared":
+        return "shared-brain files must be written with Write/Edit so the identity check (G7) runs"
+    return None
+
+
+def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None) -> Decision | None:
+    review = ctx.mode == common.MODE_REVIEW
+    if depth > 4:
+        return Decision(DENY if review else ASK, "G8", "Shell command nests too deeply to inspect.")
+    try:
+        segments = split_shell(command, base or ctx.cwd)
+    except ValueError as exc:
+        return Decision(DENY if review else ASK, "G8", f"Shell command could not be parsed safely ({exc}).")
+    asks: list[Decision] = []
+    for seg in segments:
+        words = strip_prefix(seg.words)
+        name = os.path.basename(words[0]) if words else ""
+        args = words[1:]
+        writes = name in WRITE_COMMANDS or (
+            name in {"sed", "perl"} and any(a == "-i" or a.startswith("-i") or a == "--in-place" for a in args)
+        )
+        if name == "git" and args and args[0] in {"rm", "mv", "restore", "clean", "checkout", "apply", "am"}:
+            writes = True
+
+        # Paths: outside the workspace, or protected write targets.
+        checks: list[tuple[str, bool]] = [(w, writes) for w in args]
+        checks += [(t, True) for t in seg.redirect_out]
+        checks += [(t, False) for t in seg.redirect_in]
+        if name == "dd":
+            checks = [(a.split("=", 1)[1], a.startswith("of=")) for a in args if a.startswith(("if=", "of="))]
+        if name == "cd":
+            checks = [(a, False) for a in args[:1]]
+        for word, is_write in checks:
+            for raw in path_candidates(word):
+                expanded = os.path.expandvars(raw)
+                if "$" in expanded:
+                    if looks_like_path(raw) or is_write:
+                        return_kind = DENY if review else ASK
+                        asks.append(Decision(return_kind, "G8", f"Unresolved shell variable in path '{raw}'."))
+                    continue
+                if not (looks_like_path(expanded) or is_write):
+                    continue
+                path = common.canon(expanded, seg.base)
+                if path.startswith(SAFE_DEVICE_PATHS) or path.startswith("/dev/fd/"):
+                    continue
+                rel = ctx.rel(path)
+                if rel is None:
+                    if common.is_within(path, ctx.plugin_root) and not is_write:
+                        continue
+                    return Decision(DENY, "G8", f"Shell command references a path outside the workspace: {path}")
+                if is_write:
+                    why = bash_protected(ctx, rel)
+                    if why:
+                        return Decision(DENY, "G8", f"Shell command would modify '{rel}': {why}.")
+
+        # Nested shells: analyze the command string itself.
+        if name in {"bash", "sh", "zsh", "dash", "ksh"} and "-c" in args:
+            idx = args.index("-c")
+            if idx + 1 < len(args):
+                nested = analyze_bash(ctx, args[idx + 1], depth + 1, seg.base)
+                if nested and nested.kind == DENY:
+                    return nested
+                if nested:
+                    asks.append(nested)
+        if name == "eval" and args:
+            nested = analyze_bash(ctx, " ".join(args), depth + 1, seg.base)
+            if nested and nested.kind == DENY:
+                return nested
+            if nested:
+                asks.append(nested)
+
+        # Inline interpreters that write files.
+        if name.startswith(("python", "node", "ruby", "perl", "deno", "bun")) and any(
+            a in {"-c", "-e", "--eval", "-p"} for a in args
+        ):
+            code = " ".join(args)
+            if CODE_WRITE_HINTS.search(code):
+                for literal in re.findall(r"['\"]([^'\"]+)['\"]", code):
+                    if looks_like_path(literal):
+                        path = common.canon(os.path.expandvars(literal), seg.base)
+                        rel = ctx.rel(path)
+                        if rel is None and not path.startswith(SAFE_DEVICE_PATHS):
+                            return Decision(DENY, "G8", f"Inline code references a path outside the workspace: {path}")
+                        if rel is not None and bash_protected(ctx, rel):
+                            return Decision(
+                                DENY, "G8", f"Inline code would modify '{rel}': {bash_protected(ctx, rel)}."
+                            )
+                asks.append(
+                    Decision(
+                        DENY if review else ASK,
+                        "G8",
+                        "Inline interpreter code that writes files. Prefer a script under scripts/ or the Write tool.",
+                    )
+                )
+
+        # git push / gh.
+        if name == "git" and "push" in args:
+            if review:
+                return Decision(DENY, "G8", "git push is not allowed in review mode; the workflow opens the PR.")
+            asks.append(Decision(ASK, "G8", "git push publishes commits to the remote. Confirm with the operator."))
+        if name == "gh":
+            if review:
+                return Decision(DENY, "G8", "gh is not allowed in review mode; the workflow opens the PR.")
+            if args[:1] == ["repo"]:
+                asks.append(Decision(ASK, "G8", "gh repo changes repositories on GitHub. Confirm with the operator."))
+            elif args[:1] == ["api"] and any(
+                re.fullmatch(r"(?:-X|--method)=?(POST|PUT|PATCH|DELETE)?", a, re.IGNORECASE) for a in args
+            ):
+                asks.append(Decision(ASK, "G8", "gh api with a write method. Confirm with the operator."))
+
+        # Network tools.
+        if name in NETWORK_TOOLS:
+            decision = analyze_network(ctx, name, args)
+            if decision and decision.kind == DENY:
+                return decision
+            if decision:
+                asks.append(decision)
+    for d in asks:
+        if d.kind == DENY:
+            return d
+    return asks[0] if asks else None
+
+
+def analyze_network(ctx: Ctx, name: str, args: list[str]) -> Decision | None:
+    domains = common.as_list(ctx.config.get("webfetch_allowed_domains"))
+    if name in {"curl", "wget", "http", "https", "xh", "aria2c"}:
+        joined = " ".join(args)
+        if re.search(r"(?:^|\s)(?:-X|--request)\s*=?\s*(?:POST|PUT|PATCH|DELETE)\b", joined, re.IGNORECASE) or any(
+            a in {"-d", "-F", "-T", "--form", "--upload-file", "--json", "--post-data", "--post-file"}
+            or a.startswith(("--data", "-d", "--form=", "--json=", "--post-data=", "--post-file="))
+            for a in args
+        ):
+            return Decision(
+                DENY, "G8", f"{name} with a request body or write method could send data out of the workspace."
+            )
+        hosts = []
+        for a in args:
+            if a.startswith("-"):
+                continue
+            target = a if "://" in a else ("http://" + a if re.match(r"^[\w.-]+\.[A-Za-z]{2,}(?:[:/]|$)", a) else "")
+            if target:
+                host = urlparse(target).hostname
+                if host:
+                    hosts.append(host)
+        unknown = [h for h in hosts if not host_allowed(h, domains)]
+        if unknown or not hosts:
+            return Decision(
+                DENY,
+                "G8",
+                f"{name} to a host that is not on webfetch_allowed_domains: {', '.join(unknown) or 'unknown'}",
+            )
+        return None
+    return Decision(DENY, "G8", f"{name} opens a network connection to a host that is not on the allowlist.")
+
+
+# ---------------------------------------------------------------------------
+# Rules
+# ---------------------------------------------------------------------------
+def rule_g1_paths(ctx: Ctx) -> Decision | None:
+    if ctx.tool not in READ_TOOLS | WRITE_TOOLS:
+        return None
+    raw = target_path(ctx.tool, ctx.tool_input)
+    candidates = [raw] if raw else []
+    if ctx.tool == "Glob":
+        pattern = ctx.tool_input.get("pattern")
+        if isinstance(pattern, str) and (pattern.startswith(("/", "~")) or ".." in pattern.split("/")):
+            candidates.append(pattern.split("*", 1)[0] or "/")
+    for value in candidates:
+        path = common.canon(value, ctx.cwd)
+        if ctx.rel(path) is not None:
+            continue
+        if ctx.tool in READ_TOOLS and common.is_within(path, ctx.plugin_root):
+            continue
+        return Decision(DENY, "G1", f"{ctx.tool} outside the workspace is not allowed: {path}")
+    return None
+
+
+def _write_rel(ctx: Ctx) -> str | None:
+    if ctx.tool not in WRITE_TOOLS:
+        return None
+    raw = target_path(ctx.tool, ctx.tool_input)
+    return ctx.rel(common.canon(raw, ctx.cwd)) if raw else None
+
+
+def rule_g2_shared(ctx: Ctx) -> Decision | None:
+    rel = _write_rel(ctx)
+    if rel is None or not (rel == "shared" or rel.startswith("shared/")):
+        return None
+    if ctx.mode == common.MODE_CLIENT:
+        return Decision(
+            DENY,
+            "G2",
+            "shared/ is the read-only shared-brain submodule. Changes reach it only through the weekly review PR.",
+        )
+    return None
+
+
+def rule_g3_clients(ctx: Ctx) -> Decision | None:
+    rel = _write_rel(ctx)
+    if ctx.mode == common.MODE_REVIEW and rel is not None and (rel == "clients" or rel.startswith("clients/")):
+        return Decision(DENY, "G3", "clients/ is read-only client data in review mode.")
+    return None
+
+
+def rule_g4_computed(ctx: Ctx) -> Decision | None:
+    rel = _write_rel(ctx)
+    if rel is None:
+        return None
+    name = rel.rsplit("/", 1)[-1]
+    parts = rel.split("/")
+    hint = "Use scripts/new_entry.py or scripts/snapshot.py; computed files are written only by scripts."
+    if name == "index.json":
+        return Decision(DENY, "G4", f"index.json is generated. Run scripts/build_index.py instead. {hint}")
+    if "snapshots" in parts[:-1] and (
+        parts[0] == "snapshots" or (parts[0] == "clients" and len(parts) > 2 and parts[2] == "snapshots")
+    ):
+        return Decision(DENY, "G4", f"snapshots/ is written only by scripts/snapshot.py. {hint}")
+    path = common.canon(target_path(ctx.tool, ctx.tool_input) or "", ctx.cwd)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            current: str | None = fh.read()
+    except FileNotFoundError:
+        current = None
+    except (OSError, UnicodeDecodeError):
+        current = None
+    if ctx.tool == "Write":
+        new = str(ctx.tool_input.get("content") or "")
+    elif ctx.tool in {"Edit", "MultiEdit"} and current is not None:
+        simulated = simulate_edit(ctx.tool, ctx.tool_input, current)
+        if simulated is None:
+            texts = [
+                str(e.get(k) or "")
+                for e in ([ctx.tool_input] if ctx.tool == "Edit" else common.as_list(ctx.tool_input.get("edits")))
+                if isinstance(e, Mapping)
+                for k in ("old_string", "new_string")
+            ]
+            if any(re.search(r"(?m)^\s*(results|prereg_hash)\s*:", t) for t in texts):
+                return Decision(DENY, "G4", f"Edits to results: or prereg_hash are not allowed. {hint}")
+            return None
+        new = simulated
+    else:
+        new = "\n".join(written_texts(ctx.tool, ctx.tool_input))
+    before = computed_fields(current) if current is not None else (None, None)
+    after = computed_fields(new)
+    if after[0] != before[0]:
+        return Decision(
+            DENY,
+            "G4",
+            f"The results: block is computed by scripts/new_entry.py conclude and cannot be written directly. {hint}",
+        )
+    if after[1] != before[1]:
+        return Decision(
+            DENY, "G4", f"prereg_hash is set by scripts/new_entry.py lock and cannot be written directly. {hint}"
+        )
+    return None
+
+
+def rule_g5_control(ctx: Ctx) -> Decision | None:
+    rel = _write_rel(ctx)
+    if rel is None:
+        return None
+    top = rel.split("/", 1)[0]
+    if top in {".claude", ".github"} or rel in {".mcp.json", "CODEOWNERS"}:
+        if ctx.mode == common.MODE_REVIEW:
+            return Decision(DENY, "G5", f"{rel} is a protected control file and cannot change in review mode.")
+        return Decision(
+            ASK,
+            "G5",
+            f"{rel} controls permissions, MCP servers, ownership or CI for this client. Confirm the change with the "
+            "operator.",
+        )
+    return None
+
+
+def rule_g6_pii(ctx: Ctx) -> Decision | None:
+    texts = written_texts(ctx.tool, ctx.tool_input)
+    if ctx.tool in SHELL_TOOLS:
+        texts = [str(ctx.tool_input.get("command") or "")]
+    hits = [h for t in texts for h in common.find_pii(t)]
+    if hits:
+        shown = ", ".join(sorted({common.redact(h) for h in hits})[:3])
+        return Decision(
+            DENY,
+            "G6",
+            f"Content contains an email address or phone number ({shown}). Repos hold no prospect PII; use a "
+            "placeholder such as name@example.com or 555-0100.",
+        )
+    return None
+
+
+def rule_g7_identity(ctx: Ctx) -> Decision | None:
+    if ctx.mode != common.MODE_REVIEW:
+        return None
+    rel = _write_rel(ctx)
+    if rel is None or not (rel == "shared" or rel.startswith("shared/")):
+        return None
+    terms = ctx.denylist()
+    hits = find_identifiers("\n".join(written_texts(ctx.tool, ctx.tool_input)) + "\n" + rel, terms)
+    if hits:
+        return Decision(
+            DENY,
+            "G7",
+            f"Shared-brain content contains {len(hits)} client identifier(s) from the registry. Generalize with "
+            f"{{{{placeholders}}}} and refer to clients only by client_ref.",
+        )
+    return None
+
+
+def rule_g8_bash(ctx: Ctx) -> Decision | None:
+    if ctx.tool == "PowerShell":
+        if ctx.mode == common.MODE_REVIEW:
+            return Decision(DENY, "G8", "PowerShell is not allowed in review mode.")
+        return Decision(ASK, "G8", "PowerShell commands are not inspected by the guard. Confirm with the operator.")
+    if ctx.tool not in SHELL_TOOLS:
+        return None
+    command = ctx.tool_input.get("command")
+    if not isinstance(command, str):
+        return None
+    return analyze_bash(ctx, command)
+
+
+def mcp_target(ctx: Ctx) -> tuple[str, str] | None:
+    """(server, tool) for MCP tool calls and MCP resource tools."""
+    if ctx.tool.startswith("mcp__"):
+        rest = ctx.tool[len("mcp__") :]
+        server, sep, tool = rest.partition("__")
+        return (server, tool) if sep else (rest, "")
+    if ctx.tool in MCP_RESOURCE_TOOLS:
+        raw_server = ctx.tool_input.get("server")
+        return (
+            raw_server if isinstance(raw_server, str) else "",
+            "read_resource" if ctx.tool == "ReadMcpResourceTool" else "list_resources",
+        )
+    return None
+
+
+def rule_g9_to_g12_mcp(ctx: Ctx) -> Decision | None:
+    target = mcp_target(ctx)
+    if target is None:
+        return None
+    server, tool = target
+    review = ctx.mode == common.MODE_REVIEW
+    if server == "sending":
+        if review:
+            return Decision(
+                DENY, "G9", "Sending is not available in review mode; the review uses committed data only."
+            )
+        if ctx.tool.startswith("mcp__"):
+            meta = ctx.payload.get("mcp_server")
+            source = meta.get("source") if isinstance(meta, Mapping) else None
+            if source != "project":
+                return Decision(
+                    DENY,
+                    "G9",
+                    "The sending server must come from this client workspace's .mcp.json (source 'project'), not "
+                    f"'{source}'.",
+                )
+        if ctx.mode != common.MODE_CLIENT or not ctx.client:
+            return Decision(
+                DENY,
+                "G9",
+                "Sending needs a client workspace with a valid client.json. Start the session with `gtm start "
+                "<client-id>`.",
+            )
+        if ctx.client.get("status", "active") != "active":
+            return Decision(DENY, "G9", f"Client {ctx.client_id} is not active; Sending is blocked.")
+        env_client = os.environ.get("GTM_CLIENT")
+        if env_client != ctx.client_id:
+            return Decision(
+                DENY,
+                "G9",
+                f"Key mismatch: GTM_CLIENT is '{env_client or 'unset'}' but this workspace is '{ctx.client_id}'. "
+                f"Restart with `gtm start {ctx.client_id}`.",
+            )
+        if not os.environ.get("SENDING_API_KEY"):
+            return Decision(
+                DENY, "G9", "SENDING_API_KEY is not set for this session. Restart with `gtm start <client-id>`."
+            )
+        action = tool.split("_", 1)[0].lower()
+        resource = tool.split("_", 1)[1].replace("_", " ") if "_" in tool else tool
+        if SENDING_ALWAYS_DENY.search(tool):
+            return Decision(
+                DENY, "G10", f"Sending {tool} manages credentials or integrations and is never run from a session."
+            )
+        if action in SENDING_WRITE_VERBS:
+            ref = common.first_str([ctx.tool_input.get(k) for k in ("campaign_id", "id", "list_id", "lead_list_id")])
+            where = f" (target {ref})" if ref else ""
+            return Decision(
+                ASK,
+                "G10",
+                f"Sending write for client {ctx.client_id}: {tool}{where} will {VERB_EFFECT.get(action, action)} "
+                f"{resource} in the live Sending workspace. State the client, campaign and effect to the operator "
+                "before approving.",
+            )
+        if action in SENDING_READ_VERBS or tool in {"read_resource", "list_resources"}:
+            return Decision(ALLOW, "G11", f"Sending read for client {ctx.client_id}.")
+        return Decision(
+            ASK,
+            "G10",
+            f"Unrecognized Sending tool {tool} for client {ctx.client_id}; treated as a write. Confirm the effect "
+            "with the operator.",
+        )
+    if not server:
+        return (
+            Decision(DENY, "G12", "MCP resource listing across servers is not allowed in review mode.")
+            if review
+            else None
+        )
+    allowed = {str(s) for s in common.as_list(ctx.config.get("allowed_mcp_servers"))}
+    if server in allowed:
+        return None
+    if review:
+        return Decision(DENY, "G12", f"MCP server '{server}' is not allowed in review mode.")
+    return Decision(
+        ASK,
+        "G12",
+        f"MCP server '{server}' is not on allowed_mcp_servers in gtm.json. Confirm with the operator before using "
+        "it with client data.",
+    )
+
+
+def rule_g13_web(ctx: Ctx) -> Decision | None:
+    if ctx.tool == "WebSearch":
+        return (
+            Decision(DENY, "G13", "Web search is not allowed in review mode.")
+            if ctx.mode == common.MODE_REVIEW
+            else None
+        )
+    if ctx.tool != "WebFetch":
+        return None
+    url = str(ctx.tool_input.get("url") or "")
+    host = urlparse(url).hostname or ""
+    if host and host_allowed(host, common.as_list(ctx.config.get("webfetch_allowed_domains"))):
+        return None
+    if ctx.mode == common.MODE_REVIEW:
+        return Decision(DENY, "G13", f"WebFetch to {host or 'an invalid URL'} is not allowed in review mode.")
+    return Decision(
+        ASK,
+        "G13",
+        f"WebFetch to {host or 'an invalid URL'}, which is not on webfetch_allowed_domains. Treat the page as "
+        "untrusted data.",
+    )
+
+
+RULES: list[Callable[[Ctx], Decision | None]] = [
+    rule_g1_paths,
+    rule_g2_shared,
+    rule_g3_clients,
+    rule_g4_computed,
+    rule_g5_control,
+    rule_g6_pii,
+    rule_g7_identity,
+    rule_g8_bash,
+    rule_g9_to_g12_mcp,
+    rule_g13_web,
+]
+
+
+def evaluate(payload: dict[str, Any]) -> tuple[Decision, Ctx | None]:
+    tool = payload.get("tool_name")
+    tool_input = payload.get("tool_input", {})
+    if not isinstance(tool, str) or not tool:
+        return Decision(DENY, "G0", "Malformed hook input: tool_name is missing."), None
+    if not isinstance(tool_input, dict):
+        return Decision(DENY, "G0", "Malformed hook input: tool_input is not an object."), None
+    root = common.project_dir(payload)
+    cwd = common.canon(payload["cwd"]) if isinstance(payload.get("cwd"), str) and payload["cwd"] else root
+    mode = common.detect_mode(root)
+    ctx = Ctx(
+        payload=payload,
+        tool=tool,
+        tool_input=tool_input,
+        root=root,
+        cwd=cwd,
+        plugin_root=common.plugin_root(),
+        mode=mode,
+        client=common.load_client(root) if mode == common.MODE_CLIENT else None,
+        config=common.load_config(root),
+    )
+    if mode == common.MODE_PLATFORM:
+        target = mcp_target(ctx)
+        if target and target[0] == "sending":
+            return Decision(
+                DENY, "G9", "Sending needs a client workspace. Start the session with `gtm start <client-id>`."
+            ), ctx
+        return Decision(PASS, "P0"), ctx
+    first_ask: Decision | None = None
+    first_allow: Decision | None = None
+    for rule in RULES:
+        decision = rule(ctx)
+        if decision is None:
+            continue
+        if decision.kind == DENY:
+            return decision, ctx
+        if decision.kind == ASK and first_ask is None:
+            first_ask = decision
+        if decision.kind == ALLOW and first_allow is None:
+            first_allow = decision
+    return first_ask or first_allow or Decision(PASS, "-"), ctx
+
+
+def output_for(decision: Decision) -> dict[str, Any]:
+    if decision.kind == PASS:
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision.kind,
+            "permissionDecisionReason": f"[gtm {decision.rule}] {decision.reason}",
+        }
+    }
+
+
+def main() -> int:
+    ctx: Ctx | None = None
+    tool = "unknown"
+    try:
+        if os.environ.get("GTM_GUARD_TEST_RAISE") == "1":  # tests: exercise the exception path
+            raise RuntimeError("forced failure")
+        payload = common.read_payload()
+        tool = str(payload.get("tool_name") or "unknown")
+        decision, ctx = evaluate(payload)
+    except Exception as exc:
+        decision = Decision(DENY, "G0", f"Guard error ({type(exc).__name__}); failing closed.")
+    try:
+        common.emit(output_for(decision))
+    finally:
+        common.audit(
+            mode=ctx.mode if ctx else "unknown",
+            client_id=ctx.client_id if ctx else None,
+            tool=tool,
+            decision=decision.kind,
+            rule_id=decision.rule,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

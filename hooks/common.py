@@ -1,0 +1,357 @@
+"""Shared helpers for the gtm plugin hooks.
+
+Standard library only (spec §0.2): hooks must start fast and must not depend on the
+pinned packages that scripts use. Every hook reads one JSON object on stdin and prints
+at most one JSON object on stdout.
+
+Workspace modes (spec §6):
+  client    the workspace root has a client.json
+  review    GTM_MODE=review and the workspace has clients/ and shared/
+  platform  anything else (development of the platform itself)
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+MODE_CLIENT = "client"
+MODE_REVIEW = "review"
+MODE_PLATFORM = "platform"
+
+# Mirrors gtm/config.py DEFAULT_CONFIG (spec §5 plus addenda A3). Hooks cannot import the
+# package, so tests/test_hooks.py checks that the two stay in sync.
+DEFAULT_CONFIG: dict[str, Any] = {
+    "schema_version": 1,
+    "timezone": "America/Los_Angeles",
+    "review_day": "Friday",
+    "review_local_time": "13:00",
+    "thresholds": {
+        "min_delivered_per_arm": 300,
+        "min_positive_events_per_arm": 5,
+        "min_days": 7,
+        "low": {"p_beat": 0.80, "min_delivered_per_arm": 300},
+        "medium": {"p_beat": 0.90, "min_delivered_per_arm": 500},
+        "high": {"p_beat": 0.95, "min_delivered_per_arm": 1000},
+        "max_bounce_rate": 0.03,
+        "max_spam_complaint_rate": 0.001,
+        "max_unsubscribe_rate": 0.01,
+    },
+    "promotion": {
+        "min_clients_segment": 2,
+        "min_clients_universal": 3,
+        "min_verticals_universal": 2,
+        "min_confidence": "medium",
+        "max_effect_ratio": 5,
+        "manual_provenance_cap": "low",
+    },
+    "efficacy_min_applications": 8,
+    "lesson_review_days": 90,
+    "session_context_max_lessons": 8,
+    "allowed_mcp_servers": ["sending"],
+    "webfetch_allowed_domains": ["sender.example", "code.claude.com"],
+}
+
+# ---------------------------------------------------------------------------
+# PII patterns (G6). Same patterns as gtm/anonymize.py (tests check); placeholders are allowed.
+# ---------------------------------------------------------------------------
+EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])")
+PHONE_RE = re.compile(
+    r"(?<![\w.])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\d{2,4}[\s.-])\d{3,4}[\s.-]\d{3,4}(?!\w|\.\d)"
+)
+PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net")
+PLACEHOLDER_TLDS = (".example", ".test", ".invalid", ".localhost")
+_FICTIONAL_PHONE = re.compile(r"555[\s.-]?01\d\d")
+# Hook-only additions: commit trailers use these and they identify no prospect.
+_NOREPLY = re.compile(r"^(?:no-?reply@|[\w.+-]+@users\.noreply\.github\.com$)", re.IGNORECASE)
+
+
+def is_placeholder_email(addr: str) -> bool:
+    local, _, domain = addr.lower().rpartition("@")
+    if "{{" in local or domain in PLACEHOLDER_DOMAINS or _NOREPLY.search(addr):
+        return True
+    return domain.endswith(tuple("." + d for d in PLACEHOLDER_DOMAINS) + PLACEHOLDER_TLDS)
+
+
+def find_pii(text: str) -> list[str]:
+    """Emails and phone numbers that are not placeholders (patterns as gtm/anonymize.py)."""
+    if not text:
+        return []
+    hits = [m.group(0) for m in EMAIL_RE.finditer(text) if not is_placeholder_email(m.group(0))]
+    hits += [m.group(0) for m in PHONE_RE.finditer(text) if not _FICTIONAL_PHONE.search(m.group(0))]
+    return hits
+
+
+def redact(value: str) -> str:
+    """Mask all but the shape of a PII hit so reasons and logs never echo it."""
+    if "@" in value:
+        local, _, domain = value.partition("@")
+        return f"{local[:1]}***@{domain[:1]}***"
+    return re.sub(r"\d", "#", value)
+
+
+# ---------------------------------------------------------------------------
+# Hook I/O
+# ---------------------------------------------------------------------------
+class HookInputError(ValueError):
+    """Raised when stdin is not a JSON object."""
+
+
+def read_payload(stream: Any = None) -> dict[str, Any]:
+    raw = (stream or sys.stdin).read()
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise HookInputError(f"stdin is not JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise HookInputError("stdin JSON is not an object")
+    return data
+
+
+def emit(obj: Mapping[str, Any]) -> None:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")))
+    sys.stdout.flush()
+
+
+def additional_context(event: str, text: str) -> dict[str, Any]:
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+
+
+# ---------------------------------------------------------------------------
+# Paths and workspace
+# ---------------------------------------------------------------------------
+def canon(path: str, base: str | None = None) -> str:
+    """Canonicalize a path with os.path.realpath, resolving ``~`` and relatives against base."""
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        path = os.path.join(base or os.getcwd(), path)
+    return os.path.realpath(path)
+
+
+def is_within(path: str, root: str) -> bool:
+    """True if canonical ``path`` is ``root`` or inside it."""
+    if not root:
+        return False
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def project_dir(payload: Mapping[str, Any] | None = None) -> str:
+    env = os.environ.get("CLAUDE_PROJECT_DIR")
+    if env:
+        return canon(env)
+    if payload and isinstance(payload.get("cwd"), str) and payload["cwd"]:
+        return canon(payload["cwd"])
+    return canon(os.getcwd())
+
+
+def plugin_root() -> str:
+    env = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if env:
+        return canon(env)
+    return canon(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+
+
+def plugin_data() -> str:
+    env = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if env:
+        return canon(env)
+    return canon("~/.claude/plugins/data/gtm-gtm-platform")
+
+
+def detect_mode(root: str) -> str:
+    if os.path.isfile(os.path.join(root, "client.json")):
+        return MODE_CLIENT
+    if (
+        os.environ.get("GTM_MODE") == "review"
+        and os.path.isdir(os.path.join(root, "clients"))
+        and os.path.isdir(os.path.join(root, "shared"))
+    ):
+        return MODE_REVIEW
+    return MODE_PLATFORM
+
+
+def load_json(path: str) -> Any:
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_json_or(path: str, default: Any) -> Any:
+    try:
+        return load_json(path)
+    except (OSError, ValueError):
+        return default
+
+
+def load_client(root: str) -> dict[str, Any] | None:
+    data = load_json_or(os.path.join(root, "client.json"), None)
+    if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
+        return data
+    return None
+
+
+def _deep_merge(base: dict[str, Any], over: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = json.loads(json.dumps(base))
+    for key, value in over.items():
+        if isinstance(value, Mapping) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def load_config(root: str) -> dict[str, Any]:
+    """Merge config/gtm.json or shared/config/gtm.json over the defaults (as gtm/config.py)."""
+    for rel in ("config/gtm.json", "shared/config/gtm.json"):
+        data = load_json_or(os.path.join(root, rel), None)
+        if isinstance(data, dict):
+            return _deep_merge(DEFAULT_CONFIG, data)
+    return _deep_merge(DEFAULT_CONFIG, {})
+
+
+# ---------------------------------------------------------------------------
+# client_ref
+# ---------------------------------------------------------------------------
+def _local_salt() -> str:
+    """Per-install salt for operator machines, which never hold GTM_REF_SALT (spec §3.6).
+
+    Local refs key hook state and audit lines only; they never reach the shared brain.
+    """
+    path = os.path.join(plugin_data(), "ref-salt")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            salt = fh.read().strip()
+            if salt:
+                return salt
+    except OSError:
+        pass
+    salt = secrets.token_hex(32)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(salt)
+    return salt
+
+
+def client_ref(client_id: str | None) -> str:
+    """``c-`` + first 8 hex of HMAC-SHA256(key=salt, msg=client_id), as gtm/anonymize.py."""
+    if not client_id:
+        return "none"
+    salt = os.environ.get("GTM_REF_SALT")
+    if not salt:
+        try:
+            salt = _local_salt()
+        except OSError:
+            return "c-unsalted"
+    digest = hmac.new(salt.encode(), client_id.encode(), hashlib.sha256).hexdigest()
+    return "c-" + digest[:8]
+
+
+# ---------------------------------------------------------------------------
+# Audit (spec §6): JSON lines with no tool content; optional detached webhook post.
+# ---------------------------------------------------------------------------
+_WEBHOOK_SNIPPET = (
+    "import sys,urllib.request\n"
+    "try:\n"
+    " r=urllib.request.Request(sys.argv[1],data=sys.argv[2].encode(),"
+    "headers={'Content-Type':'application/json'},method='POST')\n"
+    " urllib.request.urlopen(r,timeout=1).close()\n"
+    "except Exception:\n"
+    " pass\n"
+)
+
+AUDIT_FIELDS = ("ts", "mode", "client_ref", "tool", "decision", "rule_id", "operator")
+
+
+def utcnow() -> _dt.datetime:
+    fake = os.environ.get("GTM_FAKE_NOW")  # tests only
+    if fake:
+        return _dt.datetime.fromisoformat(fake.replace("Z", "+00:00")).astimezone(_dt.UTC)
+    return _dt.datetime.now(_dt.UTC)
+
+
+def audit(
+    *,
+    mode: str,
+    client_id: str | None,
+    tool: str,
+    decision: str,
+    rule_id: str,
+    extra: Mapping[str, Any] | None = None,
+) -> None:
+    """Append one audit line. Never raises; never records tool input or content."""
+    try:
+        now = utcnow()
+        line: dict[str, Any] = {
+            "ts": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "mode": mode,
+            "client_ref": client_ref(client_id) if client_id else "none",
+            "tool": tool,
+            "decision": decision,
+            "rule_id": rule_id,
+            "operator": os.environ.get("GTM_OPERATOR") or "unknown",
+        }
+        if extra:
+            for key, value in extra.items():
+                if key not in line and isinstance(value, (str, int, float, bool)):
+                    line[key] = value
+        text = json.dumps(line, separators=(",", ":"))
+        directory = os.path.join(plugin_data(), "audit")
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd = os.open(
+            os.path.join(directory, now.strftime("%Y-%m") + ".jsonl"),
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+        url = os.environ.get("GTM_AUDIT_WEBHOOK")
+        if url and url.startswith("https://"):
+            subprocess.Popen(
+                [sys.executable, "-S", "-c", _WEBHOOK_SNIPPET, url, text],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Small utilities
+# ---------------------------------------------------------------------------
+def parse_semver(text: str | None) -> tuple[int, int, int] | None:
+    if not text:
+        return None
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", text.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def first_str(values: Iterable[Any]) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value:
+            return value
+    return None

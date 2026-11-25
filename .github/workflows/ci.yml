@@ -34,7 +34,8 @@ jobs:
         run: ruff check .
       - name: Type-check
         run: |
-          if [ -d gtm ]; then mypy gtm; else echo "gtm/ not present yet; skipping"; fi
+          mypy gtm
+          mypy --strict hooks/*.py
       - name: Tests with coverage
         run: |
           if ls tests/test_*.py >/dev/null 2>&1; then

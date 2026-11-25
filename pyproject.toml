@@ -13,7 +13,7 @@ gtm = ["schemas/*.schema.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "hooks"]
 addopts = "-q --strict-markers"
 
 [tool.coverage.run]

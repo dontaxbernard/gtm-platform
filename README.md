@@ -9,7 +9,7 @@ This repository holds:
 - the `cli/gtm` operator CLI (install it on your PATH with `cli/install.sh`);
 - templates for `gtm-shared-brain`, `gtm-client-<id>` and `gtm-review`.
 
-> Status: Phase 1 skeleton. Most components are stubs; see `CHANGELOG.md`.
+> Status: in development. The deterministic core (Phase 2) and hooks and CLI (Phase 3) are complete; skills are stubs until Phase 4. See `CHANGELOG.md`.
 
 ## Install the plugin (operators)
 
@@ -23,6 +23,9 @@ This repository holds:
 ```
 cli/install.sh            # symlinks cli/gtm into ~/.local/bin
 gtm version
+gtm start <client-id>     # open Claude Code in ~/gtm/clients/gtm-client-<id> with that client's key
+gtm status                # open experiments, shared-brain version gap, lesson warnings
+gtm validate              # validate + index freshness + leak scan
 ```
 
 ## Develop

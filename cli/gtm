@@ -1,24 +1,172 @@
 #!/usr/bin/env bash
-# gtm: operator CLI for the GTM Brain Platform.
-# Lives in cli/, not bin/ (decision D1): a plugin's top-level bin/ goes on Claude's Bash PATH
-# and claude.ai/Cowork refuse to install such a plugin. Install it on your PATH with cli/install.sh.
-# Phase 1 stub. Commands (start, status, validate, ...) and pre-flight checks arrive in Phase 3 (spec §7).
+# gtm: operator CLI for the GTM Brain Platform (spec §7).
+#
+# Lives in cli/, not bin/ (decision D1): a plugin's top-level bin/ goes on Claude's Bash PATH and
+# claude.ai/Cowork refuse to install such a plugin. Install it on your PATH with cli/install.sh.
+#
+# Secrets: the Sending key is resolved from client.json's secret_ref into the environment of the
+# Claude process only. It is never echoed, logged or written to disk.
 set -euo pipefail
 
-VERSION="$(python3 -c 'import json,os,sys;print(json.load(open(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])),"..",".claude-plugin","plugin.json")))["version"])' "$0")"
+GTM_ROOT="$(cd "$(dirname "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")/.." && pwd)"
+VERSION="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$GTM_ROOT/.claude-plugin/plugin.json")"
+CLIENTS_DIR="${GTM_CLIENTS_DIR:-$HOME/gtm/clients}"
+CLAUDE_BIN="${GTM_CLAUDE_BIN:-claude}"
+
+die() { printf 'gtm: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'gtm: warning: %s\n' "$*" >&2; }
+info() { printf 'gtm: %s\n' "$*" >&2; }
+
+usage() {
+  cat <<USAGE
+gtm ${VERSION}: operator CLI for the GTM Brain Platform
+
+Usage: gtm <command> [args]
+
+  start <client-id>   Open a Claude Code session in the client workspace with that client's
+                      Sending key in the session environment only (runs pre-flight first)
+  status [client-id]  Active client, open experiments, shared-brain version gap, lesson warnings
+  validate [dir]      validate.py + build_index.py --check + scan_leaks.py (+ tests in the platform repo)
+  version             Print the platform version
+  help                Show this help
+
+Environment:
+  GTM_CLIENTS_DIR     Where client workspaces live (default ~/gtm/clients; each is gtm-client-<id>)
+  GTM_OPERATOR        Your GitHub handle for audit lines (default: from gh or git config)
+USAGE
+}
+
+valid_id() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || die "invalid client id '$1' (lowercase letters, digits, hyphens)"; }
+
+client_dir() { printf '%s/gtm-client-%s' "$CLIENTS_DIR" "$1"; }
+
+# Print one field of client.json (dotted path); empty if absent.
+client_field() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for part in sys.argv[2].split("."):
+    data = data.get(part) if isinstance(data, dict) else None
+print("" if data is None else data)
+PY
+}
+
+resolve_secret() {  # $1 = secret_ref; prints the secret on stdout for capture only
+  local ref="$1"
+  case "$ref" in
+    op://*)
+      command -v op >/dev/null || die "secret_ref uses 1Password but the 'op' CLI is not installed"
+      op read --no-newline "$ref" ;;
+    vault:*)
+      command -v vault >/dev/null || die "secret_ref uses Vault but the 'vault' CLI is not installed"
+      local spec="${ref#vault:}" path field
+      path="${spec%%#*}"; field="${spec#*#}"
+      [[ "$path" != "$spec" && -n "$field" ]] || die "vault secret_ref must look like vault:<path>#<field>"
+      vault kv get -field="$field" "$path" ;;
+    env:*)
+      local var="${ref#env:}"
+      [[ "$var" =~ ^[A-Z_][A-Z0-9_]*$ ]] || die "env secret_ref must name an environment variable"
+      [[ -n "${!var:-}" ]] || die "secret_ref env:$var is not set in this shell"
+      printf '%s' "${!var}" ;;
+    *) die "unsupported secret_ref scheme (use op://, vault: or env:)" ;;
+  esac
+}
+
+operator_handle() {
+  if [[ -n "${GTM_OPERATOR:-}" ]]; then printf '%s' "$GTM_OPERATOR"; return; fi
+  local login=""
+  if command -v gh >/dev/null; then login="$(gh api user --jq .login 2>/dev/null || true)"; fi
+  [[ -n "$login" ]] || login="$(git config --get github.user 2>/dev/null || true)"
+  if [[ -n "$login" ]]; then printf '@%s' "${login#@}"; else printf 'unknown'; fi
+}
+
+version_ge() {  # version_ge A B: true if A >= B
+  python3 - "$1" "$2" <<'PY'
+import re, sys
+def v(s):
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", s.strip())
+    if not m:
+        sys.exit(2)
+    return tuple(map(int, m.groups()))
+sys.exit(0 if v(sys.argv[1]) >= v(sys.argv[2]) else 1)
+PY
+}
+
+preflight() {  # $1 = workspace
+  local dir="$1" min
+  min="$(client_field "$dir/client.json" min_plugin_version)"
+  if [[ -n "$min" ]] && ! version_ge "$VERSION" "$min"; then
+    die "client requires gtm plugin >= $min; this platform is $VERSION (update gtm-platform and the plugin)"
+  fi
+  [[ -f "$dir/shared/VERSION" ]] || die "shared/ submodule is not initialized: cd $dir && git submodule update --init"
+  if ! python3 "$GTM_ROOT/scripts/build_index.py" --root "$dir" --check >/dev/null 2>&1; then
+    die "index.json is stale: python3 $GTM_ROOT/scripts/build_index.py --root $dir"
+  fi
+  if git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 && [[ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ]]; then
+    warn "working tree has uncommitted changes"
+  fi
+}
+
+cmd_start() {
+  [[ $# -eq 1 ]] || die "usage: gtm start <client-id>"
+  local id="$1"; valid_id "$id"
+  local dir; dir="$(client_dir "$id")"
+  [[ -d "$dir" ]] || die "no workspace at $dir (clone gtm-client-$id there, or set GTM_CLIENTS_DIR)"
+  [[ -f "$dir/client.json" ]] || die "$dir has no client.json"
+  local file_id status ref
+  file_id="$(client_field "$dir/client.json" id)"
+  [[ "$file_id" == "$id" ]] || die "client.json id is '$file_id', expected '$id'"
+  status="$(client_field "$dir/client.json" status)"
+  [[ "$status" == "active" ]] || die "client $id is '$status', not active"
+  ref="$(client_field "$dir/client.json" connectors.sending.secret_ref)"
+  [[ -n "$ref" ]] || die "client.json has no connectors.sending.secret_ref"
+
+  preflight "$dir"
+  local key
+  key="$(resolve_secret "$ref")" || die "could not resolve the Sending secret_ref for $id"
+  [[ -n "$key" ]] || die "the Sending secret_ref for $id resolved to an empty value"
+
+  local operator; operator="$(operator_handle)"
+  info "starting Claude Code for $id as $operator (plugin $VERSION)"
+  cd "$dir"
+  # One client per session: the key exists only in this process environment.
+  unset GTM_MODE
+  SENDING_API_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN"
+}
+
+cmd_status() {
+  local dir
+  if [[ $# -ge 1 ]]; then valid_id "$1"; dir="$(client_dir "$1")";
+  elif [[ -f "$PWD/client.json" ]]; then dir="$PWD";
+  elif [[ -n "${GTM_CLIENT:-}" ]]; then dir="$(client_dir "$GTM_CLIENT")";
+  else dir="$PWD"; fi
+  [[ -d "$dir" ]] || die "no workspace at $dir"
+  python3 "$GTM_ROOT/hooks/session_start.py" --status --project-dir "$dir"
+}
+
+cmd_validate() {
+  local dir="${1:-$PWD}" rc=0
+  [[ -d "$dir" ]] || die "no directory $dir"
+  dir="$(cd "$dir" && pwd)"
+  local registry=()
+  [[ -f "$dir/registry/clients.json" ]] && registry=(--registry "$dir/registry/clients.json")
+  info "validate.py";        python3 "$GTM_ROOT/scripts/validate.py" "$dir" ${registry[@]+"${registry[@]}"} || rc=1
+  if [[ -f "$dir/index.json" ]]; then
+    info "build_index.py --check"; python3 "$GTM_ROOT/scripts/build_index.py" --root "$dir" --check || rc=1
+  fi
+  info "scan_leaks.py";      python3 "$GTM_ROOT/scripts/scan_leaks.py" --root "$dir" ${registry[@]+"${registry[@]}"} || rc=1
+  if [[ "$dir" == "$GTM_ROOT" ]]; then
+    info "pytest";           (cd "$GTM_ROOT" && python3 -m pytest -q) || rc=1
+  fi
+  [[ $rc -eq 0 ]] && info "all checks passed" || info "some checks failed"
+  return $rc
+}
 
 case "${1:-help}" in
+  start) shift; cmd_start "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  validate) shift; cmd_validate "$@" ;;
   --version|version) echo "gtm ${VERSION}" ;;
-  help|-h|--help)
-    cat <<USAGE
-gtm ${VERSION}
-Usage: gtm <command>
-
-  version    Print the platform version
-  help       Show this help
-
-Other commands are not implemented yet (Phase 3).
-USAGE
-    ;;
-  *) echo "gtm: '$1' is not implemented yet (Phase 3)" >&2; exit 2 ;;
+  help|-h|--help) usage ;;
+  *) printf 'gtm: unknown command %s\n\n' "'$1'" >&2; usage >&2; exit 2 ;;
 esac
