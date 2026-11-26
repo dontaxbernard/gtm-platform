@@ -11,6 +11,7 @@ from pathlib import Path
 
 from gtm import index as gindex
 from gtm.bootstrap import commit_all, git, is_repo, semver
+from gtm.util import read_frontmatter, write_frontmatter
 
 PARTS = ("major", "minor", "patch")
 
@@ -47,6 +48,19 @@ def add_changelog_entry(shared: Path, version: str, today: date, notes: list[str
     path.write_text(text, encoding="utf-8")
 
 
+def mark_released(shared: Path, version: str) -> list[str]:
+    """Set `released_in` on lessons, patterns and anti-patterns released for the first time (spec §10.4)."""
+    marked = []
+    for top in ("lessons", "patterns", "anti-patterns"):
+        for path in sorted((shared / top).glob("*.md")) if (shared / top).is_dir() else []:
+            data, body = read_frontmatter(path)
+            if data.get("status") in {"active", "candidate"} and not data.get("released_in"):
+                data["released_in"] = f"v{version}"
+                write_frontmatter(path, data, body)
+                marked.append(str(data.get("id")))
+    return marked
+
+
 def tag_exists(shared: Path, tag: str) -> bool:
     return bool(git(shared, "tag", "--list", tag))
 
@@ -58,6 +72,7 @@ def release(shared: Path, part: str, notes: list[str], today: date, *, commit_me
         new = next_version(new, "patch")  # never reuse a tag: it would still point at the old content
     (shared / "VERSION").write_text(new + "\n", encoding="utf-8")
     add_changelog_entry(shared, new, today, notes)
+    mark_released(shared, new)
     gindex.write_index(shared)
     if is_repo(shared):
         commit_all(shared, commit_message or f"release: shared brain {new}")

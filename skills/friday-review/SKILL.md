@@ -7,9 +7,7 @@ allowed-tools: Read Grep Glob Write Edit Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scri
 
 # /gtm:friday-review
 
-> **Not available yet.** This skill needs `scripts/friday_prep.py` and `gtm review --local`, which arrive in Phase 7. If `${CLAUDE_PLUGIN_ROOT}/scripts/friday_prep.py` does not exist, tell the operator the weekly review isn't built yet and stop.
-
-The weekly review runs in your personal `gtm-review` workspace with `gtm review --local`, on your machine, over your local clones of the company workspaces in `clients/`. Only companies whose registry entry has `"share_lessons": true` contribute evidence; `friday_prep.py` skips the rest. It can also run headlessly from a scheduled workflow in your own `gtm-review` repo if you set one up. Deterministic code has already done the statistics: `report.json` holds every verdict and number. Your job is synthesis: mechanisms, boundaries, how-to-apply text, and the review log. Report format: [report-format.md](report-format.md). Log template: [review-log-template.md](review-log-template.md).
+The operator starts it with `gtm review` in a terminal. That builds a temporary review workspace holding the registry, a branch of the shared brain, and read-only copies of only the companies whose registry entry has `"share_lessons": true`, then opens this session there. Opted-out companies aren't in the workspace at all. The automated learning loop has already applied efficacy figures, deprecations and review dates; this review adds what needs judgement. Deterministic code has already done the statistics: `report.json` holds every verdict and number. Your job is synthesis: mechanisms, boundaries, how-to-apply text, and the review log. Report format: [report-format.md](report-format.md). Log template: [review-log-template.md](review-log-template.md).
 
 Write each command in full, starting with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/`. Shell variables don't carry over between commands, and in review mode the guard refuses a command that starts with one.
 
@@ -24,7 +22,7 @@ Write each command in full, starting with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/friday_prep.py --workspace . --apply report.json
 ```
-This writes, from the report only: new or updated lesson and anti-pattern files for every `promote_segment`, `promote_universal` and `candidate` group (status, scope, polarity, applies_to, pattern keys, evidence, effect range, confidence, validation level, dates), the efficacy block of every active lesson, and `contradicted_by` links. Every text field you must write is set to `TODO(review): …` and validation fails until you replace it.
+This writes, from the report only (the printed summary lists what it wrote, and any playbook it couldn't anonymize under `playbooks_skipped`): new or updated lesson and anti-pattern files for every `promote_segment`, `promote_universal` and `candidate` group (status, scope, polarity, applies_to, pattern keys, evidence, effect range, confidence, validation level, dates), the efficacy block of every active lesson, and `contradicted_by` links. Every text field you must write is set to `TODO(review): …` and validation fails until you replace it.
 
 ## 3. Write the lessons and anti-patterns (promote and candidate groups)
 
@@ -64,7 +62,7 @@ Fix every failure in the files you wrote. Then write `shared/review-log/YYYY-MM-
 
 ## 9. Print the summary
 
-Print the same summary as the log's top section. The operator uses the log as the PR body on their shared-brain repo and approves it before anything is released.
+Print the same summary as the log's top section. When the session ends, `gtm review` validates the branch and brings it back to the operator's shared brain; the operator reads the diff, then runs `gtm review --accept` and `gtm release`. Nothing is released before that.
 
 ## Rules
 

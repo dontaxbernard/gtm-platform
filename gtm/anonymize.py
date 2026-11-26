@@ -335,6 +335,7 @@ def anonymize_playbook(
     bodies: Mapping[str, str] | None = None,
     salt: str | None = None,
     placeholder: str = "{{company}}",
+    ref: str | None = None,
 ) -> dict[str, Any]:
     """Build the shared (anonymized) version of a client playbook.
 
@@ -351,7 +352,7 @@ def anonymize_playbook(
     out.pop("performance_refs", None)
     source = dict(out.get("source") or {})
     source.pop("campaign_ref", None)
-    source["client_refs"] = [client_ref(client_id, salt)]
+    source["client_refs"] = [ref or client_ref(client_id, salt)]
     out["source"] = source
     for key in ("title",):
         if isinstance(out.get(key), str):
