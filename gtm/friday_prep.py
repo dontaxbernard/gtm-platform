@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from gtm import anonymize, compliance, efficacy, prereg, promotion, stats
+from gtm import index as gindex
 from gtm.config import load_config
 from gtm.util import (
     SEGMENT_DIMENSIONS,
@@ -784,6 +785,7 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
         done.playbooks = _draft_playbooks(workspace, report, done.playbooks_skipped)
         if report.get("noop"):
             done.review_log = write_noop_log(shared, report, today).relative_to(workspace).as_posix()
+    gindex.write_index(shared)  # the session (and its own validate runs) sees a consistent brain
     return done
 
 
