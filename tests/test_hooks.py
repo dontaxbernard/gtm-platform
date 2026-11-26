@@ -1189,6 +1189,55 @@ def test_sending_key_is_never_printed_or_written(client_ws: Path, monkeypatch: p
     assert decide(client_ws, "Bash", {"command": "export LANG=C"}) == ("pass", "-")
 
 
+def test_other_ways_to_read_the_key_are_denied(
+    client_ws: Path, platform_ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use(client_ws)
+    for cmd in (
+        "ps eww",
+        "ps aux e",
+        "ps -E -p 1",
+        "ps -wwE",
+        "awk 'BEGIN{print ENVIRON[\"HOME\"]}'",
+        "python3 -c 'import os; print(os.environb)'",
+        "perl -e 'print %ENV'",
+        "perl -e 'print $ENV{HOME}'",
+        "ruby -e 'puts ENV.fetch(\"HOME\")'",
+        "jq -n env",
+        "jq -n '$ENV.HOME'",
+        "php -r 'print_r($_ENV);'",
+        "echo ${!GTM_S*}",
+        "v=HOME; echo ${!v}",
+        "security find-generic-password -s gtm-sending-acme -w",
+        "security find-generic-password -gs gtm-sending-acme",
+        "security dump-keychain -d",
+        "secret-tool lookup service gtm",
+        "op read op://vault/item/key",
+        "pass show gtm/acme",
+        "vault kv get secret/gtm",
+        "bash -c 'op read op://x/y/z'",
+    ):
+        assert decide(client_ws, "Bash", {"command": cmd}) == ("deny", "G14"), cmd
+    # Look-alikes stay allowed.
+    for cmd in (
+        "ps aux",
+        "ps -ef",
+        "ps -o pid,user -p 1",
+        "jq .config.env client.json",
+        "security find-generic-password -s gtm-sending-acme",
+        "git commit -m 'Document the environment setup'",
+        "op whoami",
+    ):
+        assert decide(client_ws, "Bash", {"command": cmd})[1] != "G14", cmd
+    # Outside a company workspace the key value and environment reads are still blocked when a key is loaded.
+    use(platform_ws)
+    monkeypatch.delenv("GTM_SENDING_KEY", raising=False)
+    assert decide(platform_ws, "Bash", {"command": "printenv GTM_SENDING_KEY"}) == ("pass", "P0")
+    monkeypatch.setenv("GTM_SENDING_KEY", "0123456789abcdef0123456789abcdef")
+    assert decide(platform_ws, "Bash", {"command": "printenv GTM_SENDING_KEY"}) == ("deny", "G14")
+    assert decide(platform_ws, "Bash", {"command": "ls"}) == ("pass", "P0")
+
+
 def test_session_key_in_a_file_fails_the_secret_scan(monkeypatch: pytest.MonkeyPatch) -> None:
     from gtm import anonymize
 

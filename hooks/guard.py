@@ -50,8 +50,26 @@ INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|ruby|perl|deno|bun|bash|sh|zs
 # The session's sending key must never be printed, logged or written (G14).
 KEY_VAR = "GTM_SENDING_KEY"
 KEY_EXPOSURE_RE = re.compile(
-    r"GTM_SENDING_KEY|/proc/[^\s/]+/environ|\benviron\b|process\.env\b|\bgetenv\b|\bENV\s*\[|\bENV\.(?:to_|each|keys|values)"
+    r"GTM_SENDING_KEY"
+    r"|/proc/[^\s/]+/environ"  # a process's environment
+    r"|(?i:\benvironb?\b)"  # os.environ, os.environb, awk's ENVIRON
+    r"|process\.env\b|\bgetenv\b"  # node, C, python, php
+    r"|\bENV\s*[\[{.]|%ENV\b|\$ENV\b|\$_ENV\b"  # ruby, perl, jq, php
+    r"|\$\{!"  # bash indirect expansion: ${!GTM_S*}, ${!name}
 )
+# Option letters after which ps takes a value, so the next word isn't a BSD-style option.
+PS_VALUE_OPTIONS = frozenset({"-o", "-O", "-p", "-u", "-U", "-g", "-G", "-t", "-q", "--format", "--pid", "--user"})
+# Password stores that print a secret: (command, subcommands that print; empty = every use).
+SECRET_READERS: dict[str, frozenset[str]] = {
+    "secret-tool": frozenset({"lookup", "search"}),
+    "op": frozenset({"read", "item", "inject", "run", "document"}),
+    "pass": frozenset(),
+    "gopass": frozenset(),
+    "vault": frozenset({"read", "kv"}),
+    "bw": frozenset({"get"}),
+    "keyctl": frozenset({"print", "pipe", "read"}),
+    "kwallet-query": frozenset(),
+}
 TEST_CLOCK_RE = re.compile(r"GTM_TEST_")
 ENV_DUMP_COMMANDS = {"env", "printenv"}
 CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json", "connectors/sending.json"})
@@ -485,11 +503,19 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             or (first_cw == "export" and (not cw[1:] or cw[1:] == ["-p"]))
             or (first_cw in {"declare", "typeset"} and cw[1:] and all(w.startswith("-") for w in cw[1:]))
             or (first_cw == "compgen" and {"-e", "-v"} & set(cw[1:]))
+            or (first_cw == "ps" and ps_shows_environment(cw[1:]))
+            or (first_cw in {"jq", "gojq", "jaq", "yq"} and any(re.search(r"(?<![.\w])env\b", w) for w in cw[1:]))
         ):
             return Decision(
                 DENY,
                 "G14",
                 "Listing environment variables would print the sending key. Ask for the one value you need.",
+            )
+        if reads_secret_store(first_cw, cw[1:]):
+            return Decision(
+                DENY,
+                "G14",
+                f"`{first_cw}` would print a stored secret. Keys are loaded by `gtm start`, never read in a session.",
             )
 
         # Leaving the workspace without a path the guard can follow (D24).
@@ -795,6 +821,32 @@ def rule_g8_bash(ctx: Ctx) -> Decision | None:
     return decision
 
 
+def ps_shows_environment(args: list[str]) -> bool:
+    """`ps e`, `ps eww`, `ps aux e` (BSD style) and `ps -E` (macOS) print each process's environment."""
+    previous = ""
+    for word in args:
+        if word.startswith("-") and not word.startswith("--") and "E" in word:
+            return True
+        if previous not in PS_VALUE_OPTIONS and re.fullmatch(r"[A-Za-z]+", word) and "e" in word:
+            return True
+        previous = word
+    return False
+
+
+def reads_secret_store(command: str, args: list[str]) -> bool:
+    if command == "security":
+        sub = args[0] if args else ""
+        if sub == "dump-keychain":
+            return True
+        if sub in {"find-generic-password", "find-internet-password"}:
+            return any(w.startswith("-") and not w.startswith("--") and set(w[1:]) & {"w", "g"} for w in args[1:])
+        return False
+    if command not in SECRET_READERS:
+        return False
+    subs = SECRET_READERS[command]
+    return not subs or bool(args and args[0] in subs)
+
+
 def rule_g14_secrets(ctx: Ctx) -> Decision | None:
     """The sending key never leaves the MCP server: not printed, not written, not sent anywhere else."""
     key = os.environ.get(KEY_VAR, "")
@@ -985,6 +1037,11 @@ def evaluate(payload: dict[str, Any]) -> tuple[Decision, Ctx | None]:
             return Decision(
                 DENY, "G9", "The sending tool needs a client workspace. Start the session with `gtm start <client-id>`."
             ), ctx
+        # A key loaded into a session that left its workspace still never gets printed.
+        if os.environ.get(KEY_VAR):
+            secret = rule_g14_secrets(ctx)
+            if secret is not None:
+                return secret, ctx
         return Decision(PASS, "P0"), ctx
     first_ask: Decision | None = None
     first_allow: Decision | None = None
