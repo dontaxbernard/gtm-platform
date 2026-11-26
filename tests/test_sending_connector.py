@@ -133,6 +133,8 @@ def test_capture_hook_ignores_undeclared_and_non_json(hook_env: Path) -> None:
     assert run("mcp__sending__campaign_metrics", "plain text, not JSON") is None
     assert run("mcp__sending__campaign_metrics", [{"type": "image", "data": "x"}]) is None
     assert run("mcp__sending__campaign_metrics", 42) is None
+    error = {"isError": True, "content": [{"type": "text", "text": json.dumps({"error": {"code": 429}})}]}
+    assert "returned an error" in run("mcp__sending__campaign_metrics", error)
     assert not pulls_dir(hook_env).exists()
 
 
@@ -311,6 +313,8 @@ def test_declared_mapping_sums_labels_and_differences() -> None:
         (lambda r: r["report"]["variants"][0]["reply_labels"].update({"INTERESTED": 1}), "twice"),
         (lambda r: r["report"]["variants"][0]["bounce"].update(hard=600), "contacted minus bounces is negative"),
         (lambda r: r["report"]["variants"][0].pop("key"), "arm 1 arm_ref: the tool's output has no 'key'"),
+        (lambda r: (r.clear(), r.update(error={"code": 500})), "returned an error instead of a campaign report"),
+        (lambda r: r.update(report={}, errors=[]), "no 'report.variants'"),  # an empty errors list is not an error
     ],
 )
 def test_mapping_errors_name_the_problem(mutate: Any, message: str) -> None:
@@ -333,7 +337,7 @@ def test_import_metrics_stores_a_sealed_traceable_snapshot(hook_env: Path) -> No
     write_adapter(hook_env, ADAPTER)
     pull = capture(hook_env, RAW_OTHER)
     snap, path, _ = sending.import_metrics(hook_env, [pull], pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
-    assert path == hook_env / "snapshots" / "2026-11-20T1000Z-sending-camp91.json"
+    assert path == hook_env / "snapshots" / "2026-11-20T1000Z-sending-camp91734033.json"
     assert (snap["source"], snap["connector_version"]) == ("sending", "2.1.0")
     assert snap["captures"][0].startswith(pull) and snap["adapter_sha256"] == sending.adapter_sha256(ADAPTER)
     assert provenance.verify_snapshot(read_json(path)) == []
@@ -377,7 +381,9 @@ def test_cumulative_counts_cannot_go_down(hook_env: Path) -> None:
     later["report"]["variants"][0]["reply_labels"]["interested"] = 6
     later["report"]["variants"][0]["reply_labels"]["not_interested"] = 10
     _, _, warnings = sending.import_metrics(hook_env, [capture(hook_env, later)], now="2026-11-21T10:00:00Z", **kw)
-    assert warnings == ["arm arm-a: delivered, positive_replies lower than in 2026-11-20T1000Z-sending-camp91.json"]
+    assert warnings == [
+        "arm arm-a: delivered, positive_replies lower than in 2026-11-20T1000Z-sending-camp91734033.json"
+    ]
     # A new mapping (new version) starts a new series, so it isn't compared with the old one.
     write_adapter(hook_env, {**ADAPTER, "version": "2.2.0", "notes": "remapped"})
     sending.import_metrics(hook_env, [capture(hook_env, partial)], now="2026-11-22T10:00:00Z", **kw)
@@ -423,8 +429,8 @@ def test_cli_metrics(hook_env: Path, capsys: pytest.CaptureFixture[str]) -> None
     pull = capture(hook_env, RAW_OTHER)
     rc = sending.main(["--root", str(hook_env), "metrics", "--pull", pull, "--now", "2026-11-20T10:00:00Z"])
     out = json.loads(capsys.readouterr().out)
-    assert rc == 0 and out["path"] == "snapshots/2026-11-20T1000Z-sending-camp91.json"
-    assert (out["id"], out["adapter_version"]) == ("snap-20261120T1000Z-sending-camp91", "2.1.0")
+    assert rc == 0 and out["path"] == "snapshots/2026-11-20T1000Z-sending-camp91734033.json"
+    assert (out["id"], out["adapter_version"]) == ("snap-20261120T1000Z-sending-camp91734033", "2.1.0")
     pull = capture(hook_env, RAW_IDENTITY)
     args = ["--root", str(hook_env), "metrics", "--pull", pull, "--pulled-by", "sam-ops", "--no-index"]
     assert sending.main([*args, "--campaign-ref", "c2"]) == 1  # identity paths don't fit this adapter

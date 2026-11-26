@@ -8,6 +8,7 @@ free text from the source system.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -89,8 +90,13 @@ def normalize_arm(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def snapshot_id(pulled_at: datetime, source: str, campaign_ref: str) -> str:
+    # The readable stub alone collides for refs sharing a prefix (campaign_2026_q4_east/_west), so a short
+    # hash of the full ref keeps two campaigns pulled in the same minute apart. The ref is stored in the
+    # snapshot itself, and snapshot ids never reach the shared brain (anonymize drops performance_refs).
+    # The schema's last segment allows no separator, so stub and hash are joined directly.
     stub = re.sub(r"[^a-z0-9]", "", campaign_ref.lower())[:7] or "x"
-    return f"snap-{pulled_at.strftime('%Y%m%dT%H%MZ')}-{source}-{stub}"
+    tag = hashlib.sha256(campaign_ref.encode("utf-8")).hexdigest()[:6]
+    return f"snap-{pulled_at.strftime('%Y%m%dT%H%MZ')}-{source}-{stub}{tag}"
 
 
 def snapshot_filename(snap_id: str) -> str:

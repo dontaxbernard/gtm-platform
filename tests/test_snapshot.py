@@ -23,7 +23,7 @@ def norm(raw: dict | None = None, **kw: object) -> dict:
 
 def test_normalize_keeps_only_whitelisted_aggregates() -> None:
     snap = norm()
-    assert snap["id"] == "snap-20261104T1700Z-sending-camp7f3"
+    assert snap["id"] == "snap-20261104T1700Z-sending-camp7f3004e9f"
     assert snap["campaign_ref"] == "camp-7f3a91c2"
     text = json.dumps(snap)
     for leaked in (
@@ -39,7 +39,12 @@ def test_normalize_keeps_only_whitelisted_aggregates() -> None:
         "unsubscribes",
     }  # fmt: skip
     assert provenance.verify_snapshot(snap) == []
-    assert snapshots.snapshot_filename(snap["id"]) == "2026-11-04T1700Z-sending-camp7f3.json"
+    assert snapshots.snapshot_filename(snap["id"]) == "2026-11-04T1700Z-sending-camp7f3004e9f.json"
+
+
+def test_refs_sharing_a_prefix_get_different_ids() -> None:
+    east, west = (norm({"campaign_ref": f"campaign_2026_q4_{x}", "arms": RAW["arms"]})["id"] for x in ("east", "west"))
+    assert east != west and east.startswith("snap-20261104T1700Z-sending-campaig")
 
 
 def test_numeric_coercion() -> None:
@@ -103,8 +108,8 @@ def test_cli_stdin_and_file(
     )
     assert code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["id"] == "snap-20261121T2104Z-manual-camp7f3"
-    assert out["path"] == "snapshots/2026-11-21T2104Z-manual-camp7f3.json"
+    assert out["id"] == "snap-20261121T2104Z-manual-camp7f3004e9f"
+    assert out["path"] == "snapshots/2026-11-21T2104Z-manual-camp7f3004e9f.json"
     idx = read_json(client_repo / "index.json")
     assert idx["entries"]["snapshots"][0]["id"] == out["id"]
 
@@ -115,7 +120,10 @@ def test_cli_stdin_and_file(
          "--pulled-by", "sam-operator", "--now", "2026-11-22T00:00:00Z", "--no-index"]
     )  # fmt: skip
     assert code == 0
-    assert read_json(client_repo / "snapshots" / "2026-11-22T0000Z-manual-sheet1.json")["pulled_by"] == "@sam-operator"
+    assert (
+        read_json(client_repo / "snapshots" / "2026-11-22T0000Z-manual-sheet1a4e51d.json")["pulled_by"]
+        == "@sam-operator"
+    )
 
 
 def test_cli_errors(client_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

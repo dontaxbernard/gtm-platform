@@ -247,9 +247,12 @@ def _counter(row: Any, name: str, spec: Any, done: Mapping[str, int], where: str
 def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None = None) -> dict[str, Any]:
     """The tool's output -> `{campaign_ref, arms}` holding only contract counters."""
     m = adapter["metrics"]
-    rows = _need(raw, m.get("arms", "arms"), "arms")
+    arms_path = m.get("arms", "arms")
+    if isinstance(raw, Mapping) and _get(raw, arms_path) is _MISSING and (raw.get("error") or raw.get("errors")):
+        raise ConnectorError("the tool returned an error instead of a campaign report; call the tool again")
+    rows = _need(raw, arms_path, "arms")
     if not isinstance(rows, list) or not rows:
-        raise ConnectorError(f"'{m.get('arms', 'arms')}' must be a non-empty list of arms")
+        raise ConnectorError(f"'{arms_path}' must be a non-empty list of arms")
     found = _get(raw, m["campaign_ref"]) if m.get("campaign_ref") else _MISSING
     mapped = None if found is _MISSING or found in (None, "") else str(found)
     if campaign_ref is not None and mapped is not None and campaign_ref != mapped:
