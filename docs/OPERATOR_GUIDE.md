@@ -63,7 +63,7 @@ An experiment is a decision you register **before** you launch, so the result ca
    - A **loss** becomes an anti-pattern, with what to do instead.
    - An experiment that couldn't run properly is **abandoned**, with a reason.
 
-**Company limits.** Each company's `client.json` has a `limits` section you can change for that company: `daily_send_cap` (350 emails a day by default) and `guardrail_min_delivered` (100 delivered per arm by default). A change applies to tests planned afterwards.
+**Company limits.** Each company's `client.json` has a `limits` section you can change for that company: `daily_send_cap` (350 emails a day by default) and `guardrail_min_delivered` (100 delivered per arm by default). A change applies to tests planned afterwards. [CALIBRATION.md](CALIBRATION.md) suggests numbers for each new company, based on its sending setup and stage.
 
 Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. Ask someone else at the company who can see the tool to check them against it. Then record their check with `new_entry.py verify <decision-id> --by @their-github-handle`. Without that, a manual result can't become a winner or feed a lesson. The engine records who you say checked; it can't confirm it, and it refuses only the decision owner's own handle. The decision id is the file name in `decisions/` (for example `dec-20261104-question-subjects-k2p9`), and Claude shows it whenever it plans or attaches.
 

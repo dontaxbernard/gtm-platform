@@ -18,6 +18,7 @@ Confirm or fill:
 - `aliases` (every name the company is known by, including abbreviations) and `domains`. These feed the identity denylist that keeps the company out of the shared brain, so be thorough. If you add any, tell the operator to add them to the registry entry in `gtm-review/registry/clients.json` too.
 - `segment`: `verticals`, `company_sizes` (`1-10`, `11-50`, `51-200`, `201-400`, `401-1000`, `1001-5000`, `5000+`), `personas`, `geos`. Use the vertical and persona names already used in `shared/` lessons where they fit, so lessons match.
 - `offer_type` (kebab-case), `channels` (`email` first; `linkedin`, `phone` when connectors exist).
+- `limits` (`daily_send_cap`, `guardrail_min_delivered`): onboarding wrote the defaults (350 a day, 100 per arm). Ask the questions in the platform's `docs/CALIBRATION.md` (how many sending mailboxes and domains, their age and warmup, recent bounce and spam rates, any company limit, the company's stage). Suggest numbers using its formula and stage table, and show your working. The operator decides; write only the numbers they choose.
 - `crm` (`system`, `attribution_enabled`), `data_retention_days` (the company's retention policy, default 730), optional `min_plugin_version`.
 
 Never touch `connectors.sending.secret_ref`, and never accept a raw key. If the operator pastes one, it is now in this session's history: tell them to revoke it in the sending tool and create a new one right away, then run `gtm key <company-id>` in a terminal to store the new key. Don't repeat the key back.
