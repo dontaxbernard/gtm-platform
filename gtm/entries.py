@@ -29,7 +29,6 @@ from gtm.util import (
     fmt_ts,
     is_slug,
     override_clock,
-    parse_ts,
     rand4,
     read_frontmatter,
     read_json,
@@ -361,6 +360,9 @@ def promote_winner(
 ) -> Path:
     now = now or utcnow()
     _, d, _ = repo.decision(decision_id)
+    for existing in sorted((repo.root / "winners").glob("*.md")) if (repo.root / "winners").is_dir() else []:
+        if read_frontmatter(existing)[0].get("decision_ref") == decision_id:
+            raise EntryError(f"{decision_id} already has a winner ({existing.name})")
     keys = list(pattern_keys) or list((d.get("prereg") or {}).get("pattern_keys") or [])
     results = d.get("results") or {}
     slug = repo.check_slug(decision_id.split("-", 2)[2].rsplit("-", 1)[0])

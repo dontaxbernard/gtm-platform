@@ -20,7 +20,7 @@ from typing import Any
 from gtm import anonymize, provenance
 from gtm import index as gindex
 from gtm.schema import validate as schema_validate
-from gtm.util import NOW_HELP, SCHEMA_VERSION, dump_json, fmt_ts, parse_ts, override_clock, utcnow
+from gtm.util import NOW_HELP, SCHEMA_VERSION, dump_json, fmt_ts, override_clock, utcnow
 
 # Channel-agnostic aggregate counters (spec §0.1.7).
 NUMERIC_FIELDS = (

@@ -91,10 +91,13 @@ def test_record_from_decision() -> None:
         "status": "concluded",
         "channel": "email",
         "prereg": {"segment": {"vertical": "fintech"}, "lessons_applied": ["les-a"]},
-        "results": {"outcome": "win"},
+        "results": {"outcome": "win", "confidence": "medium"},
     }
     r = efficacy.record_from_decision(d, client_ref="c-12345678")
     assert r is not None and r.lessons_applied == ("les-a",) and r.client_ref == "c-12345678"
+    assert r.outcome == "win"
+    thin = efficacy.record_from_decision({**d, "results": {"outcome": "win", "confidence": "insufficient"}})
+    assert thin is not None and thin.outcome == "inconclusive"
     assert efficacy.record_from_decision({**d, "status": "running"}) is None
     assert efficacy.record_from_decision({**d, "type": "strategy"}) is None
     assert efficacy.record_from_decision({**d, "results": {"outcome": "???"}}) is None

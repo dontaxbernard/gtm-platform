@@ -43,7 +43,11 @@ class EfficacyResult:
     proposal: dict[str, Any] | None = field(default=None)
 
 
-def record_from_decision(decision: Mapping[str, Any], client_ref: str | None = None) -> TestRecord | None:
+def record_from_decision(
+    decision: Mapping[str, Any], client_ref: str | None = None, min_confidence: str | None = None
+) -> TestRecord | None:
+    """One concluded test. A win below `min_confidence` counts as inconclusive, so thin wins
+    can't inflate a lesson's efficacy."""
     if decision.get("status") != "concluded" or decision.get("type") not in {"ab_test", "multivariate"}:
         return None
     prereg = decision.get("prereg") or {}
@@ -51,6 +55,9 @@ def record_from_decision(decision: Mapping[str, Any], client_ref: str | None = N
     outcome = results.get("outcome")
     if outcome not in stats.OUTCOMES:
         return None
+    floor = min_confidence or str(DEFAULT_CONFIG["promotion"]["min_confidence"])
+    if outcome == "win" and not stats.confidence_at_least(str(results.get("confidence", "insufficient")), floor):
+        outcome = "inconclusive"
     return TestRecord(
         decision_id=str(decision.get("id")),
         channel=str(decision.get("channel")),

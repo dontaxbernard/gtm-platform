@@ -183,7 +183,9 @@ def test_cli_without_salt(shared: Path, monkeypatch: pytest.MonkeyPatch) -> None
 def test_promotion_helpers() -> None:
     evs = [ev("a", 0.2), ev("b", -0.1, conf="low"), {"client_ref": "c-1", "relative_lift": None}]
     assert promotion.effect_range(evs) == [-0.1, 0.2]
-    assert promotion.effect_ratio(evs[:2]) == 2.0
+    assert promotion.effect_ratio(evs[:2]) is None  # opposite signs: a direction problem, not a ratio
+    assert promotion.effect_ratio([ev("a", 0.2), ev("b", 0.1)]) == 2.0
+    assert promotion.effect_ratio([ev("a", -0.5), ev("b", -0.1)]) == 5.0
     assert promotion.effect_ratio([ev("a", 0.0)]) is None and promotion.effect_range([]) is None
     assert promotion.weakest_confidence(evs[:2]) == "low" and promotion.weakest_confidence([]) == "insufficient"
     promo = {
@@ -197,3 +199,11 @@ def test_promotion_helpers() -> None:
         [ev("a", 0.2), ev("b", 0.3), ev("c", 0.1)], "universal", promo
     )
     assert promotion.scope_problems(evs[:2], "segment", promo)[0].startswith("evidence below medium")
+    wide = [ev("a", 0.05), ev("b", 0.5, vertical="health"), ev("c", 0.3)]
+    assert any("differ 10x" in p for p in promotion.scope_problems(wide, "universal", {**promo, "max_effect_ratio": 5}))
+    assert "evidence points the opposite way to polarity 'negative'" in promotion.scope_problems(
+        [ev("a", 0.2), ev("b", 0.3)], "segment", promo, "negative"
+    )
+    assert any(
+        "no direction" in p for p in promotion.scope_problems([ev("a", 0.0) | {"outcome": None}], "segment", promo)
+    )

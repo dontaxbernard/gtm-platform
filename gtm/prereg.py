@@ -166,9 +166,7 @@ def conclude_blockers(
     th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
     th.update((config or {}).get("thresholds", {}))
     treatments = [str(a.get("id")) for a in prereg.get("arms") or [] if a.get("role") == "treatment"]
-    breach = bool(treatments) and all(
-        arm in counts and stats.guardrail_breaches(counts[arm], th) for arm in treatments
-    )
+    breach = bool(treatments) and all(arm in counts and stats.guardrail_breaches(counts[arm], th) for arm in treatments)
     blockers: list[str] = []
     min_days = float(prereg.get("min_days", th["min_days"]))
     ran = days_running(decision, at)

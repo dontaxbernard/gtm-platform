@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from conftest import ARMS_AB, T0, RunExperiment, add_snapshot, arm_counts, ts
 
-from gtm import entries, prereg, provenance
+from gtm import entries, prereg
 from gtm.util import read_frontmatter, read_json, write_frontmatter
 from gtm.validation import validate_repo
 
@@ -37,6 +37,8 @@ def test_full_lifecycle_produces_a_valid_repo(repo: entries.ClientRepo, run_expe
     idx = read_json(repo.root / "index.json")
     assert idx["entries"]["winners"][0]["decision_ref"] == dec_id
     assert idx["entries"]["decisions"][0]["arm_progress"] == {"A": 1170, "B": 1150}
+    with pytest.raises(entries.EntryError, match="already has a winner"):
+        entries.promote_winner(repo, dec_id, mechanism="x" * 90, falsifier="f" * 20, boundary="b" * 20, now=ts(10))
 
 
 def test_plan_defaults(repo: entries.ClientRepo) -> None:
@@ -207,7 +209,11 @@ def test_numbers_pulled_before_min_days_cannot_conclude(run_experiment: RunExper
 def test_snapshot_from_another_channel_is_refused(run_experiment: RunExperiment, repo) -> None:
     dec_id, _ = run_experiment(conclude=False)
     snap = add_snapshot(
-        repo.root, {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)}, ts(8), campaign_ref="c-li", channel="linkedin"
+        repo.root,
+        {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)},
+        ts(8),
+        campaign_ref="c-li",
+        channel="linkedin",
     )
     entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
     with pytest.raises(entries.EntryError, match="channel 'linkedin'"):
@@ -219,7 +225,7 @@ def test_changing_type_after_lock_breaks_the_seal(run_experiment: RunExperiment,
     path, d, body = repo.decision(dec_id)
     d["type"] = "strategy"
     write_frontmatter(path, d, body)  # a hand edit, bypassing the checks in save_decision
-    with pytest.raises(entries.EntryError, match="prereg_hash mismatch|experiment fields"):
+    with pytest.raises(entries.EntryError, match=r"prereg_hash mismatch|experiment fields"):
         entries.conclude(repo, dec_id, ts(3))
     # Stripping the experiment fields and the seal is caught too.
     d["prereg"] = {"hypothesis": d["prereg"]["hypothesis"], "pattern_keys": d["prereg"]["pattern_keys"]}

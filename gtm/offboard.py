@@ -70,8 +70,8 @@ def _remove_from_entry(path: Path, ref: str, promo: dict[str, Any], today: date)
         reason = "all supporting evidence was withdrawn when a client offboarded"
     elif status == "active":
         scope = str(data.get("scope", "segment"))
-        if promotion.scope_problems(kept, scope, promo):
-            if scope == "universal" and not promotion.scope_problems(kept, "segment", promo):
+        if promotion.scope_problems(kept, scope, promo, data.get("polarity")):
+            if scope == "universal" and not promotion.scope_problems(kept, "segment", promo, data.get("polarity")):
                 data["scope"] = "segment"
             else:
                 data["status"] = "candidate"
