@@ -395,3 +395,12 @@ def test_release_marks_new_lessons(home: Path) -> None:
     assert read_frontmatter(path)[0]["released_in"] == f"v{version}"
     release.release(home / "shared", "patch", ["Again."], TODAY)
     assert read_frontmatter(path)[0]["released_in"] == f"v{version}"  # set once
+
+
+def test_effects_too_far_apart_narrow_to_the_vertical_that_clears_the_bar(home: Path) -> None:
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    experiment(home, "carewell-clinics", ((1000, 5), (1000, 40)))  # +700% against +67%
+    g = group(report(home))
+    # Two companies in two verticals, no vertical with two on its own: not promoted anywhere.
+    assert (g["verdict"], g["reason"]) == ("candidate", "heterogeneous_effect")

@@ -297,6 +297,7 @@ def declare_tools(workspace: Path, read_tools: list[str], metrics_tools: list[st
     if errors:
         raise BootstrapError("; ".join(errors))
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    gindex.write_index(workspace)  # client.json is part of the index digest; gtm start refuses a stale one
     if is_repo(workspace):
         commit_all(workspace, "chore: declare sending-tool read and report tools")
     return {"read_tools": reads, "metrics_tools": metrics}

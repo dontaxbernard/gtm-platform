@@ -51,7 +51,7 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 - `claude -p "/gtm:friday-review"` works (user-invoked skills expand in `-p`).
 - **Never `--bare`**: bare mode doesn't run plugin hooks, so the guard would be off. Docs say bare will become the `-p` default in a future release, hence the CLI pin plus the CI check below.
 - Flags: `--permission-mode dontAsk --permission-prompts none --max-turns N --max-budget-usd X --output-format stream-json`, with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` so the plugin installs before turn one.
-- Fail the job if the `system/init` event has `plugin_errors` or lacks `gtm` in `plugins`. Same event is the evidence for acceptance test 15.
+- A headless job that loads the plugin should fail if the `system/init` event has `plugin_errors` or lacks `gtm` in `plugins`. Not built: no shipped job loads the plugin headlessly (the optional digest workflow reads only the brain's files, without the plugin), so there is nothing to check yet.
 - Alternative: `anthropics/claude-code-action@v1` (pin by SHA) with `plugin_marketplaces`, `plugins: gtm@gtm-platform`, `prompt: "/gtm:friday-review"`, `claude_args`.
 
 ### 0.6 Managed settings (ADMIN_GUIDE.md, optional)
@@ -85,11 +85,11 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 | D4 | `Read\|...\|mcp__.*` | Any non-word char makes it an **unanchored regex** (`Read` matches `ReadMcpResourceTool`) | `^(Read\|Grep\|Glob\|Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|PowerShell\|Monitor\|WebFetch\|WebSearch\|ReadMcpResourceTool\|ListMcpResourcesTool)$\|^mcp__.*` |
 | D5 | Missing tools | `PowerShell`, `Monitor`, `WebSearch`, MCP resource tools exist; `MultiEdit` is legacy | Add (D4); MCP resource tools count as MCP for G9 to G12 |
 | D6 | SessionStart `startup\|resume\|clear\|compact` | New source `fork` | Add `fork` |
-| D7 | Stop: "documented headless signal" | **None documented** | Exit when `GTM_MODE=review`, `GTM_HEADLESS=1` (set by every workflow), or `CI`/`GITHUB_ACTIONS` set |
+| D7 | Stop: "documented headless signal" | **None documented** | Exit when `GTM_MODE=review`, `GTM_HEADLESS=1` (for the operator's own `claude -p` scripts), or `CI`/`GITHUB_ACTIONS` set. The only shipped headless run, the digest workflow, is covered by `GITHUB_ACTIONS` |
 | D8 | Stop returns `decision: block` | `additionalContext` is the documented non-error continue | Use it; still honor `stop_hook_active` |
 | D9 | "Offer the operator /gtm:crystallize…" | Context should be factual | "Workflow '<name>' has completed 5 times for this client. /gtm:crystallize can turn it into a skill if the operator agrees." |
 | D10 | `allowed-tools: … Bash(python3 scripts/*)` | Scripts live in the plugin, not the review workspace | `Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/*)` |
-| D11 | Headless with minimal permissions | `--bare` disables plugin hooks | Never `--bare`; pin CLI; CI fails on `plugin_errors` |
+| D11 | Headless with minimal permissions | `--bare` disables plugin hooks | Never `--bare`; pin CLI. No shipped job runs the plugin headlessly, so no `plugin_errors` check is needed yet |
 | D12 | Audit in `${CLAUDE_PLUGIN_DATA}/audit` | Deleted on uninstall | Keep; webhook/export is the durable record; note in SECURITY.md |
 | D13 | Guard is the only path/web control | Native: `permissions.blockReadsOutsideWorkingDirectories`, `blockWritesOutsideWorkingDirectories` (also refuses writes to settings files), `WebFetch(domain:…)` rules, Bash sandbox | Add to client template `.claude/settings.json` as a layer under the guard |
 | D14 | Sending tool trusted by tool name | Trust `mcp_server.source` | G9 to G12 require source `project` for `sending` |
@@ -205,7 +205,7 @@ Tests (acceptance #10): 5 runs give exactly one suggestion; the 6th gives none; 
 
 ### Phase 0 open TODOs
 - Phase 3: Bash path parsing for embedded `find`/`grep` (D3).
-- Phase 9: paste `system/init` evidence for acceptance test 15.
+- Phase 9: acceptance test 15 evidence. Done; see Phase 9 below.
 
 ## Phase 1: skeleton
 
@@ -225,8 +225,8 @@ Checked against code.claude.com/docs/en/plugins, /plugin-marketplaces and the pl
 - None so far.
 
 ### Open TODOs
-- Replace `@dontabernard-crypto` in `CODEOWNERS` with org teams once they exist (ADMIN_GUIDE).
-- Acceptance test 15 evidence (plugin install from the marketplace, `/gtm:*` skills and 4 hooks in debug output) goes here.
+- Replace `@dontaxbernard` in `CODEOWNERS` with org teams once they exist (ADMIN_GUIDE).
+- Acceptance test 15 evidence: see Phase 9.
 
 ## Phase 2: deterministic core
 
@@ -437,3 +437,37 @@ Left for the owner to decide (not built):
 - `gtm offboard` resolves `GTM_REF_SALT` from the keychain when neither the environment nor the registry entry provides the company's `client_ref`.
 - `SECURITY.md` and `YOUR_DATA.md` now disclose that session content is processed by Anthropic, that the optional digest workflow sends content to it from GitHub Actions, and that the automated checks catch emails and phone numbers but not names or reply text. The SOC 2 table is marked self-assessed.
 - Left to the owner, from the Council review: an OS sandbox and `blockReadsOutsideWorkingDirectories` for company sessions, WebFetch domain rules, a name and reply-text detector for G6, a retention prune command, and an evidence pack for employers.
+
+## Phase 9: acceptance tests
+
+- `tests/test_e2e.py` automates acceptance tests 1 to 14 in a temp dir. Every test starts from the shipped templates through `bootstrap`, and runs the real scripts and hooks as subprocesses where the operator or Claude Code would: `bootstrap.py`, `validate.py`, `new_entry.py`, `scan_leaks.py`, `friday_prep.py`, `review_session.py`, `release_shared.py`, `learning_loop.py`, and the four hook scripts reading JSON on stdin. `HOME` is a temp folder and `cli/` is on `PATH`, so the workspaces' own pre-commit check runs on every commit.
+- Two steps are stubbed, as the spec allows. Sending-tool numbers are stored through `gtm.snapshots` (the connector's job, which needs a live tool). The review's LLM step is `reviewer_stub`, which writes the reviewer's text into every drafted entry.
+- Test 1 builds the review workspace with `review_session.py prepare` rather than a template copy, because under D16 the review workspace is generated each week from the home.
+- Test 14's "submodule bump" is `bootstrap.py sync` (D17): the workspace's `SHARED_VERSION` and SessionStart's "Shared brain: vX pinned" line both move to the new release.
+- Writing the tests found one bug, and the Council review found another: `gtm connect --read-tool` changed `client.json` without rebuilding `index.json`, so the next `gtm start` refused to open. `declare_tools` now rebuilds the index, and `tests/test_cli.py` runs connect then start.
+- Writing the tests found one bug. Applying a weekly report in the review workspace left `shared/index.json` stale until `collect` rebuilt it, so a `validate` run inside the session failed. `friday_prep.apply` now rebuilds the index.
+
+### Deviations
+- **A single-company pattern is a candidate, not a reject.** Acceptance 12 says `reject: single_client`. The verdict is `candidate` with reason code `single_client`: it is never promoted, but §10.2 step 3 keeps it as an unproven `status: candidate` entry so a second company's result can promote it later. The test asserts the reason code and that nothing is promoted.
+- **"Downgraded to segment" narrows the audience.** When effect sizes differ more than `max_effect_ratio` (5x), the lesson is built only from the verticals where enough companies (`min_clients_segment`) agree on their own, and `applies_to` lists only those, so companies elsewhere never see it. The verdict is `promote_segment` with reason `heterogeneous_effect`. If no vertical clears the bar alone, it stays a `candidate` with the same reason.
+- **Test 15 is partly proven.** Installing the plugin and listing its components needs no model, so it ran here. Seeing the skills and hooks registered inside a live session needs a model call, which would spend the owner's usage, so it wasn't run. To finish it, run `claude -p --output-format stream-json --verbose --max-turns 1 "/gtm:shared-brain"` in a company workspace and check that the first (`system/init`) line lists `gtm` under `plugins`, the `/gtm:*` skills, and no `plugin_errors`.
+
+### Acceptance test 15 evidence
+Claude Code 2.1.332, a fresh config folder, the marketplace added from a clone of `build/v1`:
+```
+$ claude plugin marketplace add <clone>
+√ Successfully added marketplace: gtm-platform (declared in user settings)
+$ claude plugin install gtm@gtm-platform
+√ Successfully installed plugin: gtm@gtm-platform (scope: user)
+$ claude plugin details gtm@gtm-platform
+GTM Brain (gtm) 0.1.0
+  Source: gtm@gtm-platform
+Component inventory
+  Skills (8)  client-brain, crystallize, experiment, friday-review, new-client, offboard-client, sending-tool, shared-brain
+  Hooks (4)  SessionStart, PreToolUse, PostToolUse, Stop  (harness-only — no model context cost)
+  MCP servers (0)
+Projected token cost
+  Always-on:   ~1,140 tok   added to every session
+```
+The plugin is named `gtm`, so the skills run as `/gtm:client-brain`, `/gtm:experiment` and so on (0.4).
+

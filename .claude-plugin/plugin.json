@@ -5,9 +5,9 @@
   "version": "0.1.0",
   "description": "GTM Brain Platform: shared and client brains, pre-registered outbound experiments, and the weekly learning loop.",
   "author": {
-    "name": "dontabernard-crypto"
+    "name": "dontaxbernard"
   },
-  "repository": "https://github.com/dontabernard-crypto/gtm-platform",
+  "repository": "https://github.com/dontaxbernard/gtm-platform",
   "license": "UNLICENSED",
   "keywords": [
     "gtm",
