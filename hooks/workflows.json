@@ -8,7 +8,7 @@
       "name": "Pull campaign metrics and snapshot them",
       "steps": [
         { "tool": "^mcp__sending__" },
-        { "tool": "^Bash$", "input_match": { "command": "scripts/snapshot\\.py" } }
+        { "tool": "^Bash$", "input_match": { "command": "scripts/(snapshot|sending_import)\\.py" } }
       ],
       "allow_gaps": true
     }

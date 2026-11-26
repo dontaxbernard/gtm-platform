@@ -38,8 +38,9 @@ MCP_RESOURCE_TOOLS = {"ReadMcpResourceTool", "ListMcpResourcesTool"}
 # company workspace declares as reads (`connectors.sending.read_tools` in client.json) run without a
 # prompt; every other call asks the operator. Credential and integration surfaces are always denied.
 SENDING_ALWAYS_DENY = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNORECASE)
-# Files that decide what the guard allows: an edit asks the operator (G5), a shell command can't write them.
-CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json"})
+# Files that decide what the guard allows or how a tool's numbers are read: an edit asks the operator (G5),
+# and a shell command can't write them.
+CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json", "connectors/sending.json"})
 
 NETWORK_TOOLS = {
     "curl",

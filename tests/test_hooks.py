@@ -305,7 +305,10 @@ def test_computed_fields_parser() -> None:
 # ---------------------------------------------------------------------------
 # G5 control files
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("rel", [".claude/settings.json", ".mcp.json", "CODEOWNERS", ".github/workflows/validate.yml"])
+@pytest.mark.parametrize(
+    "rel",
+    [".claude/settings.json", ".mcp.json", "CODEOWNERS", ".github/workflows/validate.yml", "connectors/sending.json"],
+)
 def test_g5_control_files(client_ws: Path, review_ws: Path, rel: str) -> None:
     use(client_ws)
     os.environ.pop("GTM_MODE", None)
@@ -378,6 +381,7 @@ CLIENT_BASH = [
     ("ls -la decisions", "pass"),
     (f"python3 {REPO}/scripts/validate.py .", "pass"),
     ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/build_index.py --root .", "pass"),
+    ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --file .gtm/pull.json", "pass"),
     ("cat /etc/passwd", "deny"),
     ("find / -name '*.pem'", "deny"),
     ("grep -r token ~/.config", "deny"),
@@ -555,7 +559,12 @@ def test_read_list_cannot_be_widened_without_the_operator(client_ws: Path, revie
     edit = {"file_path": str(client_ws / "client.json"), "old_string": "[", "new_string": '["delete_campaign", '}
     assert decide(client_ws, "Edit", edit) == ("ask", "G5")
     assert decide(client_ws, "Write", {"file_path": str(client_ws / "client.json"), "content": "{}"}) == ("ask", "G5")
-    for cmd in ("sed -i 's/x/y/' client.json", "echo '{}' > client.json", "python3 -c 'x' > ./client.json"):
+    for cmd in (
+        "sed -i 's/x/y/' client.json",
+        "echo '{}' > client.json",
+        "python3 -c 'x' > ./client.json",
+        "cp /tmp/a.json connectors/sending.json",
+    ):
         assert decide(client_ws, "Bash", {"command": cmd})[0] == "deny", cmd
     assert decide_mcp(client_ws, mcp("mcp__sending__read_resource")) == ("ask", "G10")
 
@@ -888,7 +897,7 @@ def test_session_start_status_cli(rich_client: Path, capsys: Any) -> None:
 RUN = [
     ("mcp__sending__fetch_campaign_report", {}),
     ("mcp__sending__campaign_metrics", {"campaign_id": "camp-1"}),
-    ("Bash", {"command": "python3 /plugin/scripts/snapshot.py --source sending --stdin"}),
+    ("Bash", {"command": "python3 /plugin/scripts/sending_import.py metrics --file .gtm/pull.json"}),
 ]
 
 
@@ -950,7 +959,7 @@ def test_workflow_window_and_no_double_count(client_ws: Path, plugin_data: Path)
     post(client_ws, *RUN[2], when=minutes(310))
     state = json.loads(state_file.read_text())
     assert state["workflows"]["weekly-metrics-pull"]["count"] == 1
-    assert "snapshot.py" not in state_file.read_text()  # no raw tool input in state
+    assert "sending_import.py" not in state_file.read_text()  # no raw tool input in state
 
 
 def test_workflow_ngram_mining(client_ws: Path) -> None:

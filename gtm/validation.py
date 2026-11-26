@@ -19,6 +19,7 @@ import yaml
 from gtm import anonymize, compliance, prereg, provenance, stats
 from gtm import index as gindex
 from gtm.config import load_config
+from gtm.connectors import sending
 from gtm.schema import validate as schema_validate
 from gtm.util import (
     FrontmatterError,
@@ -348,6 +349,11 @@ def validate_client(ctx: _Ctx) -> None:
                     f"connectors.{name}.secret_ref must be op://, vault:, env: or keychain:",
                 )
         own_terms = anonymize.denylist_from_clients([client])
+    if (root / sending.ADAPTER_PATH).is_file():
+        try:
+            sending.load_adapter(root)
+        except sending.ConnectorError as exc:
+            ctx.add(root / sending.ADAPTER_PATH, "schema", str(exc))
 
     snaps = provenance.load_snapshots(root)
     seen_snaps: list[tuple[Path, dict[str, Any]]] = []

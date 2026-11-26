@@ -13,7 +13,8 @@ Everything here is deterministic and stdlib-plus-`jsonschema`/`PyYAML`. Hooks st
 | `efficacy.py` | `evaluate_lesson` / `evaluate_all` with `record_from_decision(decision, client_ref)`; returns efficacy blocks and `deprecate` proposals. |
 | `validation.py` | `validate_repo(root, denylist)` for client repos, shared brains and review workspaces (registry used as denylist). CLI: `scripts/validate.py`. |
 | `entries.py` | Decision lifecycle behind `scripts/new_entry.py`: `plan`, `lock`, `attach-snapshot`, `conclude`, `verify`, `abandon`, `promote-winner`, `log-anti-pattern`. |
-| `snapshots.py` | `normalize` (whitelisted aggregates only) and immutable `store`. CLI: `scripts/snapshot.py --source sending --stdin`. |
+| `snapshots.py` | `normalize` (whitelisted aggregates only) and immutable `store`. CLI: `scripts/snapshot.py --source manual --stdin`. |
+| `connectors/sending.py` | Contract `sending/1`: `load_adapter`/`check_adapter` (`connectors/sending.json`), `map_metrics`, `import_metrics`, `check_sequence`, `build_playbook`, `import_sequence`. CLI: `scripts/sending_import.py metrics` and `sequence`. |
 | `leaks.py` | `scan` for identifiers, PII and secrets. CLI: `scripts/scan_leaks.py`. |
 | `config.py` | `load_config(root)` merges `config/gtm.json` or `shared/config/gtm.json` over `DEFAULT_CONFIG` (spec §5 plus A3 fields). |
 | `promotion.py` | Promotion bars as pure functions: `scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`. |

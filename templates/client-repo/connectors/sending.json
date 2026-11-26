@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "contract": "sending/1",
+  "version": "1.0.0",
+  "metrics": {
+    "campaign_ref": "campaign_ref",
+    "arms": "arms",
+    "arm_ref": "arm_ref",
+    "optional": [
+      "replies",
+      "meetings",
+      "bounces",
+      "spam_complaints",
+      "unsubscribes"
+    ],
+    "counters": {
+      "contacted": "contacted",
+      "delivered": "delivered",
+      "positive_replies": "positive_replies",
+      "replies": "replies",
+      "meetings": "meetings",
+      "bounces": "bounces",
+      "spam_complaints": "spam_complaints",
+      "unsubscribes": "unsubscribes"
+    }
+  },
+  "notes": "Identity mapping: use it when the tool already returns contract counters. Edit only with the operator; bump version on every change."
+}
