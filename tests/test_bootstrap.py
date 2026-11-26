@@ -236,6 +236,21 @@ def test_bootstrap_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: 
     )  # no salt
 
 
+def test_rehired_company_is_not_blocked_by_its_old_names(tmp_path: Path) -> None:
+    assert bootstrap.main(["shared", str(tmp_path / "shared"), "--git"]) == 0
+    old = {"id": "quarry-bay", "display_name": "Quarry Bay", "aliases": ["Quarry Bay Data"], "domains": ["qb.test"]}
+    reg = tmp_path / "clients.json"
+    reg.write_text(json.dumps({"clients": [old]}))
+    base = ["client", "--id", "quarry-bay", "--name", "Quarry Bay", "--owner", "@alex", "--secret-ref", "env:QB_KEY",
+            "--domain", "qb.test", "--shared", str(tmp_path / "shared"), "--registry", str(reg)]  # fmt: skip
+    # Onboarded again without the old alias: its own old entry must not count as another company.
+    assert bootstrap.main([base[0], str(tmp_path / "ws"), *base[1:], "--alias", "Quarry Bay Data Co"]) == 0
+    assert json.loads((tmp_path / "ws" / "client.json").read_text())["aliases"] == [
+        "Quarry Bay Data",
+        "Quarry Bay Data Co",
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # Whole-company offboarding
 # --------------------------------------------------------------------------- #

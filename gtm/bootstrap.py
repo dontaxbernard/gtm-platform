@@ -408,7 +408,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             deny: list[str] = []
             if args.registry and args.registry.is_file():
-                deny = anonymize.denylist_from_registry(json.loads(args.registry.read_text(encoding="utf-8")))
+                reg = json.loads(args.registry.read_text(encoding="utf-8"))
+                deny = anonymize.denylist_from_registry(reg)
+                # A company onboarded again keeps every old name in the registry (registry.add), so its
+                # workspace lists them too; otherwise they would read as another company's names in it.
+                for old in (c for c in reg.get("clients", []) if c.get("id") == args.id):
+                    for key in ("aliases", "domains"):
+                        doc[key] = sorted(set(doc[key]) | set(old.get(key) or []))
             create_client(args.dest, doc, shared_src=args.shared, use_git=args.git, denylist=deny)
         elif args.cmd == "register":
             doc = json.loads((args.workspace / "client.json").read_text(encoding="utf-8"))

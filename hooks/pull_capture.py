@@ -86,7 +86,10 @@ def process(payload: Mapping[str, Any], root: str) -> str | None:
         return None
     folder = common.capture_root(str(client["id"]))
     prune(folder, time.time())
-    data = response_payload(payload.get("tool_response"))
+    response = payload.get("tool_response")
+    if isinstance(response, Mapping) and response.get("isError") is True:
+        return f"The {tool} call returned an error, so nothing was captured; read the report again."
+    data = response_payload(response)
     if not isinstance(data, (Mapping, list)):
         return None
     when = common.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
