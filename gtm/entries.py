@@ -313,6 +313,18 @@ def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) ->
     return d
 
 
+def reseal(repo: ClientRepo, decision_id: str) -> dict[str, Any]:
+    """Upgrade a decision locked before seal v2 (which also covers type and channel)."""
+    path, d, body = repo.decision(decision_id)
+    try:
+        sealed = prereg.reseal(d)
+    except prereg.PreregError as exc:
+        raise EntryError(str(exc)) from exc
+    repo.save_decision(path, _ordered_decision(sealed), body)
+    repo.reindex()
+    return sealed
+
+
 def verify_manual(repo: ClientRepo, decision_id: str, verifier: str) -> dict[str, Any]:
     """A second person verifies hand-entered numbers; recomputes results if concluded."""
     path, d, body = repo.decision(decision_id)
@@ -510,6 +522,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("id")
     q.add_argument("--by", required=True)
 
+    q = sub.add_parser("reseal", help="upgrade a decision locked before seal v2 (covers type and channel)")
+    q.add_argument("id")
+
     q = sub.add_parser("abandon")
     q.add_argument("id")
     q.add_argument("--reason", required=True)
@@ -575,6 +590,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         elif args.cmd == "verify":
             out = {"id": args.id, "verified_by": verify_manual(repo, args.id, args.by)["verified_by"]}
+        elif args.cmd == "reseal":
+            out = {"id": args.id, "prereg_hash": reseal(repo, args.id)["prereg"]["prereg_hash"]}
         elif args.cmd == "abandon":
             out = {"id": args.id, "status": abandon(repo, args.id, args.reason, now)["status"]}
         elif args.cmd == "promote-winner":

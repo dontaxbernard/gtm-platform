@@ -453,3 +453,25 @@ def test_cli_other_commands(client_repo: Path) -> None:
         entries.main(["--root", str(client_repo), "attach-snapshot", dec_id, "--arm", "nonsense"])
     with pytest.raises(SystemExit):
         entries.main(["--root", str(client_repo), "plan", "--slug", "x", "--hypothesis", "h", "--segment", "novalue"])
+
+
+def test_decisions_sealed_before_v2_still_verify_and_can_be_resealed(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(conclude=False)
+    path, d, body = repo.decision(dec_id)
+    # What a decision locked by the earlier release looks like: the bare-prereg seal.
+    d["prereg"]["prereg_hash"] = prereg.legacy_prereg_hash(d)
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    assert prereg.verify(d) == []
+    assert validate_repo(repo.root) == []
+    # Changing its type is still caught (experiment fields on a strategy decision).
+    assert prereg.verify({**d, "type": "strategy"})
+    sealed = entries.reseal(repo, dec_id)
+    assert sealed["prereg"]["prereg_hash"].startswith("v2:") and prereg.verify(sealed) == []
+    with pytest.raises(entries.EntryError, match="already has a v2 seal"):
+        entries.reseal(repo, dec_id)
+    # A tampered legacy seal is never upgraded.
+    d["prereg"]["min_days"] = 1
+    write_frontmatter(path, d, body)
+    with pytest.raises(entries.EntryError, match="does not match"):
+        entries.reseal(repo, dec_id)
