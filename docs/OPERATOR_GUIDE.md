@@ -51,16 +51,19 @@ An experiment is a decision you register **before** you launch, so the result ca
    - the primary metric (for example positive replies per delivered);
    - the arms;
    - the pattern keys from the taxonomy, so lessons can be matched later;
-   - any lessons you're applying.
+   - any lessons you're applying;
+   - how many emails it sends per day.
 
    Claude records the minimum days and minimum delivered per arm from your config. Nothing is sealed yet, so you can still change it.
-2. **Lock at launch.** When the campaign goes live, Claude locks the decision. That seals the hypothesis, arms, metric and thresholds with a hash. From then on, any edit to those fields fails validation.
+2. **Lock at launch.** When the campaign goes live, Claude locks the decision. Locking is refused if all running campaigns together would send more per day than the company's daily cap. That seals the hypothesis, arms, metric and thresholds with a hash. From then on, any edit to those fields fails validation.
 3. **Attach numbers as they come in.** Each pull creates a snapshot (see the next section). Claude maps each arm to the snapshot's arm. Re-attach newer snapshots as data builds up. Running results are never shown in the Friday digest, so nobody is tempted to stop early.
-4. **Conclude.** Once the minimum days and sample size are reached, Claude concludes. `stats.py` computes the lift, its 95% interval, the chance each arm beats control and a confidence level. Concluding early is refused unless a guardrail was breached (for example a spike in spam complaints), and that counts as a loss.
+4. **Conclude.** Once the minimum days and sample size are reached, Claude concludes. `stats.py` computes the lift, its 95% interval, the chance each arm beats control and a confidence level. Concluding early is refused unless a guardrail was breached (for example a spike in spam complaints), and that counts as a loss. A breach only counts once each tested arm has a minimum number delivered; before that you see a warning, unless the spam is extreme.
 5. **Record what it means.**
    - A **win** becomes a winner: Claude asks why it worked, what would prove it wrong, and where it stops applying.
    - A **loss** becomes an anti-pattern, with what to do instead.
    - An experiment that couldn't run properly is **abandoned**, with a reason.
+
+**Company limits.** Each company's `client.json` has a `limits` section you can change for that company: `daily_send_cap` (350 emails a day by default) and `guardrail_min_delivered` (100 delivered per arm by default). A change applies to tests planned afterwards.
 
 Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. Ask someone else at the company who can see the tool to check them against it. Then record their check with `new_entry.py verify <decision-id> --by @their-github-handle`. Without that, a manual result can't become a winner or feed a lesson. The engine records who you say checked; it can't confirm it, and it refuses only the decision owner's own handle. The decision id is the file name in `decisions/` (for example `dec-20261104-question-subjects-k2p9`), and Claude shows it whenever it plans or attaches.
 

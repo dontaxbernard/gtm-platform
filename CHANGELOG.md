@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Per-company sending limits in `client.json` under `limits`, written by onboarding with the defaults and changeable for each company. `daily_send_cap` (default 350): every plan states `--daily-sends` (required for experiments), and `lock` refuses a launch that would push all running campaigns together over the cap, naming the campaigns using the room. `guardrail_min_delivered` (default 100): a bounce, spam or unsubscribe breach can only stop a test early once every treatment arm has that many delivered; below it, the breach is shown as a warning. Extreme spam (3 or more complaints at 10 times the limit) still stops a test at any sample. A test's daily sends and its alarm minimum are sealed into its pre-registration, so changing a company's limits later never changes a test already planned. Decisions planned before this change keep the old rules.
+
 ### Fixed
 - Found by a simulated live trial (a pretend sending tool, three fictional companies, about 1,800 reports). Two campaigns whose ids share their first seven letters (`campaign_2026_q4_east` and `_west`) no longer clash when pulled in the same minute: a snapshot id now ends with a short hash of the full campaign id. The capture hook no longer saves a tool response marked as an error, and an error body the tool returns as a normal answer is reported as an error instead of a mapping problem. A company onboarded again after offboarding is no longer refused because its old registry entry lists a name the new one doesn't: the new workspace now lists every old name too, as the registry already does, and onboarding says which names it kept. Only an offboarded (inactive) entry is merged.
 

@@ -395,7 +395,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
     code, out = _cli(
         client_repo,
         "--now", "2026-11-04T17:00:00Z",
-        "plan", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
+        "plan", "--daily-sends", "200", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
         "--arm", "A:control:Statement subject", "--arm", "B:treatment:Question subject",
         "--segment", "vertical=fintech", "--pattern-key", "subject_line.question",
         "--secondary-metric", "meetings_per_1k", "--lesson", "les-20261010-trigger-event-angle-q7d1",
@@ -428,7 +428,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
 
 def test_cli_other_commands(client_repo: Path) -> None:
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "angle.pain_cost",
     )  # fmt: skip
     dec_id = out["id"]
@@ -443,7 +443,7 @@ def test_cli_other_commands(client_repo: Path) -> None:
     )  # fmt: skip
     assert code == 0 and out["path"].startswith("anti-patterns/")
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.statement",
     )  # fmt: skip
     assert _cli(client_repo, "abandon", out["id"], "--reason", "Out of scope.")[1]["status"] == "abandoned"
@@ -559,7 +559,7 @@ def test_holdout_and_randomization_are_locked_into_the_design(repo: entries.Clie
 def test_cli_plan_takes_holdout_and_randomization(client_repo: Path) -> None:
     code, out = _cli(
         client_repo,
-        "plan", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
+        "plan", "--daily-sends", "200", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.question",
         "--audience", "q4-list", "--holdout-pct", "5",
         "--randomization-unit", "contact", "--randomization-method", "sending_tool",

@@ -27,6 +27,7 @@ from typing import Any
 
 from gtm import anonymize, registry
 from gtm import index as gindex
+from gtm.config import DEFAULT_LIMITS
 from gtm.schema import validate as schema_validate
 from gtm.validation import validate_repo
 
@@ -162,6 +163,7 @@ def client_document(
         "connectors": {"sending": {"secret_ref": secret_ref}},
         "crm": {"system": "none", "attribution_enabled": False},
         "owners": list(dict.fromkeys(owners)),
+        "limits": dict(DEFAULT_LIMITS),
         "data_retention_days": retention_days,
         "status": status,
     }

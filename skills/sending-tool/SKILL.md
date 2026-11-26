@@ -71,7 +71,7 @@ If the hook didn't report a pull id, the tool isn't declared in both `read_tools
 
 ## Writes (always operator-approved)
 
-Before any write, say in one short paragraph: the company id, the campaign (name and id), the exact action, and its real-world effect, for example "This activates campaign camp-7f3a91c2 for northwind-pay; it starts sending to 1,200 contacts tomorrow at 08:00." Then call the tool; the guard shows the operator an approval prompt. If the operator declines, stop.
+Before launching a campaign, raising its volume, or starting a send, check the company's daily cap (`limits.daily_send_cap` in `client.json`, 350 by default) against the `daily_sends` of every running decision. If the change would go over, say so and stop; the experiment's `lock` refuses it anyway. Before any write, say in one short paragraph: the company id, the campaign (name and id), the exact action, and its real-world effect, for example "This activates campaign camp-7f3a91c2 for northwind-pay; it starts sending to 1,200 contacts tomorrow at 08:00." Then call the tool; the guard shows the operator an approval prompt. If the operator declines, stop.
 
 - Launching or activating a campaign that is an experiment: lock the decision first (`new_entry.py lock`).
 - Contact uploads and sends are operator actions with explicit approval every time; never batch them silently, and never handle replies autonomously.
