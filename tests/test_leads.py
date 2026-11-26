@@ -269,7 +269,20 @@ def test_main_uses_the_system_resolver(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(leads, "default_resolver", lambda: FakeResolver(GOOD))
     path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
     assert leads.main([str(path)]) == 0
-    assert "Valid:     1" in capsys.readouterr().out
+    out = capsys.readouterr()
+    assert "Valid:     1" in out.out and out.err.strip() == leads.NOTICE
+
+
+def test_an_unexpected_error_never_prints_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("ana@good.example")
+
+    monkeypatch.setattr(leads, "check", boom)
+    assert leads.main([str(tmp_path / "l.csv"), "--offline"]) == 2
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "@" not in err
 
 
 @pytest.mark.parametrize(

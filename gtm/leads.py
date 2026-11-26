@@ -45,6 +45,7 @@ EMAIL_HEADERS = ("email", "email address", "e-mail", "work email", "email_addres
 NOT_ADDRESS_WORDS = ("status", "valid", "verif", "score", "type", "opt", "date", "count")
 DELIMITERS = ",;\t"
 DNS_TIMEOUT = 5.0
+NOTICE = "gtm leads check: looking up domains through your DNS provider, which can see them; --offline keeps them private"  # noqa: E501
 PROGRESS_EVERY = 200  # domains between progress lines on stderr
 MAX_SILENT = 5  # unanswered domains in a row before the check stops
 SUSPECT_SHARE = 0.3  # more dead-domain rows than this gets a warning
@@ -280,9 +281,13 @@ def main(argv: Sequence[str] | None = None, *, resolver: Any = None) -> int:
             resolver = resolver if resolver is not None else default_resolver()
             check_resolver(resolver)
             lookup = make_lookup(resolver)
+            print(NOTICE, file=sys.stderr)
         report = check(args.file, column=args.column, lookup=lookup)
     except (OSError, LeadsError) as exc:
         print(f"gtm leads check: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # an unexpected error's message could hold a cell's value: name its type only
+        print(f"gtm leads check: unexpected {type(exc).__name__}; nothing was saved", file=sys.stderr)
         return 2
     print(json.dumps(report.to_json(), indent=2) if args.json else render(report))
     return 0
