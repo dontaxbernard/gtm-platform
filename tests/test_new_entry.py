@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from conftest import ARMS_AB, T0, RunExperiment, add_snapshot, arm_counts, ts
 
-from gtm import entries, prereg
-from gtm.util import read_frontmatter, read_json
+from gtm import entries, prereg, provenance
+from gtm.util import read_frontmatter, read_json, write_frontmatter
 from gtm.validation import validate_repo
 
 
@@ -180,8 +180,56 @@ def test_guardrail_breach_on_control_only_cannot_conclude_early(run_experiment: 
         campaign_ref="camp-ctrl",
     )
     entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
-    with pytest.raises(entries.EntryError, match="only allowed as a loss"):
+    with pytest.raises(entries.EntryError, match="peeking"):
         entries.conclude(repo, dec_id, ts(2))
+
+
+def test_control_breach_with_losing_treatment_still_cannot_stop_early(run_experiment: RunExperiment, repo) -> None:
+    # A losing treatment plus a control breach is a peeking loss, not a guardrail stop.
+    dec_id, _ = run_experiment(a=(200, 6), b=(200, 1), days=2, conclude=False)
+    snap = add_snapshot(
+        repo.root,
+        {"a": arm_counts(200, 6, spam_complaints=2), "b": arm_counts(200, 1)},
+        ts(2, T0),
+        campaign_ref="camp-ctl2",
+    )
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
+    with pytest.raises(entries.EntryError, match="peeking"):
+        entries.conclude(repo, dec_id, ts(2))
+
+
+def test_numbers_pulled_before_min_days_cannot_conclude(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(days=0.5, conclude=False)
+    with pytest.raises(entries.EntryError, match=r"pulled 0\.5 days after launch"):
+        entries.conclude(repo, dec_id, ts(8))
+
+
+def test_snapshot_from_another_channel_is_refused(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(conclude=False)
+    snap = add_snapshot(
+        repo.root, {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)}, ts(8), campaign_ref="c-li", channel="linkedin"
+    )
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
+    with pytest.raises(entries.EntryError, match="channel 'linkedin'"):
+        entries.conclude(repo, dec_id, ts(8))
+
+
+def test_changing_type_after_lock_breaks_the_seal(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(days=3, conclude=False)
+    path, d, body = repo.decision(dec_id)
+    d["type"] = "strategy"
+    write_frontmatter(path, d, body)  # a hand edit, bypassing the checks in save_decision
+    with pytest.raises(entries.EntryError, match="prereg_hash mismatch|experiment fields"):
+        entries.conclude(repo, dec_id, ts(3))
+    # Stripping the experiment fields and the seal is caught too.
+    d["prereg"] = {"hypothesis": d["prereg"]["hypothesis"], "pattern_keys": d["prereg"]["pattern_keys"]}
+    assert any("not locked" in e for e in prereg.verify(d))
+
+
+def test_now_needs_the_test_clock(monkeypatch: pytest.MonkeyPatch, client_repo: Path) -> None:
+    monkeypatch.delenv("GTM_TEST_CLOCK")
+    with pytest.raises(SystemExit, match="test suite"):
+        entries.main(["--root", str(client_repo), "--now", "2026-11-04T17:00:00Z", "lock", "dec-x"])
 
 
 def test_conclude_requires_complete_arm_map(repo: entries.ClientRepo) -> None:

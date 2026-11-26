@@ -261,7 +261,8 @@ def _check_peeking(ctx: _Ctx, path: Path, d: dict[str, Any], snaps: dict[str, tu
     else:
         ended = parse_date(d["ended"])
         at = parse_ts(f"{ended.isoformat()}T23:59:59Z")
-    blockers, breach = prereg.conclude_blockers(d, counts, at, ctx.config)
+    pulled_at = provenance.earliest_pull(d, snaps)
+    blockers, breach = prereg.conclude_blockers(d, counts, at, ctx.config, pulled_at)
     err = prereg.early_conclusion_error(blockers, breach, (d.get("results") or {}).get("outcome"))
     if err:
         ctx.add(path, "peeking", f"concluded too early: {err}")

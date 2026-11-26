@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from gtm import stats
-from gtm.util import read_json, sha256_obj
+from gtm.util import parse_ts, read_json, sha256_obj
 
 MANUAL_SOURCES = {"manual"}
 
@@ -82,10 +83,27 @@ def resolve_arm_map(
         problems = verify_snapshot(snap)
         if problems:
             raise ProvenanceError(f"arm {arm_id}: snapshot '{snap_id}': {problems[0]}")
+        if decision.get("channel") and snap.get("channel") != decision.get("channel"):
+            raise ProvenanceError(
+                f"arm {arm_id}: snapshot '{snap_id}' is for channel {snap.get('channel')!r}, "
+                f"but the decision is {decision.get('channel')!r}"
+            )
         counts[arm_id] = arm_counts(snap, str(ref.get("arm_ref")))
         if snap.get("source") in MANUAL_SOURCES:
             manual = True
     return counts, ("manual" if manual else "api")
+
+
+def earliest_pull(
+    decision: Mapping[str, Any], snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]]
+) -> datetime | None:
+    """The oldest `pulled_at` among the snapshots the arms point to (None if none resolve)."""
+    times = []
+    for ref in (decision.get("arm_map") or {}).values():
+        entry = snapshots.get(str((ref or {}).get("snapshot")))
+        if entry and entry[1].get("pulled_at"):
+            times.append(parse_ts(str(entry[1]["pulled_at"])))
+    return min(times) if times else None
 
 
 def compute_results(

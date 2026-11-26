@@ -35,11 +35,20 @@ def decision(**over: Any) -> dict[str, Any]:
 
 
 def test_hash_ignores_lock_fields_and_key_order() -> None:
-    p = decision()["prereg"]
-    h = prereg.prereg_hash(p)
-    assert prereg.prereg_hash({**p, "locked_at": "2026-11-04T17:00:00Z", "prereg_hash": "x"}) == h
-    assert prereg.prereg_hash(dict(reversed(list(p.items())))) == h
-    assert prereg.prereg_hash({**p, "min_days": 8}) != h
+    d = decision()
+    p = d["prereg"]
+    h = prereg.prereg_hash(d)
+    assert prereg.prereg_hash({**d, "prereg": {**p, "locked_at": "2026-11-04T17:00:00Z", "prereg_hash": "x"}}) == h
+    assert prereg.prereg_hash({**d, "prereg": dict(reversed(list(p.items())))}) == h
+    assert prereg.prereg_hash({**d, "prereg": {**p, "min_days": 8}}) != h
+    # The type and channel are part of the locked design.
+    assert prereg.prereg_hash({**d, "type": "multivariate"}) != h
+    assert prereg.prereg_hash({**d, "channel": "linkedin"}) != h
+
+
+def test_non_experiment_with_experiment_fields_fails() -> None:
+    d = decision(type="strategy")
+    assert any("must not carry experiment fields" in e for e in prereg.check_design(d))
 
 
 def test_lock_and_verify() -> None:

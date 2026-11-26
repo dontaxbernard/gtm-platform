@@ -23,10 +23,12 @@ from gtm import index as gindex
 from gtm.config import load_config
 from gtm.schema import validate as schema_validate
 from gtm.util import (
+    NOW_HELP,
     SCHEMA_VERSION,
     FrontmatterError,
     fmt_ts,
     is_slug,
+    override_clock,
     parse_ts,
     rand4,
     read_frontmatter,
@@ -297,7 +299,8 @@ def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) ->
         results, counts, prov = provenance.compute_results(d, snaps, repo.config)
     except (provenance.ProvenanceError, stats.StatsError) as exc:
         raise EntryError(str(exc)) from exc
-    blockers, breach = prereg.conclude_blockers(d, counts, now, repo.config)
+    pulled_at = provenance.earliest_pull(d, snaps)
+    blockers, breach = prereg.conclude_blockers(d, counts, now, repo.config, pulled_at)
     err = prereg.early_conclusion_error(blockers, breach, results["outcome"])
     if err:
         raise EntryError(err)
@@ -471,7 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="new_entry.py", description="Create and advance decisions. Never hand-type results."
     )
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="client repo root")
-    ap.add_argument("--now", help="ISO timestamp (testing)")
+    ap.add_argument("--now", help=NOW_HELP)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("plan", help="pre-register a decision")
@@ -529,7 +532,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    now = parse_ts(args.now) if args.now else None
+    now = override_clock(args.now)
     try:
         repo = ClientRepo(args.root)
         out: dict[str, Any]

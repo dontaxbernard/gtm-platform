@@ -101,6 +101,7 @@ def _deterministic_ids(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv("CLIENT_DENYLIST", raising=False)
     monkeypatch.delenv("GTM_REF_SALT", raising=False)
     monkeypatch.setenv("GTM_OPERATOR", "@alex-operator")
+    monkeypatch.setenv("GTM_TEST_CLOCK", "1")  # lets the suite use --now
     yield
 
 

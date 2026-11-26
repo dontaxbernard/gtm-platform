@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import re
 import secrets
@@ -134,6 +135,24 @@ def write_frontmatter(path: Path, data: Mapping[str, Any], body: str = "") -> No
 
 def utcnow() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
+
+
+TEST_CLOCK_ENV = "GTM_TEST_CLOCK"
+NOW_HELP = "==SUPPRESS=="  # argparse.SUPPRESS: --now is hidden from --help
+
+
+def override_clock(value: str | None) -> datetime | None:
+    """Parse a `--now` override, which only the test suite may use.
+
+    A fake clock could backdate a pre-registration lock or post-date a
+    conclusion and defeat the `min_days` rule, so it works only when the
+    test-suite variable is set (the guard refuses commands that name it).
+    """
+    if not value:
+        return None
+    if os.environ.get(TEST_CLOCK_ENV) != "1":
+        raise SystemExit("--now sets a fake clock for the test suite and is turned off outside it.")
+    return parse_ts(value)
 
 
 def parse_ts(value: str | datetime) -> datetime:
