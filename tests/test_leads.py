@@ -80,6 +80,24 @@ def test_lookup_maps_each_dns_answer(table: dict[tuple[str, str], Any], expected
     assert leads.make_lookup(FakeResolver(table))("good.example", "good.example") == expected
 
 
+def test_a_lookup_error_is_unchecked_not_invalid() -> None:
+    class Broken(FakeResolver):
+        def resolve(self, name: str, rdtype: str) -> Any:
+            raise RuntimeError("resolver bug")
+
+    assert leads.make_lookup(Broken())("good.example", "good.example") == "unknown"
+
+
+def test_dns_that_stops_answering_stops_the_check() -> None:
+    lookup = leads.make_lookup(FakeResolver({**GOOD, **{(f"d{i}.example", "MX"): dns.exception.Timeout for i in range(9)}}))
+    assert lookup("good.example", "good.example") == "ok"
+    for i in range(leads.MAX_SILENT - 1):
+        assert lookup(f"d{i}.example", f"d{i}.example") == "unknown"
+    assert lookup("good.example", "good.example") == "ok"  # cached: doesn't reset or count
+    with pytest.raises(leads.LeadsError, match="in a row got no answer"):
+        lookup("d8.example", "d8.example")
+
+
 def test_each_domain_is_looked_up_once() -> None:
     resolver = FakeResolver(GOOD)
     lookup = leads.make_lookup(resolver)
@@ -158,6 +176,7 @@ def test_column_choice() -> None:
     assert leads.pick_column(["Email (old)", "Email"], None) == 1  # an exact name wins
     assert leads.pick_column(["Name", "Contact e-mail"], None) == 1
     assert leads.pick_column(["Name", "Addr"], " ADDR ") == 1
+    assert leads.pick_column(["Email Status", "Primary Email"], None) == 1
     with pytest.raises(leads.LeadsError, match="--column"):
         leads.pick_column(["Name", "Phone"], None)
     with pytest.raises(leads.LeadsError, match="no column named"):
@@ -174,7 +193,7 @@ def test_rows_are_numbered_as_a_spreadsheet_shows_them(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("content", "message"),
-    [(b"", "empty"), (b"Email\n\xff\xfe@x\n", "UTF-8")],
+    [(b"", "empty"), (b"Email\n\xff\xfe@x\n", "UTF-8"), (b"PK\x03\x04rest", "Excel")],
 )
 def test_unreadable_files(tmp_path: Path, content: bytes, message: str) -> None:
     path = tmp_path / "l.csv"
@@ -206,6 +225,26 @@ def test_report_and_render(tmp_path: Path) -> None:
     assert "Rows to look at" not in clean and "--offline" in clean
 
 
+def test_every_domain_dead_means_the_network_not_the_list(tmp_path: Path) -> None:
+    n = leads.MAX_SILENT
+    path = write_csv(tmp_path / "l.csv", [["Email"], *([f"p{i}@d{i}.example"] for i in range(n))])
+    with pytest.raises(leads.LeadsError, match="--offline"):
+        leads.check(path, lookup=_lookup({f"d{i}.example": "no_mail" for i in range(n)}))
+    # One live domain is enough to trust the answers, but a high dead share is flagged.
+    path = write_csv(tmp_path / "m.csv", [["Email"], *([f"p{i}@d{i}.example"] for i in range(n + 1))])
+    report = leads.check(path, lookup=_lookup({f"d{i}.example": "no_mail" for i in range(n)}))
+    assert report.counts["invalid"] == n
+    text = leads.render(report)
+    assert "unusually high share of dead domains" in text and "By reason: 5 domain does not accept email" in text
+
+
+def test_a_column_of_non_addresses_gets_a_hint(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["yes"], ["no"], ["a@good.example"]])
+    text = leads.render(leads.check(path))
+    assert "Format OK:  1" not in text and "Format OK: 1" in text
+    assert 'Is "Email" the right column?' in text
+
+
 def test_main_prints_json_and_saves_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"], ["bo@dead.example"]])
     resolver = FakeResolver({**GOOD, ("dead.example", "MX"): dns.resolver.NXDOMAIN})
@@ -220,7 +259,7 @@ def test_main_uses_the_system_resolver(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(leads, "default_resolver", lambda: FakeResolver(GOOD))
     path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
     assert leads.main([str(path)]) == 0
-    assert "Valid:   1" in capsys.readouterr().out
+    assert "Valid:     1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -246,7 +285,7 @@ def test_cli(tmp_path: Path) -> None:
     cli = str(REPO / "cli" / "gtm")
     run = subprocess.run([cli, "leads", "check", str(path), "--offline"], capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
-    assert "Invalid: 1" in run.stdout and "row 3" in run.stdout and "@" not in run.stdout
+    assert "Invalid:   1" in run.stdout and "row 3" in run.stdout and "@" not in run.stdout
     for bad in (["leads"], ["leads", "check"], ["leads", "list", "x.csv"]):
         proc = subprocess.run([cli, *bad], capture_output=True, text=True, check=False)
         assert proc.returncode != 0 and "usage: gtm leads check" in proc.stderr
@@ -262,7 +301,7 @@ def test_cli_says_how_to_install_the_library(tmp_path: Path) -> None:
     proc = subprocess.run(
         [str(REPO / "cli" / "gtm"), "leads", "check", "x.csv"], capture_output=True, text=True, env=env, check=False
     )
-    assert proc.returncode == 1 and "--require-hashes" in proc.stderr and "requirements.txt" in proc.stderr
+    assert proc.returncode == 1 and "--require-hashes" in proc.stderr and "requirements-runtime.txt" in proc.stderr
 
 
 def _pins(name: str) -> dict[str, str]:

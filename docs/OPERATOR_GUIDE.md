@@ -69,18 +69,22 @@ Numbers typed in by hand (when the tool can't be reached) are capped at low conf
 
 ## Checking a lead list
 
-Before you upload contacts to the sending tool, check the list in a terminal:
+Before you upload contacts to the company's sending tool, check the list in a terminal:
 
 ```
 gtm leads check leads.csv
 ```
 
-It finds the email column on its own (or name it with `--column "Work Email"`), then prints how many addresses are valid, risky or invalid and the spreadsheet row of each one to look at, with the reason:
+It finds the email column on its own (or name it with `--column "Work Email"`), then prints how many addresses are valid, risky or invalid, a count for each reason, and the spreadsheet row of each one to look at:
 
-- **Invalid:** blank, bad format, or a domain that doesn't accept email (it doesn't exist, or says it takes no mail).
-- **Risky:** a duplicate of an earlier row, a role address such as `info@` or `sales@` that reaches a team rather than a person, a domain with no mail server record, or a domain that didn't answer in time.
+- **Invalid** (fix or remove before you send): blank, bad format, or a domain that can't receive email (it doesn't exist, or its DNS records say it accepts no mail).
+- **Risky** (worth a look): a duplicate of an earlier row, a role address such as `info@` or `sales@` that reaches a team rather than a person, a domain with no mail server record, or a domain that didn't answer in time.
 
-It is advice only. It never prints an address, saves nothing and blocks nothing: you decide what to fix in your spreadsheet. To check a domain it asks DNS (the internet's address book) for the domain's mail servers. Only domain names leave your computer, each once. `--offline` checks the format only and makes no lookups. If DNS isn't working on your network, the check stops and says to use `--offline`, rather than marking every address invalid. Save the file as "CSV UTF-8". Commas, semicolons and tabs all work. Keep the list outside every repository; Claude doesn't need to read it.
+What it can't tell you: whether a mailbox really exists, or whether a domain accepts mail for any name. "Valid" means no problem was found, not that the person is there. For a bought or very old list, run a mailbox check before you send as well.
+
+It is advice only. It never prints an address, saves nothing and blocks nothing: you decide what to fix in your spreadsheet. To check a domain it asks DNS (the internet's address book) for the domain's mail servers. Only domain names leave your computer, each once. `--offline` checks the format only and makes no lookups; the count then reads "Format OK". If DNS isn't working on your network (every domain comes back dead, or several in a row don't answer), the check stops with exit code 2 and says to use `--offline`, rather than marking every address invalid. `--json` prints the same report as JSON.
+
+Save the file as "CSV UTF-8" (an Excel `.xlsx` file is refused with that advice). Commas, semicolons and tabs all work. Keep the list in a folder outside every company workspace and repository, for example `~/Downloads`, so it can never be committed. Claude, in a company session, doesn't need to see it: run the check yourself.
 
 ## Pulling metric snapshots
 
