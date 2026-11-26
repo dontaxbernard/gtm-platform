@@ -120,7 +120,7 @@ def check_design(decision: Mapping[str, Any]) -> list[str]:
             errors.append(f"prereg.secondary_metrics '{sec}' is not in the measurement standard")
     rnd = prereg.get("randomization") or {}
     if rnd.get("method") == "hash" and not rnd.get("seed"):
-        errors.append("prereg.randomization.seed is required when the method is 'hash', so the split can be rebuilt")
+        errors.append("prereg.randomization.seed is required when the method is 'hash', so the split is on record")
     arms = prereg.get("arms") or []
     if arms:
         ids = [a.get("id") for a in arms if isinstance(a, Mapping)]
@@ -173,9 +173,11 @@ def lock(
 
 def overlaps(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """True if two experiments could reach the same contacts: their segments overlap and they do not
-    name two different audiences. Any channel counts, since the same contact can get both."""
+    name two different audiences (the operator vouches that differently named lists share no contacts).
+    Any channel counts, since the same contact can get both."""
     pa, pb = a.get("prereg") or {}, b.get("prereg") or {}
-    if pa.get("audience") and pb.get("audience") and pa["audience"] != pb["audience"]:
+    aa, ab = (str(p.get("audience") or "").strip().casefold() for p in (pa, pb))
+    if aa and ab and aa != ab:
         return False
     return segments_overlap(pa.get("segment"), pb.get("segment"))
 

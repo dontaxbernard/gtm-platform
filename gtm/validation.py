@@ -435,6 +435,11 @@ def validate_client(ctx: _Ctx) -> None:
             decisions[d["id"]] = d
         _check_decision(ctx, path, d, snaps, own_terms)
     _check_unique_ids(ctx, loaded)
+    running = [(p, d) for p, d in loaded if d.get("status") == "running" and prereg.is_experiment(d)]
+    for i, (path, d) in enumerate(running):
+        for _, other in running[i + 1 :]:
+            if prereg.overlaps(d, other):
+                ctx.add(path, "prereg", f"runs at the same time as overlapping experiment {other.get('id')}")
 
     entries: list[tuple[Path, dict[str, Any]]] = []
     for sub, checker in (("winners", _check_winner), ("anti-patterns", _check_client_anti_pattern)):

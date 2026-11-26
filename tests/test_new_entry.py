@@ -580,3 +580,31 @@ def test_same_accounts_can_be_reused_after_an_experiment_ends(
     entries.lock(repo, later, ts(9))
     assert repo.decision(done_id)[1] == done
     assert validate_repo(repo.root) == []
+
+
+def test_audience_names_match_ignoring_case_and_spaces(repo: entries.ClientRepo) -> None:
+    entries.lock(repo, _plan_exp(repo, "first", audience="Q4-List"), T0)
+    with pytest.raises(entries.EntryError, match="overlaps"):
+        entries.lock(repo, _plan_exp(repo, "second", audience=" q4-list "), T0)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "msg"),
+    [
+        ({"randomization": {"seed": "s1"}}, "need both --randomization-unit and --randomization-method"),
+        ({"randomization": {"method": "hash", "seed": "s1"}}, "need both"),
+        ({"holdout_pct": 0}, "more than 0 and at most 50"),
+        ({"holdout_pct": 60}, "more than 0 and at most 50"),
+    ],
+)
+def test_plan_rejects_partial_randomization_and_bad_holdout(repo: entries.ClientRepo, kwargs: dict, msg: str) -> None:
+    with pytest.raises(entries.EntryError, match=msg):
+        _plan_exp(repo, "bad", **kwargs)
+
+
+def test_validation_flags_overlapping_experiments_set_running_by_hand(repo: entries.ClientRepo) -> None:
+    entries.lock(repo, _plan_exp(repo, "first"), T0)
+    second = _plan_exp(repo, "second")
+    path, d, body = repo.decision(second)
+    write_frontmatter(path, prereg.lock(d, T0), body)  # skips the lock-time check
+    assert any("overlapping experiment" in i.message for i in validate_repo(repo.root))

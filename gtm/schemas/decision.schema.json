@@ -187,7 +187,7 @@
         "audience": {
           "type": "string",
           "minLength": 1,
-          "description": "The list or audience in the sending tool. Two running experiments with different audiences never overlap."
+          "description": "Name of the list in the sending tool. The operator vouches that differently named lists share no contacts; names are compared ignoring case and spaces at the ends."
         },
         "holdout_pct": {
           "type": "number",

@@ -195,7 +195,18 @@ def plan(
         p["arms"] = [dict(a) for a in arms]
         p["min_delivered_per_arm"] = int(min_delivered_per_arm or th["medium"]["min_delivered_per_arm"])
         p["min_days"] = int(min_days or th["min_days"])
-        extra = {"audience": audience, "holdout_pct": holdout_pct, "randomization": dict(randomization or {})}
+        rnd = dict(randomization or {})
+        if rnd and not (rnd.get("unit") and rnd.get("method")):
+            raise EntryError(
+                "--seed and the randomization flags need both --randomization-unit and --randomization-method"
+            )
+        if holdout_pct is not None and not 0 < holdout_pct <= 50:
+            raise EntryError("--holdout-pct must be more than 0 and at most 50 (leave it out for no holdout)")
+        extra = {
+            "audience": (audience or "").strip(),
+            "holdout_pct": holdout_pct,
+            "randomization": dict(randomization or {}),
+        }
         p.update({k: v for k, v in extra.items() if v})
     seg = {k: v for k, v in (segment or {}).items() if v not in (None, "", [])}
     if not seg:
@@ -259,7 +270,8 @@ def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dic
         if clash:
             raise EntryError(
                 f"overlaps running experiment(s) {', '.join(clash)}: they could reach the same contacts. "
-                "Narrow the segment, give each a different --audience, or conclude or abandon the other first"
+                "Narrow the segment (an experiment planned without --segment covers the company's whole segment), "
+                "give each a different --audience, or conclude or abandon the other first"
             )
     try:
         locked = prereg.lock(d, now or utcnow(), repo.config)
@@ -526,7 +538,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pattern-key", action="append", default=[])
     p.add_argument("--lesson", action="append", default=[], help="shared lesson id applied in the design")
     p.add_argument("--rationale", default="")
-    p.add_argument("--audience", help="list or audience in the sending tool (different audiences never overlap)")
+    p.add_argument(
+        "--audience",
+        help="name of the list in the sending tool; two different names count as no shared contacts, "
+        "so only use them for lists that really don't overlap",
+    )
     p.add_argument("--holdout-pct", type=float, help="percent of the audience held back and sent nothing (max 50)")
     p.add_argument("--randomization-unit", choices=("contact", "account"))
     p.add_argument("--randomization-method", choices=("sending_tool", "hash", "manual"))
