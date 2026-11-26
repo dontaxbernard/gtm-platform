@@ -295,7 +295,7 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 
 ### CLI
 - `gtm start` checks the id, `status: active`, `min_plugin_version` (G-4), the submodule, index freshness and a dirty tree, resolves `secret_ref` (`op read`, `vault kv get -field=…` from `vault:<path>#<field>`, or `env:VAR`), then `exec`s Claude Code with `GTM_SENDING_KEY`, `GTM_CLIENT` and `GTM_OPERATOR` (G-5) set only in that process. `GTM_MODE` is cleared. The key is never echoed or written.
-- `gtm new` arrives with `bootstrap.py` in Phase 5, `gtm offboard` with the skill in Phase 4, and `gtm review --local` with `friday_prep.py` in Phase 7. Commands appear in `gtm help` only once they work.
+- `gtm new` arrives with `bootstrap.py` in Phase 5, `gtm offboard` with the skill in Phase 4, and `gtm review` with `friday_prep.py` in Phase 7. Commands appear in `gtm help` only once they work.
 - Bash 3.2 compatible (macOS default shell).
 
 ### Deviations
@@ -306,7 +306,7 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 ### Personal-use topology (D16)
 The spec assumes an agency: platform admins, a central `gtm-review` runner with a GitHub App that reads every client repo, and maintainer approvals. Donta uses the platform alone, at each company they work for, so "client" means "the company you work at" (decided 2026-11-25):
 - The plugin, the shared brain and the `gtm-review` workspace (registry, `GTM_REF_SALT`) live in the operator's personal accounts. Each company's workspace repo lives on that company's GitHub.
-- The Friday review runs locally (`gtm review --local`, Phase 7) over the operator's clones of company workspaces. No GitHub App reads company repos.
+- The Friday review runs locally (`gtm review`, Phase 7) over the operator's clones of company workspaces. No GitHub App reads company repos.
 - Lesson sharing is opt-in per company: registry entries gained `share_lessons` (boolean, default `false`). `friday_prep.py` will skip companies without it and report only a count (`skipped_clients`).
 - Offboarding withdraws the company's evidence from the shared brain **by default**, so the operator can tell an employer that nothing of theirs stays behind. Lessons stay only with `share_lessons: true` and an explicit request. The skill ends with a removal receipt.
 - Two-maintainer approval for universal promotions is replaced by a flag in the review log, since a solo operator can't require it.
@@ -349,7 +349,7 @@ Everything local lives under `$GTM_HOME` (default `~/gtm`): `gtm-review/` is the
 - `docs/GETTING_STARTED.md` (setup and the company lifecycle) and `docs/YOUR_DATA.md` (a one-page summary for employers) are written now because onboarding depends on them; the client-offboarding runbook is complete. The other guides remain Phase 8.
 
 ### Requirements on Phase 7
-- `friday_prep.py` must read only companies whose registry entry is `active` with `share_lessons: true`, and `gtm review --local` must build a temporary review workspace containing only those workspaces, so a review session can't even read an opted-out company's files.
+- `friday_prep.py` must read only companies whose registry entry is `active` with `share_lessons: true`, and `gtm review` must build a temporary review workspace containing only those workspaces, so a review session can't even read an opted-out company's files.
 - `gtm release` reuses `gtm/release.py`.
 
 ## Vendor neutrality (D24)
@@ -386,3 +386,28 @@ How it is built (`hooks/pull_capture.py`, `gtm/connectors/sending.py`, `scripts/
 - The metrics-pull workflow signature accepts `sending_import.py` as well as `snapshot.py`. `snapshot.py --source manual` remains for numbers entered by hand.
 - **Not yet proven against a live tool.** The capture hook handles the response shapes Claude Code documents (structured content, text blocks, a JSON string). The first real pull from each company's tool is its acceptance test. A failed import there is an adapter change (a new version), not a code change.
 
+
+## Phase 7: the weekly loop
+
+### What runs where (D25)
+The spec's weekly loop is a GitHub Actions workflow in a central `gtm-review` repo that reads every client repo through a GitHub App and runs Claude Code headlessly. Under D16 the company workspaces live on each company's GitHub and the operator's files on the operator's computer, so the loop runs locally, and the owner decided (2026-11-25) that only two things are automated: the learning loop and a Friday digest.
+- **`gtm review`** (human, weekly): `scripts/review_session.py prepare` builds `$GTM_HOME/review-session/` with the registry, a clone of the shared brain on `friday-review/<date>`, and read-only copies of the committed files of only the companies that are `active` with `share_lessons: true` (requirement from Phase 5). `friday_prep.py` writes `report.json` there; on a no-op week it writes the no-op log itself. Claude Code opens there with `GTM_MODE=review`, no sending-tool key, and `/gtm:friday-review`. `collect` commits the session's work, validates it with the registry as blocklist, and fetches the branch into the operator's shared brain; `--resume` reopens an unfinished review; `--accept` merges it (rolled back if the merged result doesn't validate). `gtm release` validates and tags. Nothing is released without the operator.
+- **`gtm loop`** (automated): `scripts/learning_loop.py run`. The learning loop applies only `friday_prep.py --apply --mode loop` (efficacy, deprecating lessons that hurt or that high-confidence evidence contradicts, review dates for supported lessons), writes `review-log/loop-<date>-<run>.md` and releases a patch so workspaces get it with `gtm sync`. It never adds a lesson or evidence and skips a shared brain with uncommitted changes or on a review branch. The Friday digest is written to `digests/<date>.md` in each active company's own workspace and committed alone (other uncommitted work there is left as it is). It shows progress (days, smallest arm's delivered count from the last pull, readiness), concluded results, lessons in use and whether they were retired, and the brain version gap, but never results of running experiments. Nothing of it is written to the operator's personal files.
+- **Undo**: every automated commit carries a `Gtm-Run: <run id>` trailer; `gtm undo [run-id]` reverts that run's commits with one new commit per repository (`Gtm-Undo` trailer; the shared brain's revert is released as a new patch, never by moving a tag).
+- **Schedule**: `gtm schedule` installs a per-user launchd agent (macOS) or a marked block in the user's crontab (Linux) at the shared brain's `review_day`/`review_local_time` in the computer's own time zone. The log (`$GTM_HOME/logs/loop.log`) names companies only by `client_ref`.
+- **Optional digest on GitHub**: `templates/github/shared-brain-digest.yml` uses `anthropics/claude-code-action` (pinned to v1.0.270 by SHA, approved by the owner) to open a weekly issue summarizing the shared brain from its own anonymized files. It needs an `ANTHROPIC_API_KEY` repository secret; the file explains the steps. It never reads company data.
+
+### Report and verdicts
+- Evidence comes from every concluded experiment of the contributing companies, plus evidence already in an entry, so a lesson can grow across weeks. Groups are keyed by channel, the set of pattern keys and polarity (wins positive, losses negative); inconclusive results form no group. A group's opposite-polarity evidence is its contradictions.
+- `promote_*` entries are built only from evidence at `min_confidence` or above, so the validator's scope check holds; candidate entries keep all their evidence. An active entry is never downgraded by the report.
+- `deprecations` is a report field added to the Phase 4 contract (documented in `report-format.md`), alongside `new_evidence`, `existing_status`, `used_decisions` and `validation_level` per group.
+- Validation fails on any `TODO(review)` left in the shared brain, so an unfinished review can't be accepted or released. Releases set `released_in` on entries released for the first time (spec §10.4).
+
+### Offboarding
+- Offboarding refuses while a Claude Code session runs in the review workspace too, deletes the company's copy there (and `report.json`), and deletes the review sessions' Claude Code history when the company shared lessons. Digests live in the company's workspace, so they go with it.
+
+### Maintenance tools
+- `check_diff_isolation.py`, `export_jsonl.py` and `migrate.py` (all in `gtm/maintenance.py`). No migrations exist yet; `CURRENT` and `MIGRATIONS` show where they go.
+
+### Not built, and why
+- Dependabot configs for generated repos and a shared-brain release workflow (spec §10.4): D17 and D18 replaced them with `gtm sync` and local `gtm release`. The platform repo keeps its Dependabot config and release-on-tag job.

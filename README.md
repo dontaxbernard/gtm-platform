@@ -11,7 +11,7 @@ This repository holds:
 
 New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md). How a company's campaign numbers are read: [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md).
 
-> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5) and the vendor-neutral sending-tool connector (Phase 6) are complete; the learning loop and Friday digest come in Phase 7. See `CHANGELOG.md`.
+> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5), the vendor-neutral sending-tool connector (Phase 6) and the weekly loop (Phase 7: `gtm review`, the automated learning loop and Friday digest, `gtm schedule`, `gtm undo`) are complete; full guides come in Phase 8. See `CHANGELOG.md`.
 
 ## Install the plugin (operators)
 

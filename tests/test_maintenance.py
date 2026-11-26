@@ -201,3 +201,19 @@ def test_release_main(home: Path, capsys: Any) -> None:
     git(shared, "checkout", "-q", "-b", "friday-review/2026-12-04")
     assert release.main(["--shared", str(shared)]) == 1 and "accept it" in capsys.readouterr().err
     assert release.main(["--shared", str(home)]) == 1
+
+
+def test_digest_workflow_template_is_pinned_and_read_only() -> None:
+    import re
+
+    import yaml
+
+    path = Path(__file__).resolve().parent.parent / "templates" / "github" / "shared-brain-digest.yml"
+    text = path.read_text()
+    workflow = yaml.safe_load(text)
+    assert workflow["permissions"] == {"contents": "read", "issues": "write"}
+    uses = re.findall(r"uses: (\S+)", text)
+    assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
+    step = workflow["jobs"]["digest"]["steps"][1]["with"]
+    assert step["anthropic_api_key"] == "${{ secrets.ANTHROPIC_API_KEY }}"
+    assert "Write" not in step["claude_args"] and "Edit" not in step["claude_args"]

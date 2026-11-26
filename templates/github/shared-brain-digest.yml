@@ -1,0 +1,52 @@
+# Optional: a weekly "where the shared brain stands" issue on your shared-brain repository on GitHub.
+#
+# It reads only the shared brain (anonymized lessons, the review log and the changelog), never a
+# company workspace, and it opens one issue per week. To turn it on:
+#   1. Copy this file to .github/workflows/digest.yml in your shared-brain repository and push it.
+#   2. In that repository on GitHub: Settings > Secrets and variables > Actions > New repository
+#      secret, name ANTHROPIC_API_KEY, value: an API key from console.anthropic.com.
+#   3. Optional: run it once from the Actions tab (Shared brain digest > Run workflow).
+# Each run uses a few cents of API credit. Delete the file to turn it off.
+name: Shared brain digest
+
+on:
+  schedule:
+    - cron: "0 22 * * 5" # Fridays 22:00 UTC, after the 13:00 Pacific learning loop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: shared-brain-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 50
+      - uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          claude_args: >-
+            --max-turns 20
+            --allowedTools Read,Glob,Grep,Bash(git log:*),Bash(gh issue create:*),Bash(gh issue list:*)
+          prompt: |
+            You write the weekly digest of this repository, a personal GTM shared brain of anonymized
+            outbound lessons. Use only what is in this repository.
+
+            1. Read index.json, CHANGELOG.md, VERSION and every file in review-log/ changed in the last
+               7 days (git log --since="7 days ago" --name-only -- review-log).
+            2. Write a short digest in plain language: lessons and anti-patterns by status (active,
+               candidate, deprecated), what changed this week (promoted, deprecated by the learning loop,
+               review dates moved), lessons whose review_by date has passed, and the current version.
+               Copy every number exactly; never compute new statistics.
+            3. Companies appear only as client_ref codes (c-xxxxxxxx). Never guess or name a company.
+            4. If an open issue titled "Shared brain digest <today's date>" already exists, stop.
+               Otherwise create it with gh issue create, labeled nothing, with the digest as the body.

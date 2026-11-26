@@ -47,6 +47,16 @@ Useful later:
 - `gtm sync acme` updates the workspace's copy of your shared brain to the newest release.
 - `gtm status acme` shows open experiments and lesson warnings.
 
+## Every week
+
+- **Turn on the automated jobs once**: `gtm schedule`. Every Friday at the time in your shared brain's config (13:00 by default, your computer's clock), `gtm loop` runs two things, and nothing else is automated:
+  - the **learning loop**: it updates how well each lesson works when applied, retires lessons that are hurting results or that strong new evidence contradicts, moves review dates for lessons that still hold, and releases that as a patch of your shared brain. It never adds a lesson; that waits for your review.
+  - the **Friday digest**: a page in each company's own workspace (`digests/<date>.md`) saying which experiments are running and which are ready to conclude, what concluded, which lessons in use were retired, and whether the workspace needs `gtm sync`. It never shows the results of a running experiment.
+
+  Each run is one commit per repository. `gtm undo` reverts the last run; `gtm loop` runs it now; `gtm schedule --show` and `--remove` check or stop it.
+- **Review new lessons**: `gtm review`. It copies only the companies that allow lesson sharing (read-only, committed files only) into a review folder, opens Claude Code there to write up what the numbers support, and brings the result back as a branch of your shared brain. Read it (the command prints how), then `gtm review --accept` and `gtm release minor` (or `patch` if nothing new was promoted). If you stop halfway, `gtm review --resume` picks it up.
+- **Optional, on GitHub**: if you back up your shared brain to GitHub, [templates/github/shared-brain-digest.yml](../templates/github/shared-brain-digest.yml) opens a weekly summary issue there, written by Claude from the brain's anonymized files. The file lists the three steps to turn it on, including adding an `ANTHROPIC_API_KEY` secret.
+
 ## When you leave a company
 
 ```
