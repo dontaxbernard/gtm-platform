@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from gtm import stats
-from gtm.config import DEFAULT_CONFIG
+from gtm.config import DEFAULT_CONFIG, EXTREME_BREACHES
 from gtm.util import fmt_ts, parse_ts, segments_overlap, sha256_obj
 
 HASH_EXCLUDED = ("locked_at", "prereg_hash")
@@ -32,6 +32,7 @@ EXPERIMENT_ONLY_FIELDS = (
     "audience",
     "holdout_pct",
     "randomization",
+    "guardrail_min_delivered",
 )
 
 
@@ -224,7 +225,8 @@ def conclude_blockers(
     the numbers), or an arm below `min_delivered_per_arm`.
 
     `guardrail_breach` is True only when every treatment arm breaches a
-    guardrail, which is exactly when the analysis reports `guardrails_ok: false`.
+    guardrail and has the pre-registered `guardrail_min_delivered` delivered, or the breach is
+    extreme (`config.EXTREME_BREACHES`). Plans from before that field use 0.
     That is the one case that may conclude early, and only as a loss (see
     `early_conclusion_error`). A breach in the control alone never ends a test.
     """
@@ -232,7 +234,13 @@ def conclude_blockers(
     th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
     th.update((config or {}).get("thresholds", {}))
     treatments = [str(a.get("id")) for a in prereg.get("arms") or [] if a.get("role") == "treatment"]
-    breach = bool(treatments) and all(arm in counts and stats.guardrail_breaches(counts[arm], th) for arm in treatments)
+    floor = int(prereg.get("guardrail_min_delivered", 0))
+    small = [
+        a
+        for a in treatments
+        if a in counts and stats.guardrail_breaches(counts[a], th) and not _breach_counts(counts[a], th, floor)
+    ]
+    breach = bool(treatments) and all(arm in counts and _breach_counts(counts[arm], th, floor) for arm in treatments)
     blockers: list[str] = []
     min_days = float(prereg.get("min_days", th["min_days"]))
     ran = days_running(decision, at)
@@ -249,7 +257,28 @@ def conclude_blockers(
         got = stats.exposure(c, metric)
         if got < need:
             blockers.append(f"arm {arm_id} has {got} {metric.denominator}, needs {need}")
+    if blockers and small:
+        blockers.extend(
+            f"warning: arm {a} breaks a guardrail on only {int(counts[a].get('delivered') or 0)}"
+            f" delivered; an early stop needs {floor} (the plan's guardrail_min_delivered). If the rate is real,"
+            " pause or slow the campaign in the sending tool and abandon the test"
+            for a in small
+        )
     return blockers, breach
+
+
+def _breach_counts(arm: Mapping[str, Any], th: Mapping[str, Any], floor: int) -> bool:
+    """A guardrail breach may stop a test once the arm has `floor` delivered, or at once when extreme."""
+    if not stats.guardrail_breaches(arm, th):
+        return False
+    if int(arm.get("delivered") or 0) >= floor:
+        return True
+    rates = stats.guardrail_rates(arm)
+    limits = {name: float(th[key]) for name, _, _, key in stats.GUARDRAILS}
+    return any(
+        int(arm.get(counter) or 0) >= least and rates[name] >= times * limits[name]
+        for name, (counter, least, times) in EXTREME_BREACHES.items()
+    )
 
 
 def early_conclusion_error(blockers: list[str], breach: bool, outcome: str | None) -> str | None:

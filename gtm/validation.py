@@ -18,7 +18,7 @@ import yaml
 
 from gtm import anonymize, compliance, prereg, promotion, provenance, stats
 from gtm import index as gindex
-from gtm.config import load_config
+from gtm.config import client_limits, load_config
 from gtm.connectors import sending
 from gtm.schema import validate as schema_validate
 from gtm.util import (
@@ -438,6 +438,15 @@ def validate_client(ctx: _Ctx) -> None:
             decisions[d["id"]] = d
         _check_decision(ctx, path, d, snaps, own_terms)
     _check_unique_ids(ctx, loaded)
+    cap = client_limits(client if isinstance(client, dict) else {})["daily_send_cap"]
+    sends = sum(int((d.get("prereg") or {}).get("daily_sends") or 0) for _, d in loaded if d.get("status") == "running")
+    if sends > cap:
+        ctx.add(
+            root / "client.json",
+            "limits",
+            f"running campaigns state {sends} daily sends, over the daily cap of {cap}: "
+            "conclude or abandon one, or raise limits.daily_send_cap",
+        )
     running = [(p, d) for p, d in loaded if d.get("status") == "running" and prereg.is_experiment(d)]
     for i, (path, d) in enumerate(running):
         for _, other in running[i + 1 :]:

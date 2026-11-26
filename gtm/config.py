@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,26 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "session_context_max_lessons": 8,
     "allowed_mcp_servers": ["sending"],
 }
+
+
+# Per-company limits, set in that company's client.json under "limits" (the operator tunes them per company).
+DEFAULT_LIMITS: dict[str, int] = {
+    # Most emails all running campaigns together may send in one day; `lock` refuses a launch that goes over.
+    "daily_send_cap": 350,
+    # Fewest delivered sends an arm needs before a bounce, spam or unsubscribe breach may stop a test early.
+    "guardrail_min_delivered": 100,
+}
+# Breaches this bad stop a test whatever the sample: rate -> (counter, at least this many, times the limit).
+# Validation re-checks concluded decisions with these, so changing them changes how past early stops are judged.
+EXTREME_BREACHES: dict[str, tuple[str, int, int]] = {
+    "spam_complaint_rate": ("spam_complaints", 3, 10),  # 3+ complaints and a rate of 1% or more
+    "bounce_rate": ("bounces", 10, 3),  # 10+ bounces and a rate of 9% or more
+}
+
+
+def client_limits(client: Mapping[str, Any]) -> dict[str, int]:
+    """The company's limits from client.json, with defaults for any it leaves out."""
+    return {**DEFAULT_LIMITS, **(client.get("limits") or {})}
 
 
 def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

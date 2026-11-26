@@ -158,6 +158,23 @@
       },
       "minItems": 1
     },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "This company's sending limits. Leave a key out to use the default.",
+      "properties": {
+        "daily_send_cap": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Most emails all running campaigns together may send in one day (default 350)."
+        },
+        "guardrail_min_delivered": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Fewest delivered sends an arm needs before a bounce, spam or unsubscribe breach may stop a test early (default 100)."
+        }
+      }
+    },
     "data_retention_days": {
       "type": "integer",
       "minimum": 30

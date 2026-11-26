@@ -440,6 +440,7 @@ cmd_onboard() {
   if [[ -n "$interview" && -z "$yes" ]] && confirm "Run the setup interview now (about 10 minutes)? [Y/n]" y; then
     launch_claude "$dir" "/gtm:new-client"
   fi
+  info "sending limits are the defaults (350 emails a day, 100 delivered per arm before an alarm can stop a test); set them for this company in $dir/client.json (guide: docs/CALIBRATION.md)"
   info "next: gtm start $id"
 }
 

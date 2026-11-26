@@ -195,6 +195,16 @@
           "maximum": 50,
           "description": "Percent of the audience held back and sent nothing, to measure the lift of the whole campaign."
         },
+        "daily_sends": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Most emails this campaign sends in one day. All running campaigns together must stay within the company's daily_send_cap."
+        },
+        "guardrail_min_delivered": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Fewest delivered sends an arm needs before a guardrail breach may stop the test early. Copied from client.json at planning."
+        },
         "randomization": {
           "type": "object",
           "additionalProperties": false,

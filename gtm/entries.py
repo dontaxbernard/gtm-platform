@@ -20,7 +20,7 @@ from typing import Any
 
 from gtm import anonymize, compliance, prereg, provenance, stats
 from gtm import index as gindex
-from gtm.config import load_config
+from gtm.config import client_limits, load_config
 from gtm.schema import validate as schema_validate
 from gtm.util import (
     NOW_HELP,
@@ -67,6 +67,7 @@ class ClientRepo:
             raise EntryError(f"{self.root} is not a client repo (no client.json)")
         self.client = read_json(self.root / "client.json")
         self.config = load_config(self.root)
+        self.limits = client_limits(self.client)
         self.banned = compliance.load_banned(self.root)
         self.taxonomy = compliance.load_taxonomy_keys(self.root)
         self.terms = anonymize.denylist_from_clients([self.client])
@@ -176,6 +177,7 @@ def plan(
     audience: str | None = None,
     holdout_pct: float | None = None,
     randomization: Mapping[str, str] | None = None,
+    daily_sends: int | None = None,
     now: datetime | None = None,
 ) -> Path:
     """Pre-register a decision (status: planned)."""
@@ -189,6 +191,17 @@ def plan(
     th = repo.config["thresholds"]
     is_exp = type_ in prereg.EXPERIMENT_TYPES
     p: dict[str, Any] = {"hypothesis": hypothesis}
+    if is_exp and daily_sends is None:
+        raise EntryError(
+            f"--daily-sends is required for an experiment (the daily cap is {repo.limits['daily_send_cap']})"
+        )
+    if daily_sends is not None:
+        cap = repo.limits["daily_send_cap"]
+        if not 0 < daily_sends <= cap:
+            raise EntryError(
+                f"--daily-sends must be more than 0 and at most the daily cap of {cap} (client.json limits)"
+            )
+        p["daily_sends"] = int(daily_sends)
     if is_exp:
         p["primary_metric"] = primary_metric or stats.primary_metric_for_channel(channel)
         p["secondary_metrics"] = list(secondary_metrics)
@@ -206,6 +219,7 @@ def plan(
             "audience": (audience or "").strip(),
             "holdout_pct": holdout_pct,
             "randomization": dict(randomization or {}),
+            "guardrail_min_delivered": repo.limits["guardrail_min_delivered"],
         }
         p.update({k: v for k, v in extra.items() if v})
     seg = {k: v for k, v in (segment or {}).items() if v not in (None, "", [])}
@@ -258,6 +272,8 @@ def plan(
 def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
     """Lock the pre-registration at launch (status: running)."""
     path, d, body = repo.decision(decision_id)
+    if d.get("status") == "planned":
+        _check_daily_cap(repo, decision_id, d)
     if prereg.is_experiment(d) and d.get("status") == "planned":
         clash = sorted(
             other_id
@@ -280,6 +296,35 @@ def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dic
     repo.save_decision(path, _ordered_decision(locked), body)
     repo.reindex()
     return locked
+
+
+def _check_daily_cap(repo: ClientRepo, decision_id: str, d: Mapping[str, Any]) -> None:
+    """Refuse a launch that would push all running campaigns together over the company's daily send cap."""
+    mine = int((d.get("prereg") or {}).get("daily_sends") or 0)
+    running = {
+        other_id: other
+        for other_id, (_, other, _) in repo.decisions().items()
+        if other_id != decision_id and other.get("status") == "running"
+    }
+    unknown = sorted(k for k, o in running.items() if prereg.is_experiment(o) and not o["prereg"].get("daily_sends"))
+    if unknown:
+        raise EntryError(
+            f"running experiment(s) {', '.join(unknown)} state no daily sends, so the daily cap can't count them. "
+            "Conclude or abandon them first (plan them again with --daily-sends if they should keep running)"
+        )
+    if not mine:
+        return
+    others = {k: int(o["prereg"].get("daily_sends") or 0) for k, o in running.items()}
+    used = sum(others.values())
+    cap = repo.limits["daily_send_cap"]
+    if used + mine > cap:
+        listing = ", ".join(f"{k} {v}/day" for k, v in sorted(others.items()) if v)
+        raise EntryError(
+            f"over the daily send cap: this plan sends {mine}/day and running campaigns already send {used}/day "
+            f"({listing}), {used + mine} in all against a cap of {cap} (client.json limits.daily_send_cap). "
+            "Plan it again with lower --daily-sends, conclude or abandon a running campaign, "
+            "or ask the operator whether to raise the company's cap"
+        )
 
 
 def attach_snapshot(repo: ClientRepo, decision_id: str, mapping: Mapping[str, tuple[str, str]]) -> dict[str, Any]:
@@ -543,6 +588,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="name of the list in the sending tool; two different names count as no shared contacts, "
         "so only use them for lists that really don't overlap",
     )
+    p.add_argument(
+        "--daily-sends",
+        type=int,
+        help="most emails this campaign sends per day; required for experiments, checked against the "
+        "company's daily cap (client.json limits.daily_send_cap)",
+    )
     p.add_argument("--holdout-pct", type=float, help="percent of the audience held back and sent nothing (max 50)")
     p.add_argument("--randomization-unit", choices=("contact", "account"))
     p.add_argument("--randomization-method", choices=("sending_tool", "hash", "manual"))
@@ -618,6 +669,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 rationale=args.rationale,
                 audience=args.audience,
                 holdout_pct=args.holdout_pct,
+                daily_sends=args.daily_sends,
                 randomization={
                     k: v
                     for k, v in (

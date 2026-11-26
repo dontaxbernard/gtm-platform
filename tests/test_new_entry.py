@@ -44,6 +44,7 @@ def test_full_lifecycle_produces_a_valid_repo(repo: entries.ClientRepo, run_expe
 def test_plan_defaults(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug="Question Subjects!",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -65,7 +66,13 @@ def test_plan_defaults(repo: entries.ClientRepo) -> None:
 
 def test_plan_strategy_decision_has_no_arms(repo: entries.ClientRepo) -> None:
     path = entries.plan(
-        repo, slug="move-upmarket", hypothesis="Shift to 201-400 accounts.", arms=[], type_="strategy", now=T0
+        repo,
+        daily_sends=10,
+        slug="move-upmarket",
+        hypothesis="Shift to 201-400 accounts.",
+        arms=[],
+        type_="strategy",
+        now=T0,
     )
     d = read_frontmatter(path)[0]
     assert "arms" not in d["prereg"]
@@ -99,7 +106,7 @@ def test_plan_rejections(repo: entries.ClientRepo, kwargs: dict, msg: str) -> No
     }
     base.update(kwargs)
     with pytest.raises(entries.EntryError, match=msg):
-        entries.plan(repo, **base)
+        entries.plan(repo, daily_sends=10, **base)
 
 
 def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,6 +114,7 @@ def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatc
     with pytest.raises(entries.EntryError, match="owner"):
         entries.plan(
             repo,
+            daily_sends=10,
             slug="x-test",
             hypothesis="Question subjects lift replies.",
             arms=ARMS_AB,
@@ -118,6 +126,7 @@ def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatc
 def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug="tiny",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -129,6 +138,7 @@ def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
         entries.lock(repo, read_frontmatter(path)[0]["id"], T0)
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug="short",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -143,6 +153,7 @@ def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
 def test_lock_twice_fails(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug="subjects",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -241,6 +252,7 @@ def test_now_needs_the_test_clock(monkeypatch: pytest.MonkeyPatch, client_repo: 
 def test_conclude_requires_complete_arm_map(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug="subjects",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -355,6 +367,7 @@ def test_log_anti_pattern(run_experiment: RunExperiment, repo: entries.ClientRep
 def test_abandon(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug="never-run",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -395,7 +408,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
     code, out = _cli(
         client_repo,
         "--now", "2026-11-04T17:00:00Z",
-        "plan", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
+        "plan", "--daily-sends", "200", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
         "--arm", "A:control:Statement subject", "--arm", "B:treatment:Question subject",
         "--segment", "vertical=fintech", "--pattern-key", "subject_line.question",
         "--secondary-metric", "meetings_per_1k", "--lesson", "les-20261010-trigger-event-angle-q7d1",
@@ -428,7 +441,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
 
 def test_cli_other_commands(client_repo: Path) -> None:
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "angle.pain_cost",
     )  # fmt: skip
     dec_id = out["id"]
@@ -443,7 +456,7 @@ def test_cli_other_commands(client_repo: Path) -> None:
     )  # fmt: skip
     assert code == 0 and out["path"].startswith("anti-patterns/")
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.statement",
     )  # fmt: skip
     assert _cli(client_repo, "abandon", out["id"], "--reason", "Out of scope.")[1]["status"] == "abandoned"
@@ -478,7 +491,9 @@ def test_decisions_sealed_before_v2_still_verify_and_can_be_resealed(run_experim
 
 
 def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo) -> None:
-    path = entries.plan(repo, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0)
+    path = entries.plan(
+        repo, daily_sends=10, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0
+    )
     d, body = read_frontmatter(path)
     d["status"] = "running"  # what an earlier release allowed: running without a lock
     write_frontmatter(path, d, body)
@@ -490,6 +505,7 @@ def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo)
     # An experiment without a seal is never sealed after the fact.
     exp = entries.plan(
         repo,
+        daily_sends=10,
         slug="late-seal",
         hypothesis="Trigger angles lift replies.",
         arms=ARMS_AB,
@@ -506,6 +522,7 @@ def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo)
 def _plan_exp(repo: entries.ClientRepo, slug: str, **kwargs: object) -> str:
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug=slug,
         hypothesis="Question subjects lift positive replies for technical buyers with an audit trigger.",
         arms=ARMS_AB,
@@ -533,7 +550,9 @@ def test_lock_refuses_an_experiment_that_overlaps_a_running_one(repo: entries.Cl
     entries.lock(repo, a, ts(1))
     entries.lock(repo, b, ts(1))
     # Strategic decisions never clash.
-    strat = entries.plan(repo, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0)
+    strat = entries.plan(
+        repo, daily_sends=10, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0
+    )
     entries.lock(repo, read_frontmatter(strat)[0]["id"], ts(1))
     assert validate_repo(repo.root) == []
 
@@ -559,7 +578,7 @@ def test_holdout_and_randomization_are_locked_into_the_design(repo: entries.Clie
 def test_cli_plan_takes_holdout_and_randomization(client_repo: Path) -> None:
     code, out = _cli(
         client_repo,
-        "plan", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
+        "plan", "--daily-sends", "200", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.question",
         "--audience", "q4-list", "--holdout-pct", "5",
         "--randomization-unit", "contact", "--randomization-method", "sending_tool",

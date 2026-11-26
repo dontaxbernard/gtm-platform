@@ -436,7 +436,7 @@ def test_digest_edge_cases(home: Path) -> None:
     nw = home / "clients" / "gtm-client-northwind-pay"
     repo = entries.ClientRepo(nw)
     for slug, conclude in (("live-strategy", False), ("done-strategy", True)):
-        path = entries.plan(repo, slug=slug, hypothesis="Move to mid-market.", arms=[], type_="strategy",
+        path = entries.plan(repo, daily_sends=10, slug=slug, hypothesis="Move to mid-market.", arms=[], type_="strategy",
                             lessons_applied=["les-20261101-unknown-u0u0"], now=NOW)  # fmt: skip
         dec = read_frontmatter(path)[0]["id"]
         entries.lock(repo, dec, NOW)
