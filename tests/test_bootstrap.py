@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import pytest
 from test_offboard import ev, lesson
 
-from gtm import anonymize, bootstrap, offboard, registry, release
+from gtm import anonymize, bootstrap, claude_history, offboard, registry, release
 from gtm import index as gindex
 from gtm.util import read_frontmatter, render_frontmatter
 from gtm.validation import validate_repo
@@ -266,6 +267,11 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     local = anonymize.client_ref("northwind-pay", "local-install-salt")
     (data / "workflow" / f"{local}.json").write_text("{}")
     (data / "nudge" / f"{local}.json").write_text("{}")
+    (data / "audit").mkdir()
+    other_line = json.dumps({"client_ref": "c-99999999", "tool": "Read"})
+    (data / "audit" / "2026-12.jsonl").write_text(
+        json.dumps({"client_ref": local, "tool": "Bash"}) + "\n" + other_line + "\n"
+    )
     leftover = offboard.sending.capture_root("northwind-pay")
     leftover.mkdir(parents=True)
     (leftover / f"{'0' * 64}.json").write_text("{}")
@@ -275,9 +281,16 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
         "the workspace has no upstream on the company's GitHub, so its history exists only here"
     ]
 
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    transcripts = config / "projects" / claude_history.encode(os.path.realpath(ws))
+    transcripts.mkdir(parents=True)
+    (transcripts / "abc.jsonl").write_text('{"cwd": "x"}\n')
     receipt = offboard.offboard_company(
         home, "northwind-pay", workspace=ws, key_status="removed", plugin_data=data, today=TODAY
     )
+    assert receipt["claude_sessions_removed"] == 1 and not transcripts.exists()
+    assert receipt["audit_lines_removed"] == 1
+    assert (data / "audit" / "2026-12.jsonl").read_text() == other_line + "\n"
     assert receipt["lessons"] == "withdrawn" and receipt["entries_changed"] == 1 and receipt["entries_demoted"] == 1
     assert receipt["shared_brain_version"] == "1.1.1" and receipt["identity_findings_in_shared_brain"] == 0
     assert receipt["workspace_deleted"] and not ws.exists() and receipt["plugin_state_files_removed"] == 3
@@ -289,6 +302,7 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     assert entry is not None and entry["status"] == "inactive" and entry["share_lessons"] is False
     text = Path(receipt["receipt_path"]).read_text()
     assert "Northwind Pay" in text and "deleted from your keychain" in text and "1 entry changed" in text
+    assert "1 session transcript deleted" in text
     logs = list((home / "shared" / "review-log").glob("offboarding-2026-12-04-*.md"))
     assert len(logs) == 1 and "Northwind" not in logs[0].read_text() and ref("northwind-pay") in logs[0].read_text()
     assert (
@@ -300,6 +314,38 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     again = offboard.offboard_company(home, "northwind-pay", workspace=ws, today=TODAY)
     assert again["entries_changed"] == 0 and not again["workspace_deleted"] and again["shared_brain_version"] == "1.1.1"
     assert "no key on record" in offboard.render_receipt(again)
+
+
+def test_offboard_rerun_after_a_partial_run_still_releases(home: Path) -> None:
+    _seed_lessons(home)
+    shared = home / "shared"
+    # A previous run withdrew and committed, but stopped before tagging: v1.1.0 still holds the evidence.
+    offboard.remove_client(shared, ref("northwind-pay"), TODAY)
+    bootstrap.commit_all(shared, "offboard: partial")
+    git(shared, "tag", "-a", "v1.1.1", "-m", "made by hand")  # and a hand-made tag is in the way
+    registry.update(home, "northwind-pay", sending_key_removed_on="2026-12-03")
+    receipt = offboard.offboard_company(home, "northwind-pay", key_status="missing", today=TODAY)
+    assert receipt["entries_changed"] == 0
+    assert receipt["shared_brain_version"] == "1.1.2" and "v1.1.2" in git(shared, "tag").splitlines()
+    assert receipt["sending_key"] == "removed-earlier"
+    assert "by an earlier offboarding run" in offboard.render_receipt(receipt)
+
+
+def test_offboard_rerun_with_uncommitted_changes_releases(home: Path) -> None:
+    _seed_lessons(home)
+    offboard.remove_client(home / "shared", ref("northwind-pay"), TODAY)  # changed, never committed
+    receipt = offboard.offboard_company(home, "northwind-pay", today=TODAY)
+    assert receipt["shared_brain_version"] == "1.1.1"
+    assert git(home / "shared", "status", "--porcelain") == ""
+
+
+def test_offboard_finds_the_key_without_the_workspace(home: Path) -> None:
+    plan = offboard.plan_company(home, "ledgerly", home / "gone")
+    assert plan["secret_ref"] == "keychain:gtm-sending-ledgerly"
+    registry.update(home, "ledgerly", secret_ref="op://vault/ledgerly/key")
+    assert offboard.plan_company(home, "ledgerly", home / "gone")["secret_ref"] == "op://vault/ledgerly/key"
+    assert offboard.company_main(["record-key", "--review", str(home), "--client-id", "ledgerly"]) == 0
+    assert (registry.get(home, "ledgerly") or {}).get("sending_key_removed_on")
 
 
 def test_offboard_company_keep_lessons_only_when_opted_in(home: Path) -> None:
@@ -395,3 +441,24 @@ def test_mcp_config_and_connect(tmp_path: Path) -> None:
         path.write_text(broken)
         with pytest.raises(bootstrap.BootstrapError):
             bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/v2")
+
+
+def test_declare_tools(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = bootstrap.client_document(
+        "acme", "Acme", secret_ref="keychain:gtm-sending-acme", owners=["@alex-operator"], domains=["acme.test"]
+    )
+    (ws / "client.json").write_text(json.dumps(doc))
+    out = bootstrap.declare_tools(ws, ["list_campaigns"], ["campaign_metrics"])
+    assert out == {"read_tools": ["list_campaigns", "campaign_metrics"], "metrics_tools": ["campaign_metrics"]}
+    again = bootstrap.declare_tools(ws, ["list_campaigns"], [])
+    assert again["read_tools"] == ["list_campaigns", "campaign_metrics"]  # added, never duplicated or removed
+    with pytest.raises(bootstrap.BootstrapError, match="credential"):
+        bootstrap.declare_tools(ws, ["rotate_api_key"], [])
+    with pytest.raises(bootstrap.BootstrapError, match="not a tool name"):
+        bootstrap.declare_tools(ws, ["mcp__sending__x y"], [])
+    with pytest.raises(bootstrap.BootstrapError, match="not a company workspace"):
+        bootstrap.declare_tools(tmp_path, ["a"], [])
+    assert bootstrap.main(["tools", str(ws), "--metrics-tool", "report_v2"]) == 0
+    assert "report_v2" in json.loads((ws / "client.json").read_text())["connectors"]["sending"]["metrics_tools"]

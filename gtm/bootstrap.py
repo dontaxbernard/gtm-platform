@@ -269,6 +269,39 @@ def connect_sending(workspace: Path, url: str, *, header: str = "Authorization",
     return path
 
 
+TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+NEVER_READ_RE = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNORECASE)  # same as the guard's G10 list
+
+
+def declare_tools(workspace: Path, read_tools: list[str], metrics_tools: list[str]) -> dict[str, list[str]]:
+    """Add sending-tool names to `client.json`: read tools run without asking; metrics tools are also captured.
+
+    A metrics tool is always a read tool too. Names are added, never removed; commit if a repo.
+    """
+    path = workspace / "client.json"
+    if not path.is_file():
+        raise BootstrapError(f"{workspace} is not a company workspace (no client.json)")
+    for name in [*read_tools, *metrics_tools]:
+        if not TOOL_NAME_RE.match(name):
+            raise BootstrapError(f"'{name}' is not a tool name (use the name without the mcp__sending__ prefix)")
+        if NEVER_READ_RE.search(name):
+            raise BootstrapError(f"'{name}' looks like a key or credential tool; it can never run without asking")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    sending = doc.setdefault("connectors", {}).setdefault("sending", {})
+    reads = list(dict.fromkeys([*(sending.get("read_tools") or []), *read_tools, *metrics_tools]))
+    metrics = list(dict.fromkeys([*(sending.get("metrics_tools") or []), *metrics_tools]))
+    sending["read_tools"] = reads
+    if metrics:
+        sending["metrics_tools"] = metrics
+    errors = schema_validate("client", doc)
+    if errors:
+        raise BootstrapError("; ".join(errors))
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    if is_repo(workspace):
+        commit_all(workspace, "chore: declare sending-tool read and report tools")
+    return {"read_tools": reads, "metrics_tools": metrics}
+
+
 def register(
     review: Path, doc: dict[str, Any], *, repo: str, share_lessons: bool = False, salt: str | None = None
 ) -> dict[str, Any]:
@@ -283,6 +316,9 @@ def register(
         "share_lessons": share_lessons,
         "client_ref": anonymize.client_ref(doc["id"], salt),
     }
+    secret_ref = ((doc.get("connectors") or {}).get("sending") or {}).get("secret_ref")
+    if secret_ref:
+        entry["secret_ref"] = secret_ref  # a reference such as keychain:<item>, never the key itself
     return registry.add(review, entry)
 
 
@@ -337,6 +373,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--header", default="Authorization")
     p.add_argument("--scheme", default="Bearer")
 
+    p = sub.add_parser("tools", help="declare sending-tool read and campaign-report tools in client.json")
+    p.add_argument("workspace", type=Path)
+    p.add_argument("--read-tool", action="append", default=[])
+    p.add_argument("--metrics-tool", action="append", default=[])
+
     p = sub.add_parser("sync", help="refresh a workspace's shared/ copy")
     p.add_argument("workspace", type=Path)
     p.add_argument("--shared", type=Path, required=True)
@@ -374,6 +415,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(entry["client_ref"])
         elif args.cmd == "connect":
             print(connect_sending(args.workspace, args.url, header=args.header, scheme=args.scheme))
+        elif args.cmd == "tools":
+            print(json.dumps(declare_tools(args.workspace, args.read_tool, args.metrics_tool)))
         elif args.cmd == "sync":
             print(install_shared_copy(args.workspace, args.shared, args.version))
     except (BootstrapError, registry.RegistryError, anonymize.AnonymizeError, OSError) as exc:

@@ -76,6 +76,15 @@
             "type": "string",
             "pattern": "^c-[0-9a-f]{8}$",
             "description": "Recorded at onboarding so offboarding can withdraw evidence without the salt."
+          },
+          "sending_key_removed_on": {
+            "type": "string",
+            "format": "date",
+            "description": "Set by `gtm offboard` when it deletes the company's key, so a rerun reports it truthfully."
+          },
+          "secret_ref": {
+            "type": "string",
+            "description": "Where the company's sending-tool key is stored (recorded at onboarding so offboarding can delete it even if the workspace is gone)."
           }
         }
       }

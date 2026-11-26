@@ -47,9 +47,15 @@ def add_changelog_entry(shared: Path, version: str, today: date, notes: list[str
     path.write_text(text, encoding="utf-8")
 
 
+def tag_exists(shared: Path, tag: str) -> bool:
+    return bool(git(shared, "tag", "--list", tag))
+
+
 def release(shared: Path, part: str, notes: list[str], today: date, *, commit_message: str | None = None) -> str:
     """Bump, rebuild the index, and (in a git repo) commit everything and tag `v<new>`."""
     new = next_version(current_version(shared), part)
+    while is_repo(shared) and tag_exists(shared, f"v{new}"):
+        new = next_version(new, "patch")  # never reuse a tag: it would still point at the old content
     (shared / "VERSION").write_text(new + "\n", encoding="utf-8")
     add_changelog_entry(shared, new, today, notes)
     gindex.write_index(shared)

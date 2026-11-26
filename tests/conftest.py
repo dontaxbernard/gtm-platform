@@ -95,13 +95,16 @@ def _captures_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 
 
 @pytest.fixture(autouse=True)
-def _deterministic_ids(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _deterministic_ids(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     counter = iter(f"{i:04d}" for i in range(10_000))
     monkeypatch.setattr("gtm.entries.rand4", lambda: next(counter))
     monkeypatch.delenv("CLIENT_DENYLIST", raising=False)
     monkeypatch.delenv("GTM_REF_SALT", raising=False)
     monkeypatch.setenv("GTM_OPERATOR", "@alex-operator")
     monkeypatch.setenv("GTM_TEST_CLOCK", "1")  # lets the suite use --now
+    monkeypatch.delenv("GTM_SENDING_KEY", raising=False)
+    # Offboarding deletes Claude Code's records of a workspace; never point it at the real ones.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-config")))
     yield
 
 

@@ -123,18 +123,20 @@ def test_remove_client(shared: Path) -> None:
     assert not [i for i in issues if i.path.endswith(".md") and "lessons" in i.path], issues
 
 
-def test_remove_client_deprecates_and_retires(shared: Path) -> None:
-    offboard.remove_client(shared, ref("northwind-pay"), TODAY)
-    cand = fm(shared, "candidate")
-    assert cand["status"] == "deprecated" and cand["evidence"] == []
-    assert "offboarded" in cand["deprecation_reason"] and "effect_range_relative" not in cand
+def test_remove_client_deletes_what_only_it_supported(shared: Path) -> None:
+    summary = offboard.remove_client(shared, ref("northwind-pay"), TODAY)
+    # A lesson and a playbook built only from this company are deleted, text and all.
+    assert not (shared / "lessons" / "candidate.md").exists()
+    assert not (shared / "playbooks" / "email" / "pb-1.yaml").exists()
+    deleted = [e for e in summary["entries"] if e["status_after"] == "deleted"]
+    assert [e["id"] for e in deleted] == ["les-20261128-candidate-c1c1"]
+    assert {p["id"]: p["status_after"] for p in summary["playbooks"]}["pb-1"] == "deleted"
     assert fm(shared, "segment")["status"] == "candidate"
-    pb1 = yaml.safe_load((shared / "playbooks" / "email" / "pb-1.yaml").read_text())
     pb2 = yaml.safe_load((shared / "playbooks" / "email" / "pb-2.yaml").read_text())
-    assert pb1["status"] == "retired" and pb1["source"]["client_refs"] == []
     assert pb2["status"] == "active" and pb2["source"]["client_refs"] == [ref("ledgerly")]
+    assert "deleted" in offboard.render_markdown(summary)
     index = json.loads((shared / "index.json").read_text())
-    assert {e["id"]: e["status"] for e in index["entries"]["lessons"]}["les-20261128-candidate-c1c1"] == "deprecated"
+    assert "les-20261128-candidate-c1c1" not in {e["id"] for e in index["entries"]["lessons"]}
 
 
 def test_unknown_ref_changes_nothing(shared: Path) -> None:
