@@ -140,3 +140,39 @@ def test_conclude_blockers_and_early_error() -> None:
     assert prereg.early_conclusion_error(blockers, breach, "loss") is None
     assert "only allowed as a loss" in str(prereg.early_conclusion_error(blockers, breach, "inconclusive"))
     assert prereg.early_conclusion_error([], False, "win") is None
+
+
+def test_milestones_three_arms_at_the_full_cap() -> None:
+    """DeepSeek's case: 3 arms at the 350 cap. Sending sets the result date, and two challengers raise
+    the win-probability bar (90% -> 95%), not the delivered bar."""
+    d = decision(type="multivariate")
+    d["prereg"].update(
+        arms=[{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}, {"id": "C", "role": "treatment"}],
+        daily_sends=350,
+        guardrail_min_delivered=100,
+        min_delivered_per_arm=1000,
+    )
+    m = prereg.milestones(prereg.lock(d, T0))
+    assert m is not None
+    assert m["alarms_armed"] == {"delivered_per_arm": 100, "days": 1, "date": "2026-11-05"}
+    # The plan asks for more than the medium tier's 500, so its own 1000 wins: 3000 sends at 350/day = 9 days.
+    assert m["normal_result"] == {
+        "delivered_per_arm": 1000,
+        "days": 9,
+        "date": "2026-11-13",
+        "send_days": 9,
+        "win_probability_bar": 0.95,
+    }
+
+
+def test_milestones_none_when_there_is_nothing_to_estimate() -> None:
+    assert prereg.milestones(decision()) is None  # not locked
+    assert prereg.milestones(prereg.lock(decision(), T0)) is None  # no daily sends (older plan)
+    assert prereg.milestones(decision(type="strategy", prereg={"locked_at": "2026-11-04T17:00:00Z"})) is None
+    # A plan from before guardrail_min_delivered arms its alarms at once.
+    d = decision()
+    d["prereg"]["daily_sends"] = 50
+    m = prereg.milestones(prereg.lock(d, T0), {"thresholds": {"medium": {"p_beat": 0.8, "min_delivered_per_arm": 600}}})
+    assert m is not None and m["alarms_armed"]["days"] == 0
+    assert m["normal_result"]["delivered_per_arm"] == 600 and m["normal_result"]["days"] == 24
+    assert m["normal_result"]["win_probability_bar"] == 0.8

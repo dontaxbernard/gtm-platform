@@ -36,6 +36,7 @@ Lock when the campaign actually starts sending. Locking freezes the design with 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py lock dec-20261104-question-subjects-k2p9
 ```
+Lock prints `expected` for an experiment: two dates, worked out from the plan's `daily_sends` and arm count. Tell the operator both, with their labels. `alarms_armed` is when every arm has the plan's `guardrail_min_delivered`, so a bounce, spam or unsubscribe alarm can stop the test. `normal_result` is the earliest the test can be called: every arm at the plan's minimum or the medium tier's 500 delivered (whichever is larger), and `min_days` passed; `send_days` is how long the sending alone takes, and `win_probability_bar` is the bar the winner must clear (stricter with more challengers). The dates assume every send is delivered and sending every day, so bounces or days off push them later. Reading results before `normal_result` is peeking.
 Launching the campaign itself is a sending-tool write: the guard asks the operator, and you state company, campaign and effect first (`/gtm:sending-tool`).
 
 ### 3. Attach snapshots

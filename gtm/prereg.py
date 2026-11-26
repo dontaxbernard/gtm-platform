@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from gtm import stats
@@ -170,6 +170,41 @@ def lock(
     out["status"] = "running"
     out["started"] = now.date().isoformat()
     return out
+
+
+def milestones(decision: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Expected dates for a locked experiment, from its daily sends and arm count (display only).
+
+    "alarms armed": every arm has the plan's `guardrail_min_delivered`, so a bounce, spam or unsubscribe
+    breach may stop the test. "normal result": every arm has the larger of the plan's minimum and the
+    medium tier's delivered bar, and `min_days` have passed; with more challengers the win-probability bar
+    is stricter (Bonferroni), but the delivered bar is not. Returns None when there is nothing to estimate."""
+    prereg: Mapping[str, Any] = decision.get("prereg") or {}
+    daily = int(prereg.get("daily_sends") or 0)
+    locked = prereg.get("locked_at")
+    arms = prereg.get("arms") or []
+    if not (is_experiment(decision) and daily and locked and arms):
+        return None
+    th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
+    th.update((config or {}).get("thresholds", {}))
+    start = parse_ts(locked)
+    n = len(arms)
+
+    def at(per_arm: int, floor_days: int = 0) -> dict[str, Any]:
+        days = max(-(-per_arm * n // daily), floor_days)
+        return {"delivered_per_arm": per_arm, "days": days, "date": (start + timedelta(days=days)).date().isoformat()}
+
+    need = max(int(prereg["min_delivered_per_arm"]), int(th["medium"]["min_delivered_per_arm"]))
+    normal = at(need, int(prereg["min_days"]))
+    normal["send_days"] = -(-need * n // daily)
+    normal["win_probability_bar"] = round(stats.adjusted_bar(float(th["medium"]["p_beat"]), n - 1), 4)
+    return {
+        "daily_sends": daily,
+        "arms": n,
+        "alarms_armed": at(int(prereg.get("guardrail_min_delivered") or 0)),
+        "normal_result": normal,
+        "assumes": "every send is delivered and sending runs every day; bounces or days off push the dates later",
+    }
 
 
 def overlaps(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
