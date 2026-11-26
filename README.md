@@ -11,7 +11,7 @@ This repository holds:
 
 New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md).
 
-> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5) are complete; the Sending connector comes in Phase 6. See `CHANGELOG.md`.
+> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5) are complete; a vendor-neutral sending-tool connector comes in Phase 6. See `CHANGELOG.md`.
 
 ## Install the plugin (operators)
 
@@ -27,7 +27,7 @@ cli/install.sh                 # symlinks cli/gtm into ~/.local/bin
 gtm setup                      # once: your personal home and shared brain under ~/gtm
 gtm onboard <company-id>       # new company: key into your keychain, workspace, registry entry
 gtm start <company-id>         # work in that company's workspace with its key loaded
-gtm key <company-id>           # replace (or --remove) the company's Sending key
+gtm key <company-id>           # replace (or --remove) the company's sending-tool key
 gtm sync <company-id>          # update the workspace's copy of your shared brain
 gtm status                     # open experiments, shared-brain version gap, lesson warnings
 gtm offboard <company-id>      # leaving: withdraw its lessons, delete its key and local data, print a receipt
