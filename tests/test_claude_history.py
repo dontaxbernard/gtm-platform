@@ -159,3 +159,16 @@ def test_no_process_list_on_other_systems(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(claude_history, "Path", lambda _: tmp_path / "no-proc")
     monkeypatch.setattr(claude_history.sys, "platform", "win32")
     assert claude_history.claude_processes() == []
+
+
+def test_process_list_is_read_from_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A fake /proc, so the result doesn't depend on what is running on the machine.
+    monkeypatch.delenv("GTM_TEST_PROCESSES", raising=False)
+    proc = tmp_path / "proc"
+    for pid, argv in (("101", b"claude\0--resume\0"), ("102", b"vim\0notes.txt\0")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(argv)
+        (proc / pid / "cwd").symlink_to(tmp_path)
+    (proc / "self").mkdir()
+    monkeypatch.setattr(claude_history, "Path", lambda _: proc)
+    assert claude_history.claude_processes() == [(101, str(tmp_path))]
