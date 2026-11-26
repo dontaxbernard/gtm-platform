@@ -10,8 +10,8 @@ You may have an outage if:
 - `sending_import.py` refuses a pull: "this pull is partial", a label the adapter neither counts nor ignores, or a counter path that no longer exists. That isn't an outage. The tool changed shape, and the fix is an adapter update ([SENDING_ADAPTER.md](../SENDING_ADAPTER.md)).
 
 Work out which one it is:
-- **401/403**: check the key with `gtm key <company-id>` and the header with `gtm connect <company-id> <mcp-url> --header … --scheme …`.
-- **404**: the MCP address moved. Find the new one in the tool's docs, then run `gtm connect <company-id> <new-url>`.
+- **401/403** ("not allowed"): store the key again with `gtm key <company-id>`, and check how it's sent with `gtm connect <company-id> <mcp-url> --header <name> --scheme <word or none>`.
+- **404**: the MCP address moved. Find the new one in the tool's docs, then run `gtm connect <company-id> <new-url>`. That resets the header to `Authorization: Bearer`, so if the tool uses a different one, repeat it: `gtm connect <company-id> <new-url> --header <name> --scheme <word or none>`.
 - **Down**: check the tool's status page. Wait if it's short.
 
 ## Fallback (manual snapshot, capped confidence)
@@ -19,7 +19,7 @@ Work out which one it is:
 If an experiment needs numbers before the tool is back, for example to conclude on schedule, record them by hand:
 1. Export or read the per-variant numbers from the tool's own web app: contacted, delivered, replies, positive replies, meetings, bounces, spam complaints, unsubscribes. Use aggregate counts only, never contact lists.
 2. Ask Claude to record a manual snapshot. It writes the counts to a small JSON file and runs `scripts/snapshot.py --source manual --file <numbers.json>`, then attaches it to the decision as usual.
-3. Manual numbers are capped at **low** confidence. They can't become a winner or count toward a lesson until a second person checks them against the tool and runs `new_entry.py verify <decision-id> --by @handle`. Use someone at the company who can see the tool.
+3. Manual numbers are capped at **low** confidence. They can't become a winner or count toward a lesson until they're verified. Ask someone at the company who can see the tool to check them, then record it: `new_entry.py verify <decision-id> --by @their-github-handle`. The decision id is the file name in `decisions/`. The engine records the name you give; it can't confirm the check happened.
 
 Don't conclude early just because numbers are late. If the planned days pass while the tool is down, the experiment simply waits. The digest keeps listing it as ready to conclude once fresh numbers are in.
 

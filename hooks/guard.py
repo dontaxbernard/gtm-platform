@@ -394,6 +394,39 @@ class BashFinding(Exception):
         self.reason = reason
 
 
+GIT_HOOK_SKIPPING = {"commit", "merge", "push", "rebase", "cherry-pick", "revert", "am", "pull"}
+
+
+def skips_git_hooks(args: list[str]) -> bool:
+    """`git ... --no-verify`, `git commit -n`, or a command that points git's hooks elsewhere."""
+    if any("hookspath" in a.lower() for a in args):
+        return True  # git -c core.hooksPath=..., git config core.hooksPath ...
+    words = [a for a in args if not a.startswith("-")]
+    sub = next((w for w in words if w in GIT_HOOK_SKIPPING), None)
+    if sub is None:
+        return False
+    after = args[args.index(sub) + 1 :]
+    if "--no-verify" in after:
+        return True
+    if sub == "commit":
+        skip = False
+        for a in after:
+            if skip:  # the value of -m, -F, -c, -C, -t or --message etc.
+                skip = False
+                continue
+            if a == "--":
+                break
+            if a in {"--message", "--file", "--reuse-message", "--reedit-message", "--template", "--author"}:
+                skip = True
+            elif re.fullmatch(r"-[a-zA-Z]+", a):
+                letters = a[1:]
+                cut = min((letters.index(c) for c in "mFcCt" if c in letters), default=len(letters))
+                if "n" in letters[:cut]:
+                    return True  # -n is --no-verify; letters after -m and friends are that option's value
+                skip = cut == len(letters) - 1  # the option ends the cluster, so its value is the next word
+    return False
+
+
 def bash_protected(ctx: Ctx, rel: str) -> str | None:
     """Return why ``rel`` must not be written by a shell command, or None."""
     top = rel.split("/", 1)[0]
@@ -584,6 +617,15 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
                         "Inline interpreter code that writes files. Prefer a script under scripts/ or the Write tool.",
                     )
                 )
+
+        # Skipping the pre-commit check: it validates every entry and is the backstop behind this guard.
+        if name == "git" and skips_git_hooks(args):
+            return Decision(
+                DENY,
+                "G8",
+                "Commits must run the workspace's pre-commit check (gtm validate): drop --no-verify / -n "
+                "and don't change core.hooksPath.",
+            )
 
         # git push / gh.
         if name == "git" and "push" in args:

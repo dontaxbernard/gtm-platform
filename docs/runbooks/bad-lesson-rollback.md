@@ -10,12 +10,12 @@ The learning loop also retires lessons by itself: those that score as `hurting` 
 
 ## Revert in gtm-shared-brain
 
-Work in your shared brain (`~/gtm/gtm-review/shared`), on its main branch, with nothing uncommitted.
+Work in your shared brain (`~/gtm/gtm-review/shared`), on its main branch, with nothing uncommitted (`git status` says "nothing to commit"). If the scheduled loop might run while you work, pause it with `gtm schedule --remove` and turn it back on with `gtm schedule` at the end.
 
 1. **Find the change** that brought it in: `git log --oneline -- lessons/<id>.md` (or `patterns/`, `anti-patterns/`, `playbooks/`).
 2. **Pick one of two ways**:
    - **Retire it** (usually best, because it keeps the record). Ask Claude, in a review session (`gtm review`) or by editing the file directly, to set `status: deprecated` with a `deprecation_reason` in one plain sentence. Add `contradicted_by` if specific evidence disproves it.
-   - **Revert the commit** if the change was wrong as a whole, for example a bad accepted review: `git revert <commit>`. If the revert conflicts only in `VERSION`, `CHANGELOG.md` or `index.json`, keep the current versions of those files (`git checkout HEAD -- VERSION CHANGELOG.md`), rebuild the index (`python3 <gtm-platform>/scripts/build_index.py --root .`), then `git add -A && git revert --continue`.
+   - **Revert the commit** if the change was wrong as a whole, for example a bad accepted review: `git revert <commit>`. If `git status` then shows conflicts only in `VERSION`, `CHANGELOG.md` or `index.json` (files every release rewrites), keep the current versions with `git checkout HEAD -- VERSION CHANGELOG.md index.json`, rebuild the index with `python3 ~/gtm/gtm-platform/scripts/build_index.py --root .`, then `git add VERSION CHANGELOG.md index.json && git revert --continue`. If any other file conflicts, run `git revert --abort` (nothing changes) and retire the entry instead.
 3. **If it came from an automated run**, `gtm undo <run-id>` reverts the whole run in every repository it touched. The run id is in `~/gtm/logs/loop.log` and in the commit's `Gtm-Run` trailer.
 4. **Validate**: `gtm validate ~/gtm/gtm-review/shared`.
 

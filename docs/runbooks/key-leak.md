@@ -1,41 +1,63 @@
 # Runbook: API key leak
 
-Use this runbook when a company's sending-tool key, the `gtm-ref-salt`, or any other credential may have been exposed: committed, pasted into a chat or log, shown on screen, or on a lost computer. Act within the hour. The key belongs to the company, so the company has to revoke it.
+Use this runbook when a company's sending-tool key, the `gtm-ref-salt`, or any other credential may have been exposed. For example, it was committed, pasted into a chat or log, shown on screen, or left on a lost computer. The key belongs to the company, so the company has to revoke it.
+
+**If you only do three things:**
+1. `gtm schedule --remove`, and quit Claude Code.
+2. Tell the company, so they can revoke the key.
+3. `gtm key <company-id>`, to store the new one.
+
+Words used below:
+- **workspace**: the company's folder, `~/gtm/gtm-review/clients/gtm-client-<company-id>`;
+- **brain**: your shared brain, `~/gtm/gtm-review/shared`;
+- **the guard**: the plugin check that runs before every Claude tool call. Its rules are listed in [SECURITY.md](../SECURITY.md#guard-rules).
 
 ## Detect
 
 You may have a leak if any of these happened:
-- `gtm validate` or the pre-commit hook reports a secret. The scan matches key-shaped strings and the loaded key's own value.
-- The guard denied a call under **G14**. That means the key value appeared in a tool input or a command tried to read the environment. A denial means it was stopped, but check what tried and why (see "Review").
-- GitHub's secret scanning or the sending tool emails you about an exposed key.
-- The sending tool shows activity you didn't approve: campaigns started, contacts added, unfamiliar API calls.
+- `gtm validate` or the pre-commit hook reports a secret. The scan always matches key-shaped strings. Inside a `gtm start` session, it also matches the loaded key's own value.
+- The guard refused a call under **G14**: the key appeared in what Claude tried to run, or a command tried to read the environment. A refusal means it was stopped, but still check what tried and why (see "Review").
+- GitHub's secret scanning, or the sending tool, emails you about an exposed key.
+- The sending tool shows activity you didn't approve, such as campaigns started, contacts added or unfamiliar API calls.
 - A laptop holding your keychain was lost or stolen.
 
 ## Contain
 
-1. **Stop using it.** Quit every Claude Code session for that company.
-2. **If it reached a git repository**, don't push. If you already pushed, keep going: removing it from history comes after revocation, because a pushed key must be treated as public.
-3. **Tell the company now.** Give them the key's name in the tool, when and where it was exposed, and that you're rotating it. They may need to check the tool's activity log.
-4. **Check the tool's activity** for anything you didn't approve. Every write you approved is in the guard's audit stream (`${CLAUDE_PLUGIN_DATA}/audit/`) with its time and tool, so you can compare.
+1. **Pause the automated jobs**: `gtm schedule --remove`. They don't use the key, but this keeps the computer quiet while you work. You'll turn them back on at the end.
+2. **Stop using the key.** Quit every Claude Code window for that company: type `/exit` in each, or close the terminal window it runs in.
+3. **If it reached a git repository, don't push.** If you already pushed, carry on anyway. Removing it from history comes after revocation, because a key that was pushed must be treated as public.
+4. **Tell the company now.** Use whoever gave you the key, or the security or data contact you agreed at onboarding. Give them:
+   - the key's name in the tool;
+   - when and where it was exposed;
+   - that you're rotating it.
+
+   If you can't reach anyone and the tool lets you revoke keys yourself, revoke it (Rotate, step 1) and tell them first thing.
+5. **Check the tool's activity log** for changes you didn't make. Your guard audit file, `~/.claude/plugins/data/gtm-gtm-platform/audit/<YYYY-MM>.jsonl`, lists when Claude called which sending-tool tool. It doesn't record the campaign or your answer to the prompt, but it lets you match times.
 
 ## Rotate
 
-1. **Revoke the old key** in the sending tool (the company does this, or you do with their permission).
-2. **Create a new key** with the least access the work needs: read-only for campaigns and metrics unless you change campaigns from Claude Code.
-3. **Store it**: `gtm key <company-id>`. It asks for the key without showing it and replaces the keychain item. For a 1Password or Vault reference, update the item there instead.
-4. **Test it**: `gtm start <company-id>`, then `/mcp` in the session. The `sending` server should show as connected. A 401 means the key or the header is wrong (`gtm connect` fixes the header).
-5. **Remove it from history** if it was committed. Revoking it first means the old value is useless, so this is clean-up, not containment.
-   - Unpushed: `git reset` the commit and commit again without the secret.
-   - Pushed to a company repository: ask the company before rewriting history (their rules apply). Follow GitHub's guide "Removing sensitive data from a repository", then ask the company to have GitHub support purge cached views.
-6. **The salt (`gtm-ref-salt`)**: it is not an access key. It only makes `client_ref` hard to reverse.
-   - If it leaked, someone holding the salt and the registry could link lessons in your brain to companies. Generate a new salt only if your brain will be shared beyond you.
-   - Existing refs are recorded in the registry (D20), so offboarding keeps working with either salt.
+1. **Revoke the old key** in the sending tool. The company does this, or you do it with their permission.
+2. **Create a new key** with the least access the work needs. If you only measure campaigns, read-only access is enough. Add write access only if you create or change campaigns from Claude Code.
+3. **Store it**: `gtm key <company-id>`. It asks for the key without showing it and replaces the keychain item. If the key lives in 1Password or Vault, update the item there instead.
+4. **Test it**: run `gtm start <company-id>`, then type `/mcp` in the session. The `sending` server should show as connected.
+   - A 401 or 403 error ("not allowed") means the key or the way it's sent is wrong. Reconnect with the full form: `gtm connect <company-id> <mcp-url> --header <header-name> --scheme <word or none>` (the defaults are `Authorization` and `Bearer`).
+5. **Remove it from history** if it was committed. The old key is already revoked, so this is tidying up, not containment.
+   - **Committed but not pushed**, and it's the last commit: `git -C <workspace> reset --soft HEAD~1`. This keeps your changes and undoes only the commit. Remove the key from the file, then commit again.
+   - **Pushed to a company repository**: ask the company before rewriting its history, because their rules apply. Then follow GitHub's guide "Removing sensitive data from a repository", and ask the company to have GitHub support purge cached views.
+6. **The salt (`gtm-ref-salt`)** is not an access key. It only makes `client_ref` hard to reverse. If it leaked, someone holding both the salt and your registry could link lessons in your brain to companies. Generate a new salt only if your brain will be shared beyond you. Existing refs are recorded in the registry (decision D20), so offboarding keeps working either way.
+7. **Turn the automated jobs back on**: `gtm schedule`.
+
+**You're done when:**
+- the old key no longer works in the tool;
+- `/mcp` shows `sending` connected with the new key;
+- `gtm validate <workspace>` reports no secret;
+- `gtm schedule --show` shows the job scheduled.
 
 ## Review
 
-Within a day, write down what happened in your home's notes. Don't put the key or company details in the shared brain. Cover:
+Within a day, write down what happened in your home's notes. Don't put the key or company details in the brain. Cover:
 - how the key got out;
-- whether the guard or scanner caught it, and if not, why;
+- whether the guard or the scanner caught it, and if not, why not;
 - whether the company was told, and when.
 
 If a guard rule should have stopped it and didn't, that's a platform bug. Fix it with a test in `tests/test_hooks.py` before you use the engine at that company again.

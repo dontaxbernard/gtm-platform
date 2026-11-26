@@ -459,6 +459,34 @@ def test_g8_bash_review(review_ws: Path, command: str, expected: str) -> None:
     assert decide(review_ws, "Bash", {"command": command})[0] == expected, command
 
 
+@pytest.mark.parametrize(
+    ("command", "skips"),
+    [
+        ("git commit --no-verify -m x", True),
+        ("git commit -n -m x", True),
+        ("git commit -anm x", True),
+        ("git -C . commit -qn -m x", True),
+        ("git -c core.hooksPath=/dev/null commit -m x", True),
+        ("git config core.hooksPath .nohooks", True),
+        ("git push --no-verify", True),
+        ("git merge --no-verify feature", True),
+        ("git commit -m 'no verify needed'", False),
+        ("git commit -am x", False),
+        ("git commit -m -n", False),
+        ("git log -n 3", False),
+        ("git status", False),
+    ],
+)
+def test_g8_pre_commit_check_cannot_be_skipped(client_ws: Path, review_ws: Path, command: str, skips: bool) -> None:
+    for ws in (client_ws, review_ws):
+        use(ws)
+        decision = decide(ws, "Bash", {"command": command})
+        if skips:
+            assert decision == ("deny", "G8"), (ws.name, command)
+        else:
+            assert decision != ("deny", "G8") or ws == review_ws, (ws.name, command)
+
+
 def test_g8_other_shells(client_ws: Path, review_ws: Path) -> None:
     use(client_ws)
     assert decide(client_ws, "PowerShell", {"command": "Get-ChildItem"}) == ("ask", "G8")

@@ -18,11 +18,11 @@ Check it's working: open Claude Code in a company workspace with `gtm start <com
 
 ## Daily workflow
 
-1. **Open the company**: `gtm start acme`. Claude Code opens in Acme's workspace with Acme's key loaded for this session only. It runs some checks before it starts (company active, plugin version, workspace committed, brain copy up to date) and tells you about anything that needs fixing.
+1. **Open the company**: `gtm start acme`. Claude Code opens in Acme's workspace with Acme's key loaded for this session only. Before it opens, it checks that the company is active, the plugin is new enough and the workspace's index is current. If any check fails, it refuses and prints the command that fixes it. For example, a stale index prints the `build_index.py` command to run. It also tells you about uncommitted work and a brain copy that's behind.
 2. **Read the session start.** Claude shows:
    - running experiments and how far along they are;
    - the shared-brain lessons that match this company's channel, segment and offer;
-   - any warnings (a newer brain release, an index out of date, the sending tool not connected).
+   - any warnings (a newer brain release, the sending tool not connected, no read tools declared).
 3. **Work in plain language.** For example:
    - "What do we know about subject lines for fintech VPs?" (searches the brain: `/gtm:shared-brain`)
    - "What has worked here before?" (this company's own winners and anti-patterns: `/gtm:client-brain`)
@@ -62,18 +62,18 @@ An experiment is a decision you register **before** you launch, so the result ca
    - A **loss** becomes an anti-pattern, with what to do instead.
    - An experiment that couldn't run properly is **abandoned**, with a reason.
 
-Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. A second person can verify them (`new_entry.py verify <id> --by @handle`); without that, a manual result can't become a winner or feed a lesson.
+Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. Ask someone else at the company who can see the tool to check them against it. Then record their check with `new_entry.py verify <decision-id> --by @their-github-handle`. Without that, a manual result can't become a winner or feed a lesson. The engine records who you say checked; it can't confirm it, and it refuses only the decision owner's own handle. The decision id is the file name in `decisions/` (for example `dec-20261104-question-subjects-k2p9`), and Claude shows it whenever it plans or attaches.
 
 ## Pulling metric snapshots
 
 Ask "pull the numbers for <campaign>". Behind the scenes:
-1. Claude calls the campaign-report tool you declared with `gtm connect --metrics-tool` (it runs without a prompt because it only reads).
+1. Claude calls the campaign-report tool you declared with `gtm connect <company-id> --metrics-tool <tool>` (it runs without a prompt because it only reads).
 2. A hook saves the tool's response exactly as it came back, outside every repository, in `~/.config/gtm/pulls/<company>/`, and tells Claude the pull id.
 3. `sending_import.py metrics --pull <id>` maps that response through the company's adapter (`connectors/sending.json`) into a sealed snapshot of counts per arm: contacted, delivered, replies, positive replies, meetings, bounces, spam complaints and unsubscribes.
 4. The capture is deleted once imported.
 
 When an import fails:
-- **"this pull is partial"**: the tool returned fewer arms or a smaller `contacted` count than last time. That usually means a date filter or a missing page. Pull every page, without a date range.
+- **"arms … were in … but not in this pull"** or **"this pull is partial"**: the tool returned fewer arms, or a smaller `contacted` count, than last time. That usually means a date filter or a missing page. Capture every page, without a date range, and import them together (one `--pull` per page).
 - **"returned label …, which connectors/sending.json neither counts nor ignores"**: the tool started using a new reply label. Update the adapter and bump its version ([SENDING_ADAPTER.md](SENDING_ADAPTER.md)).
 - **"already stored this minute"**: you pulled the same campaign twice in one minute. Wait for the minute to turn.
 - **The tool is down**: see [runbooks/connector-outage.md](runbooks/connector-outage.md).
@@ -89,7 +89,7 @@ More detail: the "Every week" section of [GETTING_STARTED.md](GETTING_STARTED.md
 
 - `gtm help` lists every command. Each command's errors say what to do next.
 - `gtm validate [dir]` runs every check on a workspace or your shared brain and lists what's wrong.
-- Ask Claude "why was that blocked?" after a refusal. The message names the rule (G1 to G14), and [SECURITY.md](SECURITY.md) explains each one.
+- Ask Claude "why was that blocked?" after a refusal. The message names the rule (G0 to G14). The table at the end of [SECURITY.md](SECURITY.md#guard-rules) says what each one checks and what to do.
 - Something went wrong:
   - a key may have leaked: [runbooks/key-leak.md](runbooks/key-leak.md);
   - one company's data reached another: [runbooks/cross-client-leak.md](runbooks/cross-client-leak.md);

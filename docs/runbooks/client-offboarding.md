@@ -24,7 +24,7 @@ What happens, in order:
 |---|---|---|
 | Withdraw evidence | The company's `client_ref` is removed from every lesson, pattern, anti-pattern and playbook. An entry or playbook built only from this company is deleted; one that no longer meets the promotion bar is demoted. A patch release is tagged (a new tag even if a run before this one stopped halfway) | `~/gtm/gtm-review/shared`: `git log -1`, `git tag` |
 | Review-log record | `review-log/offboarding-<date>-<rand4>.md` with the `client_ref` only | shared brain |
-| Delete the key | The keychain item `gtm-sending-<id>` is deleted, even if the workspace is already gone. For `op://`, `vault:` or `env:` references you are told to delete it there | `security find-generic-password -a gtm -s gtm-sending-<id>` should fail |
+| Delete the key | The keychain item `gtm-sending-<id>` is deleted, even if the workspace is already gone. For `op://`, `vault:` or `env:` references you are told to delete it there | macOS: `security find-generic-password -a gtm -s gtm-sending-<id>` should fail. Linux: `secret-tool lookup service gtm account gtm-sending-<id>` should print nothing |
 | Delete local data | The workspace folder, the plugin's per-company session state and audit lines, any unread sending-tool captures, and Claude Code's history of the workspace are deleted: each transcript whose recorded folder is inside the workspace, its file backups, to-do lists and session files, the typed prompts in `history.jsonl`, and the workspace's entry in `.claude.json`. Afterwards the same search runs again | `ls ~/gtm/gtm-review/clients`, `ls ~/.claude/projects` |
 | Deactivate | The registry entry becomes `inactive` with sharing off; its names stay on the blocklist | `~/gtm/gtm-review/registry/clients.json` |
 | Receipt | Printed and saved to `~/gtm/gtm-review/offboarding/<date>-<id>.md`, with "Still on this computer" (what the second search found) and "Not touched by this command" sections | that file |
@@ -40,7 +40,7 @@ What happens, in order:
 
 `gtm offboard` is safe to run again: finished steps are skipped and the rest is re-checked.
 
-- **"has no client_ref and GTM_REF_SALT is not set"**: an entry created before refs were recorded. Set `GTM_REF_SALT_REF` to where your salt is stored (default `keychain:gtm-ref-salt`) and rerun.
+- **"has no client_ref and GTM_REF_SALT is not set"**: an entry created before refs were recorded, and `gtm offboard` couldn't read your salt from where `GTM_REF_SALT_REF` points (default `keychain:gtm-ref-salt`). Check the salt is there (macOS: `security find-generic-password -a gtm -s gtm-ref-salt` shows an item; Linux: `secret-tool lookup service gtm account gtm-ref-salt` prints something), or point `GTM_REF_SALT_REF` at your password-manager copy, and rerun.
 - **Leak check reports mentions**: run `gtm validate ~/gtm/gtm-review`, remove the mentions in the shared brain, commit, and rerun.
 - **Workspace not deleted** because of an error: fix the cause and rerun; nothing else is repeated.
 - **"Claude Code is still running inside"**: quit those sessions (the message names the process ids) and rerun.

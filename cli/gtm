@@ -541,6 +541,11 @@ cmd_offboard() {
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
   local dir plan; dir="$(client_dir "$id")"
+  # Entries from before refs were recorded (D20) need the salt to find the company's lessons.
+  if [[ -z "${GTM_REF_SALT:-}" ]] && ! python3 -c 'import json,sys; e=[c for c in json.load(open(sys.argv[1])).get("clients",[]) if c.get("id")==sys.argv[2]]; sys.exit(0 if e and e[0].get("client_ref") else 1)' "$REVIEW_DIR/registry/clients.json" "$id"; then
+    local salt; salt="$(resolve_salt 2>/dev/null)" || salt=""
+    [[ -z "$salt" ]] || export GTM_REF_SALT="$salt"
+  fi
   plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --review-session "$GTM_HOME/review-session")" || exit 1
   local name status share secret_ref warnings
   name="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["display_name"])')"

@@ -15,9 +15,9 @@ The home ignores `shared/` and `clients/`, so pushing it never uploads the brain
 
 **Spec's review runner and GitHub App: not used.** The weekly review runs on your computer (`gtm review`) over read-only local copies of opted-in companies (D16, D25), so no app needs access to company repositories.
 
-## GitHub App and permissions
+## Permissions (no GitHub App)
 
-None is needed. Access is controlled by where each repository lives:
+No GitHub App is needed. Access is controlled by where each repository lives:
 - **Company workspaces** belong to the company. You need write access to your workspace repository and nothing else in the company's organization. When you leave, the company removes your access; offboarding removes your local copy.
 - **Your personal repositories** (platform, home, brain) are private to you. Don't add collaborators, and never make the brain or home public.
 - **Optional GitHub digest** ([templates/github/shared-brain-digest.yml](../templates/github/shared-brain-digest.yml)) runs with the workflow's own token, limited to `contents: read` and `issues: write` on the brain repository. It never touches a company repository.
@@ -59,10 +59,10 @@ Use these when a company wants the engine's hooks enforced on a laptop it manage
   }
   ```
   - `enabledPlugins` force-enables the plugin.
-  - `allowManagedHooksOnly` runs only managed hooks and the hooks of force-enabled plugins, so the guard can't be turned off from a project.
+  - `allowManagedHooksOnly` runs only managed hooks and the hooks of force-enabled plugins, so the guard can't be turned off from a project. Whoever administers the computer can still change the file, so on your own laptop this guards against mistakes, not against you.
 - **Optional extras**:
   - `strictKnownMarketplaces` limits which marketplaces can be added.
-  - `allowedMcpServers` with `allowManagedMcpServerAllowlistOnly` mirrors `allowed_mcp_servers` from the brain's config (G-2) as a native allowlist.
+  - `allowedMcpServers` with `allowManagedMcpServerAllowlistOnly` mirrors `allowed_mcp_servers` from the brain's `config/gtm.json` as a native allowlist (spec gap G-2 in IMPLEMENTATION_NOTES).
 - **Check it**: open `/plugin` in a Claude Code session. The `gtm` plugin should show as enabled by managed settings, with no way to turn it off.
 
 Setting names and the marketplace source format can change between Claude Code releases. Check the current settings documentation before you deploy.
