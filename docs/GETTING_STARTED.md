@@ -53,13 +53,13 @@ Useful later:
 gtm offboard acme
 ```
 
-It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
+Quit every Claude Code session first: offboarding refuses to start while one is running inside the company's workspace. It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
 
 1. withdraws every lesson and piece of evidence that came from the company from your shared brain (unless the company opted in to sharing and you pass `--keep-lessons`);
 2. deletes the company's sending-tool key from your keychain;
-3. deletes your local copy of the company's workspace and the plugin's session state for it;
+3. deletes your local copy of the company's workspace, the plugin's session state and audit-log lines for it, and Claude Code's history of that workspace (transcripts, file backups, typed prompts and its settings entry);
 4. marks the company inactive in your registry (its names stay on the blocklist);
-5. prints a removal receipt and saves it in `~/gtm/gtm-review/offboarding/`.
+5. prints a removal receipt and saves it in `~/gtm/gtm-review/offboarding/`. Read its "Still on this computer" section, if it has one, and do what it says.
 
 The company keeps its own repository. Ask the company to revoke the sending-tool key on its side, then push your shared brain and home to your personal GitHub.
 

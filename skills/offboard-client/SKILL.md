@@ -14,18 +14,20 @@ The promise this procedure keeps: when the operator leaves a company, nothing of
 1. Shows the plan and warns about anything the company could lose: uncommitted changes, commits not pushed to the company's GitHub, or a workspace that was never pushed.
 2. Withdraws the company's evidence from the shared brain **by default**: removes its `client_ref` from every lesson, pattern, anti-pattern and playbook, recomputes effect ranges, demotes entries that no longer meet the promotion bar (universal → segment, `active` → `candidate`, no evidence left → `deprecated`), retires playbooks with no sources, and releases a patch version. With `--keep-lessons` the anonymized lessons stay, but only if the registry entry has `"share_lessons": true` (the company agreed).
 3. Writes `review-log/offboarding-<date>-<rand4>.md` in the shared brain with the `client_ref` only.
-4. Deletes the company's sending-tool key from the keychain (or reminds the operator to delete it in 1Password, Vault or their shell), the local workspace, and the plugin's per-company session state.
-5. Marks the company `inactive` in the registry and keeps its names there, so they stay blocked from the shared brain.
-6. Prints a removal receipt and saves it to `gtm-review/offboarding/<date>-<id>.md`.
+4. Refuses, before changing anything, while a Claude Code session is running inside the company workspace (it would keep writing that session's history).
+5. Deletes the company's sending-tool key from the keychain (or reminds the operator to delete it in 1Password, Vault or their shell), the local workspace, the plugin's per-company session state and audit-log lines, and Claude Code's history of the workspace: session transcripts, file backups, to-do lists, typed prompts and its settings entry. The settings entry is left (and reported) while any Claude Code session is running.
+6. Marks the company `inactive` in the registry and keeps its names there, so they stay blocked from the shared brain.
+7. Prints a removal receipt and saves it to `gtm-review/offboarding/<date>-<id>.md`. The receipt lists anything still on the computer that it could not attribute for sure, and what the command does not touch.
 
 ## Before the operator runs it (in the company workspace)
 
 - Check `git status` and whether the branch is pushed. Help the operator commit and push anything the company should keep. Don't push yourself.
 - Remind them that the company's own GitHub repo is the company's and stays as it is.
+- Tell them to quit every Claude Code session first, including this one, and run `gtm offboard` from a plain terminal.
 
 ## After it runs
 
-- Read the receipt with the operator. A non-zero leak-check count means the company's name or domain still appears in the shared brain: find it with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/scan_leaks.py --root shared --registry registry/clients.json` from `gtm-review` and help remove it through a commit in the shared brain.
+- Read the receipt with the operator. Work through its "Still on this computer" list: transcripts it could not attribute are listed with their folder, and a settings entry left because Claude Code was running is removed by running `gtm offboard` again with every session closed. A non-zero leak-check count means the company's name or domain still appears in the shared brain: find it with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/scan_leaks.py --root shared --registry registry/clients.json` from `gtm-review` and help remove it through a commit in the shared brain.
 - Remind them to push the shared brain and `gtm-review` to their personal GitHub, and to ask the company to revoke the sending-tool key on its side.
 - Other company workspaces pick up the new shared-brain release with `gtm sync <id>`.
 

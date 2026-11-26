@@ -7,9 +7,13 @@ I use a personal tool I built to run outbound more rigorously: every campaign ch
 ## Where your data lives
 
 - **In a repository that belongs to you.** Your ideal customer profile, messaging, experiment plans, aggregate campaign metrics and results live in a private repository on **your** GitHub organization, named `gtm-client-<id>`. You control access to it, and it stays with you.
-- **No prospect-level data.** The tool stores segment descriptions and aggregate numbers (for example, "1,150 delivered, 31 positive replies"), never prospects' names, email addresses, phone numbers or reply text. Automated checks block personal data from being written.
-- **Campaign reports are checked, then deleted.** When I pull a campaign's numbers, the report from your sending tool (aggregate campaign figures, from tools I've marked as campaign reports, never contact lists or replies) is saved on my computer, outside any repository. It's deleted as soon as the numbers are read from it. A report that's never read is deleted the next time I use the tool or start a session after a day, and when I offboard. Keeping the report until then means every stored number can be traced back to it. Like any Claude Code session, my local session history also keeps what the tools returned; it stays on my computer and is deleted when I offboard.
-- **Your sending-tool key stays in my computer's keychain**, is loaded only into the session that needs it, and is never written to a file, log or repository. Campaign changes in your sending tool always need my explicit approval: only tools I have marked as read-only run without asking.
+- **No prospect-level data in that repository.** The tool stores segment descriptions and aggregate numbers (for example, "1,150 delivered, 31 positive replies"), never prospects' names, email addresses, phone numbers or reply text. Automated checks block personal data from being written.
+- **Campaign reports are checked, then deleted.** When I pull a campaign's numbers, the report from your sending tool (aggregate campaign figures, from tools I've marked as campaign reports, never contact lists or replies) is saved on my computer, outside any repository. It's deleted as soon as the numbers are read from it. A report that's never read is deleted the next time I use the tool or start a session after a day, and when I offboard. Keeping the report until then means every stored number can be traced back to it. Like any Claude Code session, my local session history also keeps what the tools returned during a session, which can be more detailed than the aggregates; it stays on my computer, never goes into any repository, and is deleted when I offboard.
+- **Your sending-tool key stays in my computer's keychain** (or my password manager) and is loaded only into the session that needs it. The tool never writes it to a file, log or repository, and automated checks stop any attempt in a session to print it, save it or send it elsewhere. Campaign changes in your sending tool always need my explicit approval: only tools I have marked as read-only run without asking.
+
+## How results stay honest
+
+Before a campaign change launches, its plan (the hypothesis, the variants, the metric, the sample size and when to stop) is sealed with a fingerprint, so it can't be quietly changed once results come in. Every stored number records a fingerprint of the sending-tool report it was read from, and results read before the planned end date are flagged rather than reported as final.
 
 ## What I keep, and only with your permission
 
@@ -26,8 +30,8 @@ One command removes your company from my side:
 
 1. Every piece of evidence that came from your company is **withdrawn** from my shared brain. A lesson or playbook built only from your results is deleted outright; one that other companies also support keeps only their evidence. This is the default. Lessons stay only if you agreed to sharing.
 2. Your sending-tool key is deleted from my keychain. Please also revoke it in your sending tool.
-3. My local copy of your workspace is deleted, along with Claude Code's session history for it (transcripts, file backups and its settings entry). Your repository on your GitHub is untouched.
-4. The tool prints a removal receipt listing what was removed and confirming that your company's name and domains appear nowhere in my shared brain. I'm happy to share it with you.
+3. My local copy of your workspace is deleted, along with Claude Code's session history for it (transcripts, file backups, the prompts I typed there and its settings entry). The command won't run while a Claude Code session is still open in your workspace. Your repository on your GitHub is untouched.
+4. The tool prints a removal receipt listing what was removed, anything it found but couldn't attribute to you for certain (which I then check by hand), what it doesn't touch, and confirming that your company's name and domains appear nowhere in my shared brain. I'm happy to share it with you.
 
 What I keep: your company's name and domains in my private blocklist, because that is what stops them from ever being written into my shared brain, and a one-line record in my private registry that you were offboarded. To be precise about history: my shared brain is a git repository, so its past versions still contain the anonymized evidence as it was before withdrawal (a random code and aggregate numbers, never your name). The current version, and every version released after you leave, no longer does.
 
