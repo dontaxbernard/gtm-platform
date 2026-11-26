@@ -1,0 +1,405 @@
+"""`gtm leads check`: advise-only email checks on a lead list. Counts and row numbers, never addresses."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import dns.exception
+import dns.resolver
+import pytest
+from conftest import examples
+from hook_helpers import REPO
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from hypothesis.provisional import domains
+
+from gtm import leads
+
+# --- a stand-in DNS resolver --------------------------------------------------------------------
+
+
+class FakeResolver:
+    """Answers from a table: {(domain, rdtype): records or an exception class}. Unlisted queries get NoAnswer."""
+
+    def __init__(self, table: dict[tuple[str, str], Any] | None = None, root: Any = None) -> None:
+        self.table = dict(table or {})
+        self.table.setdefault((".", "NS"), root or [SimpleNamespace()])
+        self.calls: list[tuple[str, str]] = []
+
+    def resolve(self, name: str, rdtype: str) -> Any:
+        self.calls.append((name, rdtype))
+        answer = self.table.get((name, rdtype), dns.resolver.NoAnswer)
+        if isinstance(answer, type) and issubclass(answer, BaseException):
+            raise answer()
+        return answer
+
+
+def mx(host: str, pref: int = 10) -> SimpleNamespace:
+    return SimpleNamespace(preference=pref, exchange=host + ".")
+
+
+def a(address: str) -> SimpleNamespace:
+    return SimpleNamespace(address=address)
+
+
+GOOD = {("good.example", "MX"): [mx("mail.good.example")]}
+
+
+def write_csv(path: Path, rows: list[list[str]], delimiter: str = ",") -> Path:
+    buf = io.StringIO()
+    csv.writer(buf, delimiter=delimiter, lineterminator="\n").writerows(rows)
+    path.write_text(buf.getvalue(), encoding="utf-8")
+    return path
+
+
+# --- the domain lookup ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        (GOOD, "ok"),
+        ({("good.example", "MX"): [mx("", 0)]}, "no_mail"),  # RFC 7505 null MX
+        ({("good.example", "MX"): dns.resolver.NXDOMAIN}, "no_mail"),
+        ({("good.example", "A"): [a("93.184.215.14")]}, "no_mx"),  # A-record fallback
+        ({("good.example", "A"): [a("10.0.0.1")]}, "no_mail"),  # private addresses don't count
+        ({("good.example", "MX"): dns.resolver.NoNameservers}, "unknown"),
+        ({("good.example", "MX"): dns.exception.Timeout}, "unknown"),
+    ],
+)
+def test_lookup_maps_each_dns_answer(table: dict[tuple[str, str], Any], expected: str) -> None:
+    assert leads.make_lookup(FakeResolver(table))("good.example", "good.example") == expected
+
+
+def test_a_lookup_error_is_unchecked_not_invalid() -> None:
+    class Broken(FakeResolver):
+        def resolve(self, name: str, rdtype: str) -> Any:
+            raise RuntimeError("resolver bug")
+
+    assert leads.make_lookup(Broken())("good.example", "good.example") == "unknown"
+
+
+def test_dns_that_stops_answering_stops_the_check() -> None:
+    lookup = leads.make_lookup(FakeResolver({**GOOD, **{(f"d{i}.example", "MX"): dns.exception.Timeout for i in range(9)}}))
+    assert lookup("good.example", "good.example") == "ok"
+    for i in range(leads.MAX_SILENT - 1):
+        assert lookup(f"d{i}.example", f"d{i}.example") == "unknown"
+    assert lookup("good.example", "good.example") == "ok"  # cached: doesn't reset or count
+    with pytest.raises(leads.LeadsError, match="in a row got no answer"):
+        lookup("d8.example", "d8.example")
+
+
+def test_long_runs_show_progress(capsys: pytest.CaptureFixture[str]) -> None:
+    lookup = leads.make_lookup(FakeResolver({(f"d{i}.example", "MX"): [mx("m.example")] for i in range(400)}))
+    for i in range(400):
+        lookup(f"d{i}.example", f"d{i}.example")
+    assert capsys.readouterr().err.splitlines() == [
+        "gtm leads check: 200 domains checked so far",
+        "gtm leads check: 400 domains checked so far",
+    ]
+
+
+def test_each_domain_is_looked_up_once() -> None:
+    resolver = FakeResolver(GOOD)
+    lookup = leads.make_lookup(resolver)
+    assert [lookup("good.example", "good.example") for _ in range(5)] == ["ok"] * 5
+    assert resolver.calls == [("good.example", "MX")]
+
+
+def test_default_resolver_has_a_short_timeout() -> None:
+    assert leads.default_resolver().lifetime == leads.DNS_TIMEOUT
+
+
+def test_no_resolver_configured_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken() -> None:
+        raise dns.resolver.NoResolverConfiguration
+
+    monkeypatch.setattr(leads.dns.resolver, "Resolver", broken)
+    with pytest.raises(leads.LeadsError, match="--offline"):
+        leads.default_resolver()
+
+
+def test_broken_dns_is_refused_instead_of_marking_everything_invalid() -> None:
+    leads.check_resolver(FakeResolver())
+    with pytest.raises(leads.LeadsError, match="--offline"):
+        leads.check_resolver(FakeResolver(root=dns.resolver.NXDOMAIN))
+
+
+# --- classifying cells ----------------------------------------------------------------------------
+
+
+def _lookup(table: dict[str, str]) -> leads.Lookup:
+    return lambda domain, _i18n: table.get(domain, "ok")
+
+
+def test_every_reason() -> None:
+    cells = [
+        "ana@good.example",
+        "  ",
+        "not an address",
+        "ANA@good.example",
+        "info+leads@good.example",
+        "bo@dead.example",
+        "cy@nomx.example",
+        "di@slow.example",
+        "sales@dead.example",
+    ]
+    table = {"dead.example": "no_mail", "nomx.example": "no_mx", "slow.example": "unknown"}
+    rows = list(leads.classify(enumerate(cells, start=2), _lookup(table)))
+    assert [(r.row, r.status, r.reason) for r in rows] == [
+        (2, "valid", ""),
+        (3, "invalid", leads.BLANK),
+        (4, "invalid", leads.BAD_FORMAT),
+        (5, "risky", "duplicate of row 2"),
+        (6, "risky", leads.ROLE),
+        (7, "invalid", leads.NO_MAIL),
+        (8, "risky", leads.NO_MX),
+        (9, "risky", leads.UNCHECKED),
+        (10, "invalid", leads.NO_MAIL),  # a dead domain outranks a role address
+    ]
+
+
+def test_offline_never_looks_anything_up() -> None:
+    rows = list(leads.classify([(2, "x@nowhere.example")], None))
+    assert rows == [leads.Row(2, "valid", "")]
+
+
+# --- reading the file ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("line", "expected"), [("a,b", ","), ("a;b;c", ";"), ("a\tb", "\t"), ("email", ",")])
+def test_delimiter(line: str, expected: str) -> None:
+    assert leads.pick_delimiter(line) == expected
+
+
+def test_column_choice() -> None:
+    assert leads.pick_column(["Name", " Work Email "], None) == 1
+    assert leads.pick_column(["Email (old)", "Email"], None) == 1  # an exact name wins
+    assert leads.pick_column(["Name", "Contact e-mail"], None) == 1
+    assert leads.pick_column(["Name", "Addr"], " ADDR ") == 1
+    assert leads.pick_column(["Email Status", "Primary Email"], None) == 1
+    with pytest.raises(leads.LeadsError, match="--column"):
+        leads.pick_column(["Name", "Phone"], None)
+    with pytest.raises(leads.LeadsError, match="no column named"):
+        leads.pick_column(["Name", "Email"], "Mail")
+
+
+def test_rows_are_numbered_as_a_spreadsheet_shows_them(tmp_path: Path) -> None:
+    path = tmp_path / "l.csv"
+    path.write_text('﻿Name;Email\n"two\nlines";a@good.example\n;\nC\nD;\n', encoding="utf-8")
+    name, cells = leads.read_cells(path, None)
+    assert name == "Email"
+    assert list(cells) == [(2, "a@good.example"), (4, ""), (5, "")]  # blank row 3 skipped; short row 4 is blank
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [(b"", "empty"), (b"Email\n\xff\xfe@x\n", "UTF-8"), (b"PK\x03\x04rest", "Excel")],
+)
+def test_unreadable_files(tmp_path: Path, content: bytes, message: str) -> None:
+    path = tmp_path / "l.csv"
+    path.write_bytes(content)
+    with pytest.raises(leads.LeadsError, match=message):
+        leads.check(path)
+
+
+def test_malformed_csv_names_the_row(tmp_path: Path) -> None:
+    big = "x" * (csv.field_size_limit() + 1)
+    with pytest.raises(leads.LeadsError, match="header"):
+        leads.check(write_csv(tmp_path / "h.csv", [[big]]))
+    with pytest.raises(leads.LeadsError, match="row 3"):
+        leads.check(write_csv(tmp_path / "b.csv", [["Email"], ["a@good.example"], [big]]))
+
+
+# --- the report and the command -------------------------------------------------------------------
+
+
+def test_report_and_render(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"], ["bad"], ["di@slow.example"]])
+    report = leads.check(path, lookup=_lookup({"slow.example": "unknown"}))
+    assert report.counts == {"valid": 1, "risky": 1, "invalid": 1} and report.rows_checked == 3
+    assert [r.row for r in report.rows] == [3, 4]
+    text = leads.render(report)
+    assert "format and domain checks" in text and "row 3" in text and "run the check again later" in text
+    assert "@" not in text
+    clean = leads.render(leads.check(write_csv(tmp_path / "c.csv", [["Email"], ["ana@good.example"]])))
+    assert "Rows to look at" not in clean and "--offline" in clean
+
+
+def test_every_domain_dead_means_the_network_not_the_list(tmp_path: Path) -> None:
+    n = leads.MAX_SILENT
+    path = write_csv(tmp_path / "l.csv", [["Email"], *([f"p{i}@d{i}.example"] for i in range(n))])
+    with pytest.raises(leads.LeadsError, match="--offline"):
+        leads.check(path, lookup=_lookup({f"d{i}.example": "no_mail" for i in range(n)}))
+    # One live domain is enough to trust the answers, but a high dead share is flagged.
+    path = write_csv(tmp_path / "m.csv", [["Email"], *([f"p{i}@d{i}.example"] for i in range(n + 1))])
+    report = leads.check(path, lookup=_lookup({f"d{i}.example": "no_mail" for i in range(n)}))
+    assert report.counts["invalid"] == n
+    text = leads.render(report)
+    assert "unusually high share of dead domains" in text and "By reason: 5 domain does not accept email" in text
+
+
+def test_a_column_of_non_addresses_gets_a_hint(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["yes"], ["no"], ["a@good.example"]])
+    text = leads.render(leads.check(path))
+    assert "Format OK:  1" not in text and "Format OK: 1" in text
+    assert 'Is "Email" the right column?' in text
+
+
+def test_main_prints_json_and_saves_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"], ["bo@dead.example"]])
+    resolver = FakeResolver({**GOOD, ("dead.example", "MX"): dns.resolver.NXDOMAIN})
+    assert leads.main([str(path), "--json"], resolver=resolver) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["counts"] == {"valid": 1, "risky": 0, "invalid": 1} and out["dns_checked"] is True
+    assert out["rows"] == [{"row": 3, "status": "invalid", "reason": leads.NO_MAIL}]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["l.csv"]
+
+
+def test_main_uses_the_system_resolver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    monkeypatch.setattr(leads, "default_resolver", lambda: FakeResolver(GOOD))
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
+    assert leads.main([str(path)]) == 0
+    out = capsys.readouterr()
+    assert "Valid:     1" in out.out and out.err.strip() == leads.NOTICE
+
+
+def test_an_unexpected_error_never_prints_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("ana@good.example")
+
+    monkeypatch.setattr(leads, "check", boom)
+    assert leads.main([str(tmp_path / "l.csv"), "--offline"]) == 2
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "@" not in err
+
+
+@pytest.mark.parametrize(
+    ("args", "resolver", "message"),
+    [
+        (["missing.csv", "--offline"], None, "No such file"),
+        (["l.csv"], FakeResolver(root=dns.resolver.NoNameservers), "DNS isn't answering"),
+        (["l.csv", "--offline", "--column", "Mail"], None, "no column named"),
+    ],
+)
+def test_main_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, args: list[str], resolver: Any, message: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
+    assert leads.main(args, resolver=resolver) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("gtm leads check: ") and message in err
+
+
+def test_cli(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Name", "Email"], ["A", "ana@good.example"], ["B", "nope"]])
+    cli = str(REPO / "cli" / "gtm")
+    run = subprocess.run([cli, "leads", "check", str(path), "--offline"], capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
+    assert "Invalid:   1" in run.stdout and "row 3" in run.stdout and "@" not in run.stdout
+    for bad in (["leads"], ["leads", "check"], ["leads", "list", "x.csv"]):
+        proc = subprocess.run([cli, *bad], capture_output=True, text=True, check=False)
+        assert proc.returncode != 0 and "usage: gtm leads check" in proc.stderr
+
+
+def test_cli_says_how_to_install_the_library(tmp_path: Path) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    real = shutil.which("python3")
+    (bindir / "python3").write_text(f'#!/bin/sh\n[ "$2" = "import email_validator" ] && exit 1\nexec {real} "$@"\n')
+    (bindir / "python3").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    proc = subprocess.run(
+        [str(REPO / "cli" / "gtm"), "leads", "check", "x.csv"], capture_output=True, text=True, env=env, check=False
+    )
+    assert proc.returncode == 1 and "--require-hashes" in proc.stderr and "requirements-runtime.txt" in proc.stderr
+
+
+def _pins(name: str) -> dict[str, str]:
+    text = (REPO / name).read_text(encoding="utf-8")
+    return {m.group(1): m.group(0) for m in re.finditer(r"^([a-z0-9-]+)==\S+(?: \\\n\s+--hash=\S+)+", text, flags=re.M)}
+
+
+def test_runtime_pins_are_the_full_pins_minus_test_tools() -> None:
+    runtime, full = _pins("requirements-runtime.txt"), _pins("requirements.txt")
+    assert {"email-validator", "dnspython", "idna", "jsonschema", "pyyaml"} <= runtime.keys()
+    assert not runtime.keys() & {"hypothesis", "scipy", "numpy", "pytest", "pytest-cov", "ruff", "mypy"}
+    assert all(full.get(name) == pin for name, pin in runtime.items())
+
+
+# --- properties ---------------------------------------------------------------------------------
+
+local_parts = st.from_regex(r"[a-z][a-z0-9._-]{0,15}[a-z0-9]", fullmatch=True).filter(lambda s: ".." not in s)
+addresses = st.builds(lambda lp, d: f"{lp}@{d}", local_parts, domains())
+cells = st.one_of(addresses, st.text(max_size=30), addresses.map(str.upper), addresses.map(lambda s: f"  {s} "))
+outcomes = st.sampled_from(["ok", "no_mx", "unknown", "no_mail"])
+
+
+@settings(max_examples=examples(60))
+@given(st.lists(cells, max_size=25), st.dictionaries(domains(), outcomes, max_size=5), st.booleans())
+def test_reports_never_contain_an_address(values: list[str], table: dict[str, str], offline: bool) -> None:
+    lookup = None if offline else _lookup(table)
+    rows = list(leads.classify(enumerate(values, start=2), lookup))
+    assert [r.row for r in rows] == list(range(2, len(values) + 2))
+    assert all(r.status in {"valid", "risky", "invalid"} for r in rows)
+    assert all((r.status == "valid") == (r.reason == "") for r in rows)
+    report = leads.Report("Email", not offline, len(rows), {"valid": 0, "risky": 0, "invalid": 0}, rows)
+    text = leads.render(report) + json.dumps(report.to_json())
+    for value in values:
+        if "@" in value and value.strip():
+            assert value.strip() not in text
+
+
+@settings(max_examples=examples(60))
+@given(st.lists(addresses, min_size=1, max_size=15), st.randoms(use_true_random=False))
+def test_the_first_copy_is_kept_and_every_later_copy_is_flagged(values: list[str], rnd: Any) -> None:
+    doubled = values + [rnd.choice([str.upper, str.lower, str.title])(rnd.choice(values)) for _ in values]
+    rows = list(leads.classify(enumerate(doubled, start=2), None))
+    firsts: dict[str, int] = {}
+    for row, value in zip(rows, doubled, strict=True):
+        key = value.lower()
+        if key in firsts:
+            assert row.reason == f"duplicate of row {firsts[key]}"
+        else:
+            firsts[key] = row.row
+            assert not row.reason.startswith("duplicate")
+
+
+header_names = st.from_regex(r"[A-Za-z][A-Za-z ]{0,10}", fullmatch=True).filter(lambda s: "mail" not in s.lower())
+csv_cells = st.text(st.characters(exclude_categories=("Cs",), exclude_characters="\x00\r"), max_size=20)
+
+
+@settings(max_examples=examples(60))
+@given(
+    st.lists(header_names, min_size=1, max_size=4, unique_by=str.lower),
+    st.integers(0, 4),
+    st.lists(st.lists(csv_cells, min_size=5, max_size=5), max_size=10),
+    st.sampled_from(leads.DELIMITERS),
+)
+def test_any_csv_round_trips_its_email_column(
+    tmp_path_factory: pytest.TempPathFactory, others: list[str], pos: int, body: list[list[str]], delimiter: str
+) -> None:
+    header = [*others]
+    header.insert(min(pos, len(header)), "Email")
+    rows = [r[: len(header)] for r in body]
+    path = write_csv(tmp_path_factory.mktemp("csv") / "l.csv", [header, *rows], delimiter)
+    name, got = leads.read_cells(path, None)
+    want = [
+        (n, r[header.index("Email")])
+        for n, r in enumerate(rows, start=2)
+        if any(c.strip() for c in r)
+    ]
+    assert name == "Email"
+    assert list(got) == want

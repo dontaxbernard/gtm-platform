@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
-@pytest.mark.parametrize("script", ["validate", "new_entry", "snapshot", "build_index", "scan_leaks"])
+@pytest.mark.parametrize("script", ["validate", "new_entry", "snapshot", "build_index", "scan_leaks", "leads_check"])
 def test_script_help(script: str) -> None:
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / f"{script}.py"), "--help"], capture_output=True, text=True, check=False

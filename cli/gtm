@@ -64,6 +64,9 @@ Usage: gtm <command> [args]
                           (--digest-only skips the learning loop)
   undo [run-id]           Revert the last automated run (or the one named), one commit per repository
   schedule                Run gtm loop every week, an hour before the review day and time (--show, --remove)
+  leads check <list.csv>  Check a lead list's email addresses before you upload it: prints how many are
+                          valid, risky or invalid and the row numbers to fix. Advice only: it saves
+                          nothing, never prints an address, and blocks nothing
   status [company-id]     Active company, open experiments, shared-brain version gap, lesson warnings
   validate [dir]          validate.py + build_index.py --check + scan_leaks.py (+ tests in gtm-platform)
   setup                   Create your personal home and shared brain (onboard runs it when needed)
@@ -78,6 +81,8 @@ connect options: --header NAME (default Authorization)  --scheme WORD|none (defa
                  --read-tool NAME (repeatable: runs without asking; list only tools that never change anything)
                  --metrics-tool NAME (repeatable: a campaign-report tool; also counts as a read tool)
 offboard options: --keep-lessons (only for companies that opted in to sharing)  --yes
+leads options:   --column NAME (the email column's header; found automatically if left out)
+                 --offline (format only: no DNS lookups)  --json
 review options:  --accept [--date YYYY-MM-DD]  --resume (reopen an unfinished review)  --keep
                  --fresh (throw away an unfinished review and start over; asks first)
 
@@ -731,6 +736,14 @@ cmd_schedule() {
 # --------------------------------------------------------------------------- #
 # status / validate
 # --------------------------------------------------------------------------- #
+cmd_leads() {
+  [[ "${1:-}" == check && $# -ge 2 ]] || die "usage: gtm leads check <list.csv> [--column NAME] [--offline] [--json]"
+  shift
+  python3 -c 'import email_validator' 2>/dev/null \
+    || die "gtm leads check needs the email-validator package. Install the pinned packages once with: python3 -m venv ~/.gtm-venv && ~/.gtm-venv/bin/pip install --require-hashes --no-deps -r $GTM_ROOT/requirements-runtime.txt  then put ~/.gtm-venv/bin first on your PATH"
+  python3 "$SCRIPTS/leads_check.py" "$@"
+}
+
 cmd_status() {
   local dir
   if [[ $# -ge 1 ]]; then valid_id "$1"; dir="$(client_dir "$1")";
@@ -778,6 +791,7 @@ case "${1:-help}" in
   loop) shift; cmd_loop "$@" ;;
   undo) shift; cmd_undo "$@" ;;
   schedule) shift; cmd_schedule "$@" ;;
+  leads) shift; cmd_leads "$@" ;;
   status) shift; cmd_status "$@" ;;
   validate) shift; cmd_validate "$@" ;;
   setup) shift; [[ $# -eq 0 ]] || die "usage: gtm setup"; cmd_setup ;;

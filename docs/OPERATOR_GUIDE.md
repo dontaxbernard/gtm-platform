@@ -67,6 +67,25 @@ An experiment is a decision you register **before** you launch, so the result ca
 
 Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. Ask someone else at the company who can see the tool to check them against it. Then record their check with `new_entry.py verify <decision-id> --by @their-github-handle`. Without that, a manual result can't become a winner or feed a lesson. The engine records who you say checked; it can't confirm it, and it refuses only the decision owner's own handle. The decision id is the file name in `decisions/` (for example `dec-20261104-question-subjects-k2p9`), and Claude shows it whenever it plans or attaches.
 
+## Checking a lead list
+
+Before you upload contacts to the company's sending tool, check the list in a terminal:
+
+```
+gtm leads check leads.csv
+```
+
+It finds the email column on its own (or name it with `--column "Work Email"`), then prints how many addresses are valid, risky or invalid, a count for each reason, and the spreadsheet row of each one to look at:
+
+- **Invalid** (fix or remove before you send): blank, bad format, or a domain that can't receive email (it doesn't exist, or its DNS records say it accepts no mail).
+- **Risky** (worth a look): a duplicate of an earlier row, a role address such as `info@` or `sales@` that reaches a team rather than a person, a domain with no mail server record, or a domain that didn't answer in time.
+
+What it can't tell you: whether a mailbox really exists, or whether a domain accepts mail for any name. "Valid" means no problem was found, not that the person is there. For a bought or very old list, run a mailbox check before you send as well.
+
+It is advice only. It never prints an address, saves nothing and blocks nothing: you decide what to fix in your spreadsheet. To check a domain it asks DNS (the internet's address book) for the domain's mail servers. Only domain names leave your computer, each once, but your DNS provider (your internet provider, the company network or a public resolver) can see, and may log, which company domains are on the list. `--offline` checks the format only and makes no lookups, so even the domains stay private; the count then reads "Format OK". If DNS isn't working on your network (every domain comes back dead, or several in a row don't answer), the check stops with exit code 2 and says to use `--offline`, rather than marking every address invalid. `--json` prints the same report as JSON. Domains are checked one at a time, so a list with thousands of companies takes minutes; a progress line appears every 200 domains.
+
+Save the file as "CSV UTF-8" (an Excel `.xlsx` file is refused with that advice). Commas, semicolons and tabs all work. Keep the list in a folder outside every company workspace and repository, for example `~/Downloads`, so it can never be committed. Claude, in a company session, doesn't need to see it: run the check yourself.
+
 ## Pulling metric snapshots
 
 Ask "pull the numbers for <campaign>". Behind the scenes:

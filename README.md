@@ -23,6 +23,8 @@ New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), then [docs/OP
 ## Install the operator CLI
 
 ```
+python3 -m venv ~/.gtm-venv && ~/.gtm-venv/bin/pip install --require-hashes --no-deps -r requirements-runtime.txt
+export PATH="$HOME/.gtm-venv/bin:$PATH"   # in your shell profile: the engine's pinned packages come first
 cli/install.sh                 # symlinks cli/gtm into ~/.local/bin
 gtm setup                      # once: your personal home and shared brain under ~/gtm
 gtm onboard <company-id>       # new company: key into your keychain, workspace, registry entry
@@ -32,6 +34,7 @@ gtm connect <company-id> <url> # connect its sending tool; --read-tool / --metri
 gtm sync <company-id>          # update the workspace's copy of your shared brain
 gtm status                     # open experiments, shared-brain version gap, lesson warnings
 gtm offboard <company-id>      # leaving: withdraw its lessons, delete its key and local data, print a receipt
+gtm leads check <list.csv>     # before an upload: valid/risky/invalid counts and rows to fix, nothing saved
 gtm validate                   # validate + index freshness + leak scan
 gtm review                     # weekly: turn shared evidence into lessons on a branch; --accept, then gtm release
 gtm loop / gtm schedule        # the two automated jobs (learning loop, Friday digest); gtm undo takes a run back
@@ -49,10 +52,11 @@ HYPOTHESIS_PROFILE=deep pytest tests/test_prop_*.py   # slower, much wider bug h
 claude plugin validate .
 ```
 
-To change dependencies, edit `requirements.in` and regenerate:
+To change dependencies, edit `requirements.in` (and `pyproject.toml` for an engine dependency) and regenerate both files. `requirements-runtime.txt` holds only what the engine needs, at the same pins:
 
 ```
 uv pip compile requirements.in --python-version 3.11 --generate-hashes -o requirements.txt
+uv pip compile pyproject.toml --python-version 3.11 --generate-hashes -c requirements.txt -o requirements-runtime.txt
 ```
 
 ## Docs
