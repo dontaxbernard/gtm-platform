@@ -3,16 +3,10 @@
   "contract": "sending/1",
   "version": "1.0.0",
   "metrics": {
+    "counts": "cumulative",
     "campaign_ref": "campaign_ref",
     "arms": "arms",
     "arm_ref": "arm_ref",
-    "optional": [
-      "replies",
-      "meetings",
-      "bounces",
-      "spam_complaints",
-      "unsubscribes"
-    ],
     "counters": {
       "contacted": "contacted",
       "delivered": "delivered",
@@ -24,5 +18,5 @@
       "unsubscribes": "unsubscribes"
     }
   },
-  "notes": "Identity mapping: use it when the tool already returns contract counters. Edit only with the operator; bump version on every change."
+  "notes": "Starting mapping: it expects the tool to return each counter under its own name. If the tool uses other names, change the paths, remove counters the tool does not report, and bump version. See docs/SENDING_ADAPTER.md in the platform for the syntax and a worked example."
 }

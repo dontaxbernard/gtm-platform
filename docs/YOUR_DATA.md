@@ -8,6 +8,7 @@ I use a personal tool I built to run outbound more rigorously: every campaign ch
 
 - **In a repository that belongs to you.** Your ideal customer profile, messaging, experiment plans, aggregate campaign metrics and results live in a private repository on **your** GitHub organization, named `gtm-client-<id>`. You control access to it, and it stays with you.
 - **No prospect-level data.** The tool stores segment descriptions and aggregate numbers (for example, "1,150 delivered, 31 positive replies"), never prospects' names, email addresses, phone numbers or reply text. Automated checks block personal data from being written.
+- **Campaign reports are checked, then deleted.** When I pull a campaign's numbers, the report your sending tool returns is kept on my computer, in a folder that is never committed, only until the numbers are read from it (at most one day). That way the stored numbers can be traced to the report itself.
 - **Your sending-tool key stays in my computer's keychain**, is loaded only into the session that needs it, and is never written to a file, log or repository. Campaign changes in your sending tool always need my explicit approval: only tools I have marked as read-only run without asking.
 
 ## What I keep, and only with your permission

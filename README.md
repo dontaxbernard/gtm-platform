@@ -9,7 +9,7 @@ This repository holds:
 - the `cli/gtm` operator CLI (install it on your PATH with `cli/install.sh`);
 - templates for your shared brain, your personal `gtm-review` home and each company's `gtm-client-<id>` workspace.
 
-New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md).
+New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md). How a company's campaign numbers are read: [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md).
 
 > Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5) and the vendor-neutral sending-tool connector (Phase 6) are complete; the learning loop and Friday digest come in Phase 7. See `CHANGELOG.md`.
 

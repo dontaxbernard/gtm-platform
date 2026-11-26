@@ -1,0 +1,90 @@
+# Reading a sending tool's numbers: the adapter
+
+Every company you work with has its own sending tool, and every tool reports its numbers in its own shape. The brain never guesses what those numbers mean. Each company workspace has one small file, `connectors/sending.json`, that says where each number lives. The importer reads the tool's real response through that file and stores a sealed snapshot.
+
+## How a pull works
+
+1. In a session started with `gtm start <company>`, Claude reads the campaign's report with one of the tools listed in `client.json` under `connectors.sending.read_tools`.
+2. The capture hook saves that response exactly as the tool returned it, to `.gtm/pulls/<hash>.json`, and tells Claude the pull id. The folder isn't committed, nothing else can write to it, and a capture is deleted after a day.
+3. Claude runs `scripts/sending_import.py metrics --pull <id>`. If the report came in pages, it repeats `--pull` once for each page.
+4. The importer checks that each capture is unchanged and came from a declared read. It then reads the numbers through the adapter and checks them: delivered can't exceed contacted, and counts can't go down since the last pull. It stores a snapshot recording the capture hashes and the adapter's version and hash, and deletes the captures.
+
+If a check fails, nothing is stored, the captures are deleted, and the error names the field or label to fix.
+
+## The counters (glossary)
+
+| Counter | Meaning |
+|---|---|
+| `contacted` | People the arm's first email was sent to. |
+| `delivered` | Contacted minus bounces: emails that reached an inbox. |
+| `replies` | People who replied at all, including out-of-office and "not interested". |
+| `positive_replies` | Replies showing interest, asking a qualifying question, or referring you to the right person (the shared brain's measurement standard). |
+| `meetings` | Meetings booked from the campaign. |
+| `bounces` | Emails that couldn't be delivered, hard and soft. |
+| `spam_complaints` | Recipients who marked an email as spam. |
+| `unsubscribes` | Recipients who opted out. |
+
+Other terms:
+- An **arm** is one variant in an A/B test. `arm_ref` is the tool's id for it.
+- `campaign_ref` is the tool's id for the campaign.
+- Counts are **cumulative**: each counter is the campaign-to-date total at the moment of the pull.
+
+## The file
+
+```json
+{
+  "schema_version": 1,
+  "contract": "sending/1",
+  "version": "1.0.0",
+  "metrics": {
+    "counts": "cumulative",
+    "campaign_ref": "campaign.id",
+    "arms": "report.variants",
+    "arm_ref": "key",
+    "counters": {
+      "contacted": "sent",
+      "bounces": { "sum": ["bounce.hard", "bounce.soft"] },
+      "delivered": { "difference": ["contacted", "bounces"] },
+      "replies": "replied",
+      "positive_replies": {
+        "labels": "reply_labels",
+        "count": ["interested", "referral"],
+        "ignore": ["not_interested", "out_of_office"]
+      },
+      "unsubscribes": "opt_outs"
+    }
+  }
+}
+```
+
+- `schema_version` and `contract` describe the file format and what the brain asks for. Never edit them.
+- `version` is this company's mapping. **Bump it every time you change anything else in the file.** The validator flags a mapping that changed while keeping a version already used by a snapshot.
+- Paths are dotted: `report.variants` means the `variants` field inside `report`. A number in a path picks a list item (`rows.0`). An empty `arms` path means the response itself is the list.
+- A counter can be:
+  - a path (`"sent"`);
+  - a sum of paths (`{"sum": [...]}`);
+  - a label table (`{"labels": path, "count": [...], "ignore": [...]}`), which adds up the counted labels. Every label the tool returns must appear in one of the two lists, so a renamed label stops the import instead of silently counting zero. Labels match without regard to case.
+  - one counter minus another (`{"difference": [a, b]}`), using counters that are mapped directly.
+- Leave out any counter the tool doesn't report. Every counter you map must be present in every arm.
+
+The file is protected. The guard asks you before Claude changes it, and Claude can't write it from a shell command.
+
+## Worked example
+
+The tool returns this:
+
+```json
+{ "campaign": { "id": "camp-91", "name": "Q1 fintech" },
+  "report": { "variants": [
+    { "key": "arm-a", "sent": 500, "bounce": { "hard": 6, "soft": 4 }, "replied": 20,
+      "reply_labels": { "Interested": 7, "referral": 2, "not_interested": 9, "out_of_office": 2 },
+      "opt_outs": 2 } ] } }
+```
+
+With the file above, arm `arm-a` is stored as contacted 500, bounces 10, delivered 490, replies 20, positive_replies 9 and unsubscribes 2. The campaign name is dropped, because snapshots keep only the counters and ids.
+
+Suppose the tool later renames `Interested` to `Interested - hot`. The next import stops with: "the tool returned label 'Interested - hot', which connectors/sending.json neither counts nor ignores". Add the label to `count`, bump `version` to `1.1.0`, and pull again.
+
+## When the tool returns pages
+
+If a report covers some arms per call, capture every page and pass each one: `--pull <id1> --pull <id2>`. All pages must belong to the same campaign. Each arm can appear only once. A pull that covers only part of the campaign usually shows up as counts lower than last time, and the importer refuses it.

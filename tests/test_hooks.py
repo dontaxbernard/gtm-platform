@@ -180,6 +180,9 @@ def test_hooks_json_registration() -> None:
     for name in ("Skill", "TaskUpdate", "ReadSomething"):
         assert not matcher.search(name), name
     assert "fork" in hooks["SessionStart"][0]["matcher"]
+    capture = next(g for g in hooks["PostToolUse"] if g["hooks"][0]["args"][0].endswith("pull_capture.py"))
+    assert re.search(capture["matcher"], "mcp__sending__campaign_metrics")
+    assert not re.search(capture["matcher"], "mcp__notion__search")
     for event in hooks.values():
         for group in event:
             for hook in group["hooks"]:
@@ -393,6 +396,9 @@ CLIENT_BASH = [
     ("cat $UNSET_VAR_FOR_TEST/x", "ask"),
     ("rm index.json", "deny"),
     ("echo '{}' > snapshots/x.json", "deny"),
+    ("echo '{}' > .gtm/pulls/abc.json", "deny"),
+    ("cp /tmp/x.json .gtm/pulls/", "deny"),
+    ("echo '{}' > .gtm/seq.json", "pass"),
     ("echo x >> shared/lessons/x.md", "deny"),
     ("cp context/icp.md shared/x.md", "deny"),
     ("sed -i 's/a/b/' .github/workflows/validate.yml", "deny"),
@@ -567,6 +573,31 @@ def test_read_list_cannot_be_widened_without_the_operator(client_ws: Path, revie
     ):
         assert decide(client_ws, "Bash", {"command": cmd})[0] == "deny", cmd
     assert decide_mcp(client_ws, mcp("mcp__sending__read_resource")) == ("ask", "G10")
+
+
+def test_capture_folder_is_written_only_by_the_hook(client_ws: Path) -> None:
+    use(client_ws)
+    for tool, ti in (
+        ("Write", {"file_path": str(client_ws / ".gtm/pulls/abc.json"), "content": "{}"}),
+        ("Edit", {"file_path": ".gtm/pulls/abc.json", "old_string": "1", "new_string": "2"}),
+    ):
+        assert decide(client_ws, tool, ti) == ("deny", "G4"), tool
+    assert decide(client_ws, "Write", {"file_path": ".gtm/seq.json", "content": "{}"})[0] != "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py sequence --file .gtm/s.json --slug a "
+         "--title 'Some title' --opt-out --physical-address --suppression", ("ask", "G8")),
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py sequence --file .gtm/s.json --slug a "
+         "--title 'Some title'", ("pass", "-")),
+        ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --pull 0123456789ab", ("pass", "-")),
+    ],
+)  # fmt: skip
+def test_compliance_attestation_asks_the_operator(client_ws: Path, command: str, expected: tuple[str, str]) -> None:
+    use(client_ws)
+    assert decide(client_ws, "Bash", {"command": command}) == expected
 
 
 def test_mcp_resource_tools(client_ws: Path, review_ws: Path) -> None:

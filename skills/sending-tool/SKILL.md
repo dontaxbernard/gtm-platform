@@ -1,6 +1,6 @@
 ---
 name: sending-tool
-description: Work with this company's outbound sending tool through the workspace's `sending` MCP server. Read campaigns and metrics with the declared read tools, store every metrics pull as a hashed snapshot through the workspace adapter with scripts/sending_import.py, capture campaigns as playbooks, and route every write (create, launch, pause, contact upload, send) through operator approval with the company, campaign and effect stated first.
+description: Work with this company's outbound sending tool through the workspace's `sending` MCP server. Read campaigns and metrics with the declared read tools, import every captured metrics pull as a sealed snapshot through the workspace adapter with scripts/sending_import.py, capture campaigns as playbooks, and route every write (create, launch, pause, contact upload, send) through operator approval with the company, campaign and effect stated first.
 when_to_use: Use when the operator asks about campaign status or performance, wants metrics for an experiment, wants a campaign captured as a playbook, or asks to change anything in the sending tool.
 ---
 
@@ -28,24 +28,25 @@ The guard never guesses what a tool does from its name.
 
 ## How this company's numbers are read
 
-`connectors/sending.json` (the adapter) says where each counter lives in this tool's output: a field, a sum of fields, a table of reply labels to add up, or contacted minus bounces. It's versioned, and every snapshot records the version it was read with, so the numbers never depend on a judgment made in conversation. A new workspace starts with the identity adapter, which expects the tool to return the counters by their own names.
+Numbers never pass through you. When a declared read tool returns, the capture hook saves the response exactly as returned to `.gtm/pulls/` and tells you its pull id. The importer reads only those captures. You can't write to that folder, and you never retype numbers into a file.
 
-If an import fails with "the tool's output has no '<field>'", the adapter doesn't match this tool yet. Show the operator which fields the tool returns (names only, no values that identify contacts) and propose an adapter change with a new version. The operator makes the edit; the guard asks before any change to the file, and you never write it from a shell command.
+`connectors/sending.json` (the adapter) says where each counter lives in this tool's output: a field, a sum of fields, a table of reply labels sorted into counted and ignored, or contacted minus bounces. It's versioned, and every snapshot records the version and a hash of the mapping it was read with. A new workspace starts with the identity adapter, which expects each counter under its own name. The syntax, a glossary and a worked example are in the platform's `docs/SENDING_ADAPTER.md`.
 
-Positive replies and meetings follow the shared brain's measurement standard (`frameworks/measurement-standard.md`): a positive reply expresses interest, asks a qualifying question or refers you to the right person; out-of-office, unsubscribe and "not interested" replies are replies, not positive. Meetings are meetings booked from the campaign. When the tool's labels don't line up with these definitions, settle the mapping once in the adapter, not per pull.
+If an import fails with "the tool's output has no '<field>'" or "neither counts nor ignores", the adapter doesn't match this tool yet. Show the operator the field or label names involved (names only, never values that identify contacts), and propose the change with a new version. The operator makes the edit. The guard asks before any change to the file, and you never write it from a shell command.
+
+Positive replies and meetings follow the shared brain's measurement standard (`frameworks/measurement-standard.md`). A positive reply expresses interest, asks a qualifying question or refers you to the right person. Out-of-office, unsubscribe and "not interested" replies count as replies but not as positive. Meetings are meetings booked from the campaign. When the tool's labels don't line up with these definitions, settle the mapping once in the adapter, not per pull.
 
 ## Pull metrics into a snapshot (the only source of experiment numbers)
 
-1. Find the campaign and its per-arm report with the server's read tools. Prefer one campaign per arm, so bounces and unsubscribes are counted per arm for the guardrails.
-2. Save the report exactly as the tool returned it to the git-ignored scratch folder, for example `.gtm/pull.json`. Don't edit the numbers.
-3. Import it:
+1. Read the campaign's per-arm report with a declared read tool. Prefer one campaign per arm, so bounces and unsubscribes are counted per arm for the guardrails. If the report comes in pages, read every page.
+2. Import the captures the hook reported:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --file .gtm/pull.json
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --pull <id> [--pull <id> ...]
    ```
-   Add `--campaign-ref <id>` if the adapter doesn't say where the campaign id is. The script maps the report through the adapter, keeps only whitelisted counters and refs, rejects PII-like values, stamps `pulled_at`/`pulled_by` and the adapter version, hashes the result, rebuilds `index.json` and deletes the scratch file. Snapshots are immutable; pull again for newer numbers.
-4. Attach it to the experiment with `/gtm:experiment` (`new_entry.py attach-snapshot`). Report the snapshot id.
+   Add `--campaign-ref <id>` if the adapter doesn't say where the campaign id is. The importer checks each capture, maps it through the adapter, keeps only whitelisted counters and refs, and rejects PII-like values and impossible numbers. Counts are campaign-to-date, so a pull with lower counts than the last snapshot is refused as partial. It then stamps `pulled_at`, `pulled_by` and the adapter version, seals the snapshot, rebuilds `index.json` and deletes the captures, whether or not the import succeeded. Snapshots are immutable: pull again for newer numbers.
+3. Attach it to the experiment with `/gtm:experiment` (`new_entry.py attach-snapshot`). Report the snapshot id.
 
-Numbers entered by hand (a tool with no MCP server, a screenshot from the operator) go through `scripts/snapshot.py --source manual` instead, so they are never mistaken for a pull.
+If the hook didn't report a pull id, the tool isn't in `read_tools` or its response wasn't JSON. Tell the operator; don't work around it. Numbers the operator gives you by hand (for example from a tool with no MCP server) go through `scripts/snapshot.py --source manual`, so they are never mistaken for a pull.
 
 ## Capture a campaign as a playbook
 
@@ -61,12 +62,12 @@ Numbers entered by hand (a tool with no MCP server, a screenshot from the operat
      "daily_cap_per_inbox": 30, "warmup_required": true }
    ```
    Replace any personal detail in the copy with a merge field such as `{{first_name}}`. Never include contact data, mailbox identities or reply text.
-3. Ask the operator to confirm the three compliance facts (every email has an opt-out, the footer has a physical address, the suppression list is honored), then run:
+3. Run the import with the compliance flags. A playbook can't be saved without all three:
    ```bash
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py sequence --file .gtm/seq.json \
      --slug <short-slug> --title "<what it is>" --opt-out --physical-address --suppression
    ```
-   Pass only the flags the operator confirmed. The script writes a draft playbook to `playbooks/email/` with its bodies in `bodies/`, then validates the workspace; if the new files add any problem, nothing is kept and the problems are printed. Fix the source and run it again.
+   The flags are the operator's attestation that every email has an opt-out, the footer has a physical address, and the suppression list is honored. The guard shows the operator an approval prompt for this command, so the operator attests, not you. If they decline, stop. The script writes a draft playbook to `playbooks/email/` with its bodies in `bodies/`, then validates the workspace. If the new files add any problem, nothing is kept and the problems are printed. Fix the source and run it again.
 
 ## Writes (always operator-approved)
 

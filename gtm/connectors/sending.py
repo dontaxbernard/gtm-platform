@@ -1,41 +1,54 @@
 """Vendor-neutral sending-tool connector (spec §11, D24): the `sending/1` contract.
 
 The brain asks a sending tool for two things it stores: per-arm counts (a metric snapshot) and a
-sequence's structure and copy (a playbook). Each company workspace declares how its tool's output
-maps onto the contract in `connectors/sending.json` (the *adapter*), so the numbers in a snapshot
-come from a declared, versioned mapping, never from a judgment made in conversation.
+sequence's structure and copy (a playbook).
 
-Adapter (`connectors/sending.json`, schema `sending-adapter`):
+Numbers come only from *captures*: `hooks/pull_capture.py` saves each declared read's response
+verbatim to `.gtm/pulls/<sha256>.json` (the guard lets nothing else write there), and the importer
+reads those files, checks each one's hash, and records the hashes in the snapshot. Each company
+workspace declares how its tool's output maps onto the contract in `connectors/sending.json` (the
+*adapter*), and the snapshot records the adapter's version and hash. So a snapshot's numbers come
+from what the tool returned, read by a declared mapping, never from a judgment made in conversation.
+
+Adapter (`connectors/sending.json`, schema `sending-adapter`; docs/SENDING_ADAPTER.md has a worked
+example):
 
     {
-      "schema_version": 1,
-      "contract": "sending/1",
-      "version": "1.0.0",                      # bump whenever the mapping changes
+      "schema_version": 1,                     # the file format; never edit
+      "contract": "sending/1",                 # what the brain asks for; never edit
+      "version": "1.0.0",                      # this mapping; bump on every change
       "metrics": {
-        "campaign_ref": "campaign.id",          # dotted path in the tool's output (optional)
-        "arms": "arms",                         # path to the list of per-arm rows ("" = the output itself)
-        "arm_ref": "id",                        # path inside one row
-        "counters": {                           # contract counter -> how to read it from one row
+        "counts": "cumulative",                # counters are campaign-to-date totals
+        "campaign_ref": "campaign.id",         # dotted path in the tool's output (optional)
+        "arms": "arms",                        # path to the list of per-arm rows ("" = the output itself)
+        "arm_ref": "id",                       # path inside one row
+        "counters": {                          # contract counter -> how to read it from one row
           "contacted": "sent",                                  # a path
           "bounces": {"sum": ["hard_bounces", "soft_bounces"]}, # a sum of paths
           "delivered": {"difference": ["contacted", "bounces"]},# counter minus counter
-          "positive_replies": {"labels": "reply_labels", "count": ["interested", "referral"]}
+          "positive_replies": {"labels": "reply_labels",        # a label -> count table
+                               "count": ["interested", "referral"], "ignore": ["not_interested"]}
         }
       }
     }
 
-`labels` reads a mapping of label -> count and sums the listed labels; matching ignores case. A path
-that is missing from the output is an error naming the path, so a wrong mapping surfaces at once,
-unless the counter is listed in `metrics.optional` (then it is left out of the arm, and so is any
-difference that needs it).
+Every mapped counter must be found in every row: a missing path is an error naming the path, so a
+wrong mapping surfaces at once. A counter the tool doesn't report is simply not mapped. A label
+table must classify every label it holds as counted or ignored, so a renamed label fails the import
+instead of quietly counting zero. Labels match without regard to case.
+
+Counts are cumulative, so a later pull of the same campaign with the same adapter can't report a
+lower count for an arm: that means a partial pull (one page, or a date window) and is refused.
 
 The sequence side is the contract's own neutral shape (`SEQUENCE_KEYS`): Claude transcribes the
-tool's sequence into it and `build_playbook` turns it into an A1 playbook plus body files.
+tool's sequence into it and `build_playbook` turns it into an A1 playbook plus body files, which
+the full validator then checks.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -46,41 +59,42 @@ from pathlib import Path
 from typing import Any
 
 from gtm import index as gindex
+from gtm import provenance
 from gtm.schema import validate as schema_validate
 from gtm.snapshots import NUMERIC_FIELDS, SnapshotError, normalize, store
-from gtm.util import dump_yaml, is_slug, parse_date, parse_ts, rand4, utcnow
+from gtm.util import dump_yaml, is_slug, parse_date, parse_ts, rand4, read_json, sha256_obj, utcnow
 
 CONTRACT = "sending/1"
 SOURCE = "sending"
 ADAPTER_PATH = Path("connectors") / "sending.json"
+PULLS_DIR = Path(".gtm") / "pulls"
+PULL_REF_RE = re.compile(r"^[0-9a-f]{12,64}$")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 STOP_ON = ("reply", "bounce", "unsubscribe", "meeting", "positive_reply")
 VARIANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 TRACKING = ("opens", "links")
+CONTRACT_COUNTERS = (
+    "contacted",
+    "delivered",
+    "positive_replies",
+    "replies",
+    "meetings",
+    "bounces",
+    "spam_complaints",
+    "unsubscribes",
+)
 
 IDENTITY_ADAPTER: dict[str, Any] = {
     "schema_version": 1,
     "contract": CONTRACT,
     "version": "1.0.0",
     "metrics": {
+        "counts": "cumulative",
         "campaign_ref": "campaign_ref",
         "arms": "arms",
         "arm_ref": "arm_ref",
-        "optional": ["replies", "meetings", "bounces", "spam_complaints", "unsubscribes"],
-        "counters": {
-            name: name
-            for name in (
-                "contacted",
-                "delivered",
-                "positive_replies",
-                "replies",
-                "meetings",
-                "bounces",
-                "spam_complaints",
-                "unsubscribes",
-            )
-        },
+        "counters": {name: name for name in CONTRACT_COUNTERS},
     },
 }
 
@@ -94,6 +108,12 @@ class ConnectorError(ValueError):
 # --------------------------------------------------------------------------- #
 
 
+def _kind(spec: Any) -> str:
+    if isinstance(spec, str):
+        return "path"
+    return next(k for k in ("sum", "labels", "difference") if k in spec)
+
+
 def check_adapter(adapter: Mapping[str, Any]) -> dict[str, Any]:
     errors = schema_validate("sending-adapter", adapter)
     if errors:
@@ -102,21 +122,24 @@ def check_adapter(adapter: Mapping[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(counters) - set(NUMERIC_FIELDS))
     if unknown:
         raise ConnectorError(f"connectors/sending.json: unknown counters {', '.join(unknown)}")
-    stray = sorted(set(adapter["metrics"].get("optional", [])) - set(counters))
-    if stray:
-        raise ConnectorError(f"connectors/sending.json: optional lists unmapped counters {', '.join(stray)}")
     for name, spec in counters.items():
-        if isinstance(spec, Mapping) and "difference" in spec:
+        kind = _kind(spec)
+        if kind == "labels":
+            counted = {str(x).lower() for x in spec["count"]}
+            ignored = {str(x).lower() for x in spec["ignore"]}
+            if counted & ignored:
+                raise ConnectorError(f"counter '{name}': labels both counted and ignored: {sorted(counted & ignored)}")
+        if kind == "difference":
             missing = [c for c in spec["difference"] if c not in counters or c == name]
             if missing:
                 raise ConnectorError(f"counter '{name}': difference refers to unmapped counters {missing}")
-            if any(isinstance(counters[c], Mapping) and "difference" in counters[c] for c in spec["difference"]):
+            if any(_kind(counters[c]) == "difference" for c in spec["difference"]):
                 raise ConnectorError(f"counter '{name}': a difference can only use directly mapped counters")
     return dict(adapter)
 
 
 def load_adapter(root: Path) -> dict[str, Any]:
-    """The workspace's adapter, or the identity adapter when the tool already speaks the contract."""
+    """The workspace's adapter, or the identity adapter when the workspace has none."""
     path = root / ADAPTER_PATH
     if not path.is_file():
         return check_adapter(IDENTITY_ADAPTER)
@@ -127,6 +150,10 @@ def load_adapter(root: Path) -> dict[str, Any]:
     if not isinstance(data, Mapping):
         raise ConnectorError("connectors/sending.json must be a JSON object")
     return check_adapter(data)
+
+
+def adapter_sha256(adapter: Mapping[str, Any]) -> str:
+    return sha256_obj(dict(adapter))
 
 
 # --------------------------------------------------------------------------- #
@@ -157,11 +184,6 @@ def _need(row: Any, path: str, where: str) -> Any:
     return value
 
 
-def _present(row: Any, spec: Any) -> bool:
-    paths = [spec] if isinstance(spec, str) else spec.get("sum") or [spec.get("labels", "")]
-    return all(_get(row, p) is not _MISSING for p in paths)
-
-
 def _num(value: Any, where: str) -> int:
     if isinstance(value, bool):
         raise ConnectorError(f"{where} must be a count, got {value!r}")
@@ -174,18 +196,37 @@ def _num(value: Any, where: str) -> int:
     return value
 
 
+def _labels(table: Any, spec: Mapping[str, Any], label: str) -> int:
+    if not isinstance(table, Mapping):
+        raise ConnectorError(f"{label}: '{spec['labels']}' must map labels to counts")
+    counted = {str(x).lower() for x in spec["count"]}
+    known = counted | {str(x).lower() for x in spec["ignore"]}
+    seen: set[str] = set()
+    total = 0
+    for key, value in table.items():
+        name = str(key).lower()
+        if name in seen:
+            raise ConnectorError(f"{label}: the tool returned label '{key}' twice (labels ignore case)")
+        seen.add(name)
+        if name not in known:
+            raise ConnectorError(
+                f"{label}: the tool returned label '{key}', which connectors/sending.json neither counts nor "
+                "ignores; add it to one list and bump the version"
+            )
+        count = _num(value, f"{label} ({key})")
+        total += count if name in counted else 0
+    return total
+
+
 def _counter(row: Any, name: str, spec: Any, done: Mapping[str, int], where: str) -> int:
     label = f"{where} {name}"
-    if isinstance(spec, str):
+    kind = _kind(spec)
+    if kind == "path":
         return _num(_need(row, spec, label), label)
-    if "sum" in spec:
+    if kind == "sum":
         return sum(_num(_need(row, p, label), f"{label} ({p})") for p in spec["sum"])
-    if "labels" in spec:
-        table = _need(row, spec["labels"], label)
-        if not isinstance(table, Mapping):
-            raise ConnectorError(f"{label}: '{spec['labels']}' must map labels to counts")
-        wanted = {str(x).lower() for x in spec["count"]}
-        return sum(_num(v, f"{label} ({k})") for k, v in table.items() if str(k).lower() in wanted)
+    if kind == "labels":
+        return _labels(_need(row, spec["labels"], label), spec, label)
     first, second = spec["difference"]
     value = done[first] - done[second]
     if value < 0:
@@ -194,7 +235,7 @@ def _counter(row: Any, name: str, spec: Any, done: Mapping[str, int], where: str
 
 
 def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None = None) -> dict[str, Any]:
-    """The tool's raw output -> `{campaign_ref, arms}` holding only contract counters."""
+    """The tool's output -> `{campaign_ref, arms}` holding only contract counters."""
     m = adapter["metrics"]
     rows = _need(raw, m.get("arms", "arms"), "arms")
     if not isinstance(rows, list) or not rows:
@@ -206,25 +247,81 @@ def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None =
     if not cref:
         raise ConnectorError("no campaign ref: pass --campaign-ref or map metrics.campaign_ref")
     counters: Mapping[str, Any] = m["counters"]
-    direct = [n for n, s in counters.items() if not (isinstance(s, Mapping) and "difference" in s)]
-    derived = [n for n in counters if n not in direct]
-    optional = set(m.get("optional", []))
+    order = sorted(counters, key=lambda n: _kind(counters[n]) == "difference")
     arms = []
     for i, row in enumerate(rows):
         where = f"arm {i + 1}"
         arm: dict[str, Any] = {"arm_ref": str(_need(row, m["arm_ref"], f"{where} arm_ref"))}
         values: dict[str, int] = {}
-        for name in direct + derived:
-            spec = counters[name]
-            needs = spec["difference"] if isinstance(spec, Mapping) and "difference" in spec else []
-            if name in optional and (any(c not in values for c in needs) or not (needs or _present(row, spec))):
-                continue
-            if any(c not in values for c in needs):
-                raise ConnectorError(f"{where} {name}: the tool returned no {' or '.join(needs)}")
-            values[name] = _counter(row, name, spec, values, where)
+        for name in order:
+            values[name] = _counter(row, name, counters[name], values, where)
         arm.update(values)
         arms.append(arm)
     return {"campaign_ref": cref, "arms": arms}
+
+
+# --------------------------------------------------------------------------- #
+# Captures
+# --------------------------------------------------------------------------- #
+
+
+def _read_tools(root: Path) -> frozenset[str]:
+    try:
+        client = read_json(root / "client.json")
+    except (OSError, ValueError):
+        return frozenset()
+    tools = (((client or {}).get("connectors") or {}).get("sending") or {}).get("read_tools") or []
+    prefix = "mcp__sending__"
+    return frozenset(t.removeprefix(prefix) for t in tools if isinstance(t, str))
+
+
+def find_capture(root: Path, ref: str) -> Path:
+    if not PULL_REF_RE.match(ref):
+        raise ConnectorError(f"'{ref}' is not a pull id (12 to 64 lowercase hex characters)")
+    folder = root / PULLS_DIR
+    matches = sorted(folder.glob(f"{ref}*.json")) if folder.is_dir() else []
+    if not matches:
+        raise ConnectorError(f"no captured pull {ref}: read the campaign again with a declared read tool")
+    if len(matches) > 1:
+        raise ConnectorError(f"pull id {ref} is ambiguous; give more characters")
+    return matches[0]
+
+
+def read_capture(root: Path, path: Path) -> tuple[str, Any]:
+    """(sha256, response) of one capture, after checking it is intact and came from a declared read."""
+    blob = path.read_bytes()
+    digest = hashlib.sha256(blob).hexdigest()
+    if path.name != f"{digest}.json":
+        raise ConnectorError(f"pull {path.name[:12]} was changed after it was captured")
+    try:
+        doc = json.loads(blob)
+    except json.JSONDecodeError as exc:
+        raise ConnectorError(f"pull {digest[:12]} is not valid JSON") from exc
+    if not isinstance(doc, dict) or doc.get("schema_version") != 1 or "response" not in doc:
+        raise ConnectorError(f"pull {digest[:12]} is not a capture")
+    if doc.get("tool") not in _read_tools(root):
+        raise ConnectorError(f"pull {digest[:12]} came from '{doc.get('tool')}', which is not a declared read tool")
+    return digest, doc["response"]
+
+
+def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> None:
+    """Cumulative counts never go down between pulls read with the same adapter."""
+    for path, prior in provenance.load_snapshots(root).values():
+        if (
+            prior.get("source") != SOURCE
+            or prior.get("campaign_ref") != snap["campaign_ref"]
+            or prior.get("adapter_sha256") != snap.get("adapter_sha256")
+        ):
+            continue
+        before = {a["arm_ref"]: a for a in prior.get("arms", [])}
+        for arm in snap["arms"]:
+            old = before.get(arm["arm_ref"], {})
+            lower = [f for f in NUMERIC_FIELDS if f in arm and f in old and arm[f] < old[f]]
+            if lower:
+                raise ConnectorError(
+                    f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}. Counts are cumulative, "
+                    "so this pull is partial (one page or a date window); capture every page and import them together"
+                )
 
 
 # --------------------------------------------------------------------------- #
@@ -367,7 +464,7 @@ def _read_object(path: Path) -> dict[str, Any]:
 
 
 def _discard_raw(root: Path, path: Path, keep: bool) -> bool:
-    """Remove the tool's raw output once it is imported, but only from the git-ignored scratch folder."""
+    """Remove an imported input file, but only from the git-ignored scratch folder."""
     if keep:
         return False
     try:
@@ -385,7 +482,7 @@ def _operator(value: str | None) -> str:
 
 def import_metrics(
     root: Path,
-    raw: Any,
+    pulls: Sequence[str],
     *,
     pulled_by: str,
     campaign_ref: str | None = None,
@@ -393,17 +490,45 @@ def import_metrics(
     now: str | None = None,
     reindex: bool = True,
 ) -> tuple[dict[str, Any], Path]:
-    adapter = load_adapter(root)
-    mapped = map_metrics(adapter, raw, campaign_ref)
-    snap = normalize(
-        mapped,
-        source=SOURCE,
-        pulled_by=pulled_by,
-        connector_version=str(adapter["version"]),
-        channel=channel,
-        pulled_at=parse_ts(now) if now else utcnow(),
-    )
-    path = store(root, snap)
+    """Captured pulls (one per page) -> one sealed snapshot. The captures are deleted either way."""
+    paths = [find_capture(root, ref) for ref in dict.fromkeys(pulls)]
+    if not paths:
+        raise ConnectorError("give at least one --pull")
+    try:
+        adapter = load_adapter(root)
+        digests: list[str] = []
+        arms: list[dict[str, Any]] = []
+        refs: set[str] = set()
+        for path in paths:
+            digest, response = read_capture(root, path)
+            mapped = map_metrics(adapter, response, campaign_ref)
+            digests.append(digest)
+            refs.add(mapped["campaign_ref"])
+            arms.extend(mapped["arms"])
+        if len(refs) > 1:
+            raise ConnectorError(f"the pulls are from different campaigns: {', '.join(sorted(refs))}")
+        snap = normalize(
+            {"campaign_ref": refs.pop(), "arms": arms},
+            source=SOURCE,
+            pulled_by=pulled_by,
+            connector_version=str(adapter["version"]),
+            channel=channel,
+            pulled_at=parse_ts(now) if now else utcnow(),
+            captures=digests,
+            adapter_sha256=adapter_sha256(adapter),
+        )
+        _check_cumulative(root, snap)
+        try:
+            path = store(root, snap)
+        except SnapshotError as exc:
+            if "already exists" not in str(exc):
+                raise
+            raise ConnectorError(
+                "this campaign was already stored this minute; read it again after the minute turns"
+            ) from exc
+    finally:
+        for capture in paths:
+            capture.unlink(missing_ok=True)
     if reindex and gindex.repo_kind(root) == "client":
         gindex.write_index(root)
     return snap, path
@@ -440,6 +565,8 @@ def import_sequence(
     index_path = root / gindex.INDEX_NAME
     index_before = index_path.read_text(encoding="utf-8") if index_path.is_file() else None
     before = {str(i) for i in validate_repo(root)}
+    new_dirs = {d for p in written for d in p.relative_to(root).parents if d.parts and not (root / d).exists()}
+    new_dirs = {root / d for d in new_dirs}
     added: list[str] = ["interrupted"]
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -454,6 +581,9 @@ def import_sequence(
         if added:
             for p in written:
                 p.unlink(missing_ok=True)
+            for folder in sorted(new_dirs, key=lambda d: len(d.parts), reverse=True):
+                if folder.is_dir() and not any(folder.iterdir()):
+                    folder.rmdir()
             if index_before is None:
                 index_path.unlink(missing_ok=True)
             else:
@@ -470,13 +600,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="company workspace root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    m = sub.add_parser("metrics", help="per-arm counts -> a sealed snapshot")
-    m.add_argument("--file", type=Path, required=True, help="the tool's raw JSON output (keep it under .gtm/)")
+    m = sub.add_parser("metrics", help="captured per-arm counts -> a sealed snapshot")
+    m.add_argument("--pull", action="append", required=True, help="capture id the hook reported (repeat for each page)")
     m.add_argument("--campaign-ref")
     m.add_argument("--channel", default="email")
     m.add_argument("--pulled-by", help="GitHub handle (default: $GTM_OPERATOR)")
     m.add_argument("--now", help="ISO timestamp (testing)")
-    m.add_argument("--keep-raw", action="store_true", help="keep the raw file after import")
     m.add_argument("--no-index", action="store_true")
     s = sub.add_parser("sequence", help="a neutral sequence description -> a draft playbook plus bodies")
     s.add_argument("--file", type=Path, required=True, help="sequence JSON in the contract shape")
@@ -487,26 +616,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     s.add_argument("--suppression", action="store_true", help="operator attests the suppression list is honored")
     s.add_argument("--pattern-key", action="append", default=[], help="taxonomy key, repeatable")
     s.add_argument("--today", help="YYYY-MM-DD (testing)")
-    s.add_argument("--keep-raw", action="store_true")
+    s.add_argument("--keep-raw", action="store_true", help="keep the sequence file after import")
     args = ap.parse_args(argv)
     root = args.root.resolve()
     try:
-        data = _read_object(args.file)
         if args.cmd == "metrics":
             snap, path = import_metrics(
                 root,
-                data,
+                args.pull,
                 pulled_by=_operator(args.pulled_by),
                 campaign_ref=args.campaign_ref,
                 channel=args.channel,
                 now=args.now,
                 reindex=not args.no_index,
             )
-            out = {"id": snap["id"], "path": path.relative_to(root).as_posix(), "sha256": snap["sha256"]}
+            out: dict[str, Any] = {
+                "id": snap["id"],
+                "path": path.relative_to(root).as_posix(),
+                "sha256": snap["sha256"],
+                "adapter_version": snap["connector_version"],
+            }
         else:
             playbook, path = import_sequence(
                 root,
-                data,
+                _read_object(args.file),
                 slug=args.slug,
                 title=args.title,
                 compliance={
@@ -518,7 +651,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 today=parse_date(args.today) if args.today else None,
             )
             out = {"id": playbook["id"], "path": path.relative_to(root).as_posix(), "status": playbook["status"]}
-        out["raw_removed"] = _discard_raw(root, args.file, args.keep_raw)
+            out["file_removed"] = _discard_raw(root, args.file, args.keep_raw)
     except (ConnectorError, SnapshotError, OSError) as exc:
         print(f"sending_import: error: {exc}", file=sys.stderr)
         return 1

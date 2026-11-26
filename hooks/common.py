@@ -194,6 +194,24 @@ def load_json_or(path: str, default: Any) -> Any:
         return default
 
 
+SENDING_PREFIX = "mcp__sending__"
+# Verbatim sending-tool responses captured by hooks/pull_capture.py (D24). Only that hook writes here:
+# the guard denies every Write, Edit and shell write, so a capture is what the tool returned.
+PULLS_DIR = ".gtm/pulls"
+
+
+def sending_read_tools(client: Mapping[str, Any] | None) -> frozenset[str]:
+    """Exact tool names the workspace declares as reads (bare or `mcp__sending__`-prefixed)."""
+    connectors = (client or {}).get("connectors")
+    sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
+    tools = sending.get("read_tools") if isinstance(sending, Mapping) else None
+    return frozenset(
+        t[len(SENDING_PREFIX) :] if t.startswith(SENDING_PREFIX) else t
+        for t in as_list(tools)
+        if isinstance(t, str) and t
+    )
+
+
 def load_client(root: str) -> dict[str, Any] | None:
     data = load_json_or(os.path.join(root, "client.json"), None)
     if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
