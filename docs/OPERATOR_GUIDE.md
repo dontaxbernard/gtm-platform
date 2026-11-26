@@ -67,6 +67,21 @@ An experiment is a decision you register **before** you launch, so the result ca
 
 Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. Ask someone else at the company who can see the tool to check them against it. Then record their check with `new_entry.py verify <decision-id> --by @their-github-handle`. Without that, a manual result can't become a winner or feed a lesson. The engine records who you say checked; it can't confirm it, and it refuses only the decision owner's own handle. The decision id is the file name in `decisions/` (for example `dec-20261104-question-subjects-k2p9`), and Claude shows it whenever it plans or attaches.
 
+## Checking a lead list
+
+Before you upload contacts to the sending tool, check the list in a terminal:
+
+```
+gtm leads check leads.csv
+```
+
+It finds the email column on its own (or name it with `--column "Work Email"`), then prints how many addresses are valid, risky or invalid and the spreadsheet row of each one to look at, with the reason:
+
+- **Invalid:** blank, bad format, or a domain that doesn't accept email (it doesn't exist, or says it takes no mail).
+- **Risky:** a duplicate of an earlier row, a role address such as `info@` or `sales@` that reaches a team rather than a person, a domain with no mail server record, or a domain that didn't answer in time.
+
+It is advice only. It never prints an address, saves nothing and blocks nothing: you decide what to fix in your spreadsheet. To check a domain it asks DNS (the internet's address book) for the domain's mail servers. Only domain names leave your computer, each once. `--offline` checks the format only and makes no lookups. If DNS isn't working on your network, the check stops and says to use `--offline`, rather than marking every address invalid. Save the file as "CSV UTF-8". Commas, semicolons and tabs all work. Keep the list outside every repository; Claude doesn't need to read it.
+
 ## Pulling metric snapshots
 
 Ask "pull the numbers for <campaign>". Behind the scenes:

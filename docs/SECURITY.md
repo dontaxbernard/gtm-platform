@@ -36,6 +36,7 @@ The backstops behind the guard:
 ### Automated and outside processing
 
 - **The two automated jobs** (`gtm loop`: the learning loop and the Friday digest) run on the operator's computer. They are deterministic, use no AI model, no network and no sending tool, and they push nothing.
+- **`gtm leads check`** runs on the operator's computer, in a terminal. It reads a lead list, prints counts and row numbers only, and writes nothing. Its DNS lookups send domain names, never addresses; `--offline` makes none.
 - **Claude Code sessions** send what is worked on to Anthropic's model API under the operator's account. That includes plans, copy, aggregate numbers and tool responses. The employer page ([YOUR_DATA.md](YOUR_DATA.md)) says so.
 - **The optional GitHub digest** (`templates/github/shared-brain-digest.yml`, off unless the operator installs it) runs on GitHub once a week. It sends the shared brain's anonymized files to Anthropic through `anthropics/claude-code-action`, using an `ANTHROPIC_API_KEY` repository secret, and opens an issue (`contents: read`, `issues: write`). It never reads a company workspace. Use it only on a private repository.
 

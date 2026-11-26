@@ -3,7 +3,7 @@ name = "gtm-platform"
 version = "0.1.0"
 description = "GTM Brain Platform: deterministic core (stats, pre-registration, provenance, validation)."
 requires-python = ">=3.11"
-dependencies = ["jsonschema", "PyYAML"]
+dependencies = ["jsonschema", "PyYAML", "email-validator>=2.4"]
 
 [tool.setuptools.packages.find]
 include = ["gtm*"]

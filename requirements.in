@@ -3,6 +3,8 @@
 # Hooks use the standard library only; these are for scripts, tests and CI.
 jsonschema>=4.23
 pyyaml>=6.0
+# Runtime: checks lead-list email addresses (gtm leads check). Pulls in dnspython and idna.
+email-validator>=2.4
 pytest>=8.3
 pytest-cov>=6.0
 ruff>=0.8

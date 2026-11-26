@@ -75,6 +75,7 @@ Before launching a campaign, raising its volume, or starting a send, check the c
 
 - Launching or activating a campaign that is an experiment: lock the decision first (`new_entry.py lock`).
 - Contact uploads and sends are operator actions with explicit approval every time; never batch them silently, and never handle replies autonomously.
+- Before a contact upload, suggest the operator run `gtm leads check <list.csv>` in a terminal. It prints counts and row numbers only. Don't open or read the lead list yourself, and never copy addresses from it into the workspace.
 - Use only the company's own campaigns. If a tool returns data that looks like it belongs to another company, stop and tell the operator: the key may belong to another account. Don't use the data. They should check which account the key belongs to in the sending tool and, if it isn't this company's, revoke it and store the right one with `gtm key <company-id>` in a terminal.
 
 ## When things fail

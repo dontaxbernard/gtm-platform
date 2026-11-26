@@ -218,7 +218,7 @@ Checked against code.claude.com/docs/en/plugins, /plugin-marketplaces and the pl
 - `plugin.json` declares `engines.claude-code: >=2.1.332`.
 - `hooks/workflows.json` follows addendum A2.
 - `hooks/hooks.json` ships with an empty `hooks` object until Phase 3; skills ship as stubs until Phase 4.
-- `requirements.txt` is compiled from `requirements.in` with `uv pip compile --python-version 3.11 --generate-hashes`, and verified with `pip install --require-hashes --no-deps` on Python 3.11. Hooks stay stdlib-only; the pins serve scripts, tests and CI. Hypothesis (property tests) and SciPy with NumPy (the answer key for the stats math) are test-only: nothing in `gtm/` or `hooks/` imports them, and `tests/test_prop_support.py` fails if anything does. SciPy is held at the newest release that still supports Python 3.11 (1.17.x), so one pin serves 3.11 to 3.13.
+- `requirements.txt` is compiled from `requirements.in` with `uv pip compile --python-version 3.11 --generate-hashes`, and verified with `pip install --require-hashes --no-deps` on Python 3.11. Hooks stay stdlib-only; the pins serve scripts, tests and CI. email-validator (with dnspython and idna) is the one runtime library added for `gtm leads check`; only `gtm/leads.py` imports it, so other commands run without it. Hypothesis (property tests) and SciPy with NumPy (the answer key for the stats math) are test-only: nothing in `gtm/` or `hooks/` imports them, and `tests/test_prop_support.py` fails if anything does. SciPy is held at the newest release that still supports Python 3.11 (1.17.x), so one pin serves 3.11 to 3.13.
 - CI pins every third-party action to a full commit SHA (tag in a trailing comment) and uses `contents: read` except for the release job.
 
 ### Deviations
