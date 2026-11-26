@@ -520,6 +520,9 @@ def validate_shared(ctx: _Ctx) -> None:
             entries.append((path, pb))
     _check_unique_ids(ctx, entries)
     files = iter_text_files(root)
+    for path in files:
+        if "TODO(review)" in path.read_text(encoding="utf-8", errors="replace"):
+            ctx.add(path, "review", "unfinished weekly-review text: replace every TODO(review)")
     _scan_pii_and_secrets(ctx, files)
     _scan_identity(ctx, files, ctx.denylist)
     _check_index(ctx)

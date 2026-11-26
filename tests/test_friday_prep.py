@@ -1,0 +1,397 @@
+"""The weekly review's deterministic half: report.json and applying it."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import ARMS_AB, add_snapshot, arm_counts, ts
+from test_bootstrap import COMPANIES, SALT, doc
+
+from gtm import anonymize, bootstrap, entries, friday_prep, registry
+from gtm.util import parse_ts, read_frontmatter, read_json, render_frontmatter
+from gtm.validation import validate_repo
+
+TODAY = date(2026, 12, 4)
+START = parse_ts("2026-11-10T17:00:00Z")
+MEDIUM_WIN = ((1170, 14), (1150, 23))
+HIGH_WIN = ((2000, 20), (2000, 48))
+MEDIUM_LOSS = ((1150, 23), (1170, 9))
+HIGH_LOSS = ((2000, 48), (2000, 20))
+
+
+@pytest.fixture(autouse=True)
+def _git_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var, value in (
+        ("GIT_AUTHOR_NAME", "Test"),
+        ("GIT_COMMITTER_NAME", "Test"),
+        ("GIT_AUTHOR_EMAIL", "test@noreply.test"),
+        ("GIT_COMMITTER_EMAIL", "test@noreply.test"),
+    ):
+        monkeypatch.setenv(var, value)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+
+
+def ref(cid: str) -> str:
+    return anonymize.client_ref(cid, SALT)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    """Three companies; Northwind and Ledgerly (fintech) share lessons, Carewell (healthtech) doesn't yet."""
+    review = bootstrap.create_review(tmp_path / "gtm-review")
+    bootstrap.create_shared(review / "shared")
+    for cid in COMPANIES:
+        bootstrap.create_client(review / "clients" / f"gtm-client-{cid}", doc(cid), shared_src=review / "shared")
+        bootstrap.register(
+            review, doc(cid), repo=f"example-org/gtm-client-{cid}", salt=SALT, share_lessons=cid != "carewell-clinics"
+        )
+    return review
+
+
+def experiment(
+    home: Path,
+    cid: str,
+    counts: tuple[tuple[int, int], tuple[int, int]],
+    *,
+    slug: str = "question-subjects",
+    keys: tuple[str, ...] = ("subject_line.question",),
+    lessons: tuple[str, ...] = (),
+    start: datetime = START,
+    conclude: bool = True,
+    root: Path | None = None,
+) -> str:
+    repo = entries.ClientRepo(root or home / "clients" / f"gtm-client-{cid}")
+    path = entries.plan(
+        repo,
+        slug=slug,
+        hypothesis="Question subjects lift positive replies for technical buyers.",
+        arms=ARMS_AB,
+        pattern_keys=list(keys),
+        lessons_applied=list(lessons),
+        now=start,
+    )
+    dec_id = read_frontmatter(path)[0]["id"]
+    entries.lock(repo, dec_id, start)
+    a, b = counts
+    snap = add_snapshot(
+        repo.root,
+        {"arm-a": arm_counts(*a), "arm-b": arm_counts(*b)},
+        ts(8, start),
+        campaign_ref=f"camp-{slug[:6]}{int(start.timestamp()) % 1000}",
+    )
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "arm-a"), "B": (snap["id"], "arm-b")})
+    if conclude:
+        entries.conclude(repo, dec_id, ts(8, start))
+    return str(dec_id)
+
+
+def report(home: Path, today: date = TODAY) -> dict[str, Any]:
+    out = friday_prep.build_report(home, today)
+    # Deterministic: the same inputs give the same bytes.
+    assert friday_prep.render_report(out) == friday_prep.render_report(friday_prep.build_report(home, today))
+    return out
+
+
+def group(rep: dict[str, Any], keys: str = "subject_line.question", polarity: str = "positive") -> dict[str, Any]:
+    return next(g for g in rep["groups"] if g["key"] == f"email|{keys}|{polarity}")
+
+
+def test_empty_week_is_a_noop_and_writes_the_noop_log(home: Path) -> None:
+    rep = report(home)
+    assert rep["noop"] and rep["groups"] == [] and rep["skipped_clients"] == 1
+    assert rep["contributing_clients"] == sorted([ref("northwind-pay"), ref("ledgerly")])
+    assert rep["version_bump"]["level"] is None
+    done = friday_prep.apply(home, rep, TODAY)
+    assert done.review_log == "shared/review-log/2026-12-04.md"
+    assert "nothing to review" in (home / done.review_log).read_text()
+    assert friday_prep.last_review(home / "shared") == "2026-12-04"
+
+
+def test_two_fintech_wins_promote_to_a_segment_lesson(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    experiment(home, "carewell-clinics", MEDIUM_WIN)  # opted out: not read
+    rep = report(home)
+    g = group(rep)
+    assert g["verdict"] == "promote_segment" and g["client_count"] == 2 and g["verticals"] == ["fintech"]
+    assert {ev["client_ref"] for ev in g["evidence"]} == {ref("northwind-pay"), ref("ledgerly")}
+    assert g["applies_to"]["verticals"] == ["fintech"] and g["new_evidence"] == 2
+    assert rep["version_bump"]["level"] == "MINOR" and not rep["noop"]
+    text = friday_prep.render_report(rep)
+    for name in ("Northwind", "Ledgerly", "Carewell", "northwind", "ledgerly", "carewell"):
+        assert name not in text
+
+    done = friday_prep.apply(home, rep, TODAY)
+    assert done.written == [g["entry_path"]]
+    data, _ = read_frontmatter(home / g["entry_path"])
+    assert data["status"] == "active" and data["scope"] == "segment" and data["confidence"] == "medium"
+    assert data["effect_range_relative"] == g["effect_range_relative"]
+    assert data["mechanism"].startswith("TODO(review)")
+    # Validation fails until the reviewer writes the text.
+    problems = [i.message for i in validate_repo(home / "shared")]
+    assert any("TODO(review)" in p for p in problems)
+    finish(home / g["entry_path"])
+    assert validate_repo(home / "shared") == []
+
+    # Next week, the same evidence is already in the lesson: nothing new.
+    again = report(home, date(2026, 12, 11))
+    assert group(again)["new_evidence"] == 0 and group(again)["existing_entry"] == data["id"]
+
+
+def finish(path: Path) -> None:
+    data, body = read_frontmatter(path)
+    data["title"] = "Question subjects for technical buyers"
+    data["mechanism"] = "A question invites {{persona}} to answer from their own context."
+    data["how_to_apply"] = "Phrase the subject as a question about {{trigger_event}}."
+    data["boundary"] = "Untested outside fintech engineering buyers."
+    path.write_text(render_frontmatter(data, body))
+    from gtm import index as gindex
+
+    gindex.write_index(path.parents[1])
+
+
+def test_three_companies_in_two_verticals_promote_universal(home: Path) -> None:
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    for cid in COMPANIES:
+        experiment(home, cid, MEDIUM_WIN)
+    g = group(report(home))
+    assert g["verdict"] == "promote_universal" and g["vertical_count"] == 2 and g["client_count"] == 3
+
+
+def test_one_company_is_a_candidate_and_a_loss_is_an_anti_pattern(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_LOSS, slug="trial-offer", keys=("offer.trial",))
+    rep = report(home)
+    win, loss = group(rep), group(rep, "offer.trial", "negative")
+    assert (win["verdict"], win["reason"]) == ("candidate", "single_client")
+    assert loss["verdict"] == "candidate" and loss["entry_path"].startswith("shared/anti-patterns/anti-")
+    assert rep["version_bump"]["level"] == "PATCH"
+    friday_prep.apply(home, rep, TODAY)
+    anti, _ = read_frontmatter(home / loss["entry_path"])
+    assert anti["polarity"] == "negative" and anti["status"] == "candidate"
+
+
+def test_high_confidence_contradiction_rejects_and_deprecates(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    finish(home / group(rep)["entry_path"])
+    lesson_id = group(rep)["entry_path"].split("/")[-1][:-3]
+    experiment(home, "ledgerly", HIGH_LOSS, slug="question-again", start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2026, 12, 11))
+    win = group(later)
+    assert (win["verdict"], win["reason"]) == ("reject", "high_contradiction")
+    dep = next(d for d in later["deprecations"] if d["lesson_id"] == lesson_id)
+    assert dep["contradicted_by"] and "high-confidence" in dep["reason"]
+    done = friday_prep.apply(home, later, date(2026, 12, 11), mode="loop")
+    assert done.deprecated == [lesson_id] and done.written == []
+    data, _ = read_frontmatter(home / group(rep)["entry_path"])
+    assert data["status"] == "deprecated" and data["contradicted_by"] == dep["contradicted_by"]
+
+
+def test_efficacy_and_review_dates(home: Path) -> None:
+    shared = home / "shared"
+    config = read_json(shared / "config" / "gtm.json")
+    config["efficacy_min_applications"] = 2
+    (shared / "config" / "gtm.json").write_text(json.dumps(config))
+    lesson_id = "les-20261001-question-subjects-ab12"
+    lesson = {
+        "schema_version": 1,
+        "id": lesson_id,
+        "title": "Seeded lesson",
+        "status": "active",
+        "scope": "segment",
+        "polarity": "positive",
+        "channel": "email",
+        "applies_to": {"verticals": ["fintech"]},
+        "pattern_keys": ["angle.trigger_event"],
+        "confidence": "medium",
+        "validation_level": "leading",
+        "evidence": [],
+        "mechanism": "A seeded mechanism for {{persona}} buyers.",
+        "how_to_apply": "Seeded steps.",
+        "boundary": "Seeded boundary.",
+        "efficacy": {"applications": 0, "wins_when_applied": 0, "baseline_win_rate": None, "status": "unmeasured"},
+        "first_promoted": "2026-10-01",
+        "last_validated": "2026-10-01",
+        "review_by": "2026-11-30",
+    }
+    (shared / "lessons" / f"{lesson_id}.md").write_text(render_frontmatter(lesson, "\n"))
+    # Applied twice, lost both times; the comparable tests without it won.
+    for i, cid in enumerate(("northwind-pay", "ledgerly")):
+        experiment(home, cid, MEDIUM_LOSS, slug=f"applied-{i}", keys=("offer.trial",), lessons=(lesson_id,))
+        experiment(home, cid, HIGH_WIN, slug=f"baseline-{i}", keys=("offer.benchmark",))
+    rep = report(home)
+    row = next(r for r in rep["efficacy"] if r["lesson_id"] == lesson_id)
+    assert row["status"] == "hurting" and row["proposal"] == "deprecate" and row["applications"] == 2
+    due = next(d for d in rep["due_for_review"] if d["lesson_id"] == lesson_id)
+    assert due == {"lesson_id": lesson_id, "review_by": "2026-11-30", "supported": False, "reason": "no_new_evidence"}
+    done = friday_prep.apply(home, rep, TODAY, mode="loop")
+    assert lesson_id in done.efficacy_updated and done.deprecated == [lesson_id] and done.refreshed == []
+    data, _ = read_frontmatter(shared / "lessons" / f"{lesson_id}.md")
+    assert data["status"] == "deprecated" and data["efficacy"]["status"] == "hurting"
+    assert "efficacy hurting" in data["deprecation_reason"]
+    ops = rep["ops_metrics"]
+    assert ops["experiments"]["concluded"] == 4 and ops["win_rate"] == 0.5 and ops["prereg_violations"] == 0
+
+
+def test_supported_lesson_gets_a_new_review_date(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    path = home / group(rep)["entry_path"]
+    finish(path)
+    data, body = read_frontmatter(path)
+    data["review_by"] = "2026-12-01"
+    path.write_text(render_frontmatter(data, body))
+    experiment(home, "ledgerly", MEDIUM_WIN, slug="question-repeat", start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2027, 1, 8))
+    due = next(d for d in later["due_for_review"] if d["lesson_id"] == data["id"])
+    assert due["supported"] and due["reason"] == "new_evidence"
+    friday_prep.apply(home, later, date(2027, 1, 8), mode="loop")
+    assert read_frontmatter(path)[0]["review_by"] == "2027-04-08"
+    # The loop never adds evidence: that waits for the operator's review.
+    assert len(read_frontmatter(path)[0]["evidence"]) == 2
+
+
+def test_banned_guardrail_and_manual_reasons() -> None:
+    promo = {"min_clients_segment": 2, "min_confidence": "medium"}
+    ev = {
+        "client_ref": "c-00000001",
+        "decision_id": "d",
+        "relative_lift": 0.4,
+        "confidence": "medium",
+        "outcome": "win",
+    }
+    banned = {"subject_line.fake_reply": "deceptive"}
+    assert friday_prep.verdict_for([ev], [], "positive", ["subject_line.fake_reply"], promo, banned, None)[1] == (
+        "banned_pattern"
+    )
+    assert friday_prep.verdict_for([{**ev, "guardrails_ok": False}], [], "positive", ["a.b"], promo, {}, None)[1] == (
+        "guardrail_failures"
+    )
+    manual = {**ev, "confidence": "low", "provenance": "manual", "verified": False}
+    assert friday_prep.verdict_for([manual], [], "positive", ["a.b"], promo, {}, None)[:2] == (
+        "reject",
+        "manual_unverified",
+    )
+    assert friday_prep.verdict_for([{**ev, "confidence": "low"}], [], "positive", ["a.b"], promo, {}, None)[1] == (
+        "below_min_confidence"
+    )
+
+
+def test_missing_workspace_and_cli(home: Path, tmp_path: Path, capsys: Any) -> None:
+    out = tmp_path / "report.json"
+    assert friday_prep.main(["--workspace", str(home), "--out", str(out), "--now", "2026-12-04T21:00:00Z"]) == 0
+    assert json.loads(capsys.readouterr().out)["noop"] is True
+    assert friday_prep.main(["--workspace", str(home), "--apply", str(out), "--now", "2026-12-04T21:00:00Z"]) == 0
+    assert '"review_log": "shared/review-log/2026-12-04.md"' in capsys.readouterr().out
+    out.write_text('{"schema_version": 99}')
+    assert friday_prep.main(["--workspace", str(home), "--apply", str(out)]) == 1
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    import shutil
+
+    shutil.rmtree(home / "clients" / "gtm-client-carewell-clinics")
+    assert friday_prep.main(["--workspace", str(home), "--out", str(out)]) == 1
+    assert "workspace is not under" in capsys.readouterr().err
+    assert friday_prep.main(["--workspace", str(tmp_path / "nowhere"), "--out", str(out)]) == 1
+
+
+def test_candidate_becomes_active_when_a_second_company_agrees(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    first = report(home)
+    friday_prep.apply(home, first, TODAY)
+    path = home / group(first)["entry_path"]
+    finish(path)
+    assert read_frontmatter(path)[0]["status"] == "candidate"
+    experiment(home, "ledgerly", MEDIUM_WIN, start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2026, 12, 11))
+    g = group(later)
+    assert g["existing_entry"] == path.stem and g["verdict"] == "promote_segment" and g["new_evidence"] == 1
+    friday_prep.apply(home, later, date(2026, 12, 11))
+    data, _ = read_frontmatter(path)
+    assert data["status"] == "active" and len(data["evidence"]) == 2 and data["first_promoted"] == "2026-12-11"
+    assert data["title"] == "Question subjects for technical buyers"  # the reviewer's text is kept
+
+
+def test_winning_playbook_is_drafted_anonymized(home: Path) -> None:
+    from test_sending_connector import ATTESTED, SEQUENCE
+
+    from gtm.connectors import sending
+    from gtm.util import dump_yaml, load_yaml
+
+    dec = experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    seq = {**SEQUENCE, "steps": [{**SEQUENCE["steps"][0], "variants": [
+        {"id": "a", "subject": "Northwind {{first_name}}?", "body": "Hi {{first_name}}, Northwind Pay here."}]}]}  # fmt: skip
+    pb, bodies = sending.build_playbook(
+        seq, slug="question-opener", title="Northwind question opener", today=TODAY, compliance=ATTESTED,
+        playbook_id="pb-20261204-question-opener-ab12", pattern_keys=["subject_line.question"],
+    )  # fmt: skip
+    pb["source"]["decision_refs"] = [dec]
+    (ws / "playbooks" / "email").mkdir(parents=True, exist_ok=True)
+    (ws / "playbooks" / "email" / f"{pb['id']}.yaml").write_text(dump_yaml(pb))
+    for rel, text in bodies.items():
+        (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws / rel).write_text(text)
+    rep = report(home)
+    assert rep["playbooks"] == [
+        {
+            "decision_id": dec,
+            "client_ref": ref("northwind-pay"),
+            "source_path": f"clients/gtm-client-northwind-pay/playbooks/email/{pb['id']}.yaml",
+            "draft_path": f"shared/playbooks/email/{pb['id']}.yaml",
+        }
+    ]
+    done = friday_prep.apply(home, rep, TODAY)
+    assert done.playbooks == [f"shared/playbooks/email/{pb['id']}.yaml"]
+    text = (home / done.playbooks[0]).read_text()
+    assert "Northwind" not in text and "{{company}}" in text and "TODO(review)" in text
+    shared_pb = load_yaml(text)
+    assert shared_pb["source"]["client_refs"] == [ref("northwind-pay")] and "campaign_ref" not in shared_pb["source"]
+    # Already drafted: not listed again.
+    assert report(home)["playbooks"] == []
+
+
+def test_guard_counts_come_from_the_audit_of_contributing_companies(home: Path, tmp_path: Path) -> None:
+    audit = tmp_path / "audit"
+    audit.mkdir()
+    rows = [
+        {"client_ref": ref("northwind-pay"), "decision": "deny", "rule": "G4"},
+        {"client_ref": ref("northwind-pay"), "decision": "ask", "rule": "G10"},
+        {"client_ref": ref("carewell-clinics"), "decision": "deny", "rule": "G4"},  # opted out
+    ]
+    (audit / "2026-12.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+    data = tmp_path / "plugin-data"
+    (data / "workflow").mkdir(parents=True)
+    (data / "workflow" / "x.json").write_text(json.dumps({"suggested": {"pull": True, "plan": False}}))
+    (data / "workflow" / "bad.json").write_text("{")
+    ops = friday_prep.build_report(home, TODAY, audit=audit, plugin_data=data)["ops_metrics"]
+    assert ops["guard"] == {"deny": {"G4": 1}, "ask": {"G10": 1}} and ops["crystallize_suggestions"] == 1
+
+
+def test_apply_rejects_unknown_mode(home: Path) -> None:
+    with pytest.raises(friday_prep.PrepError):
+        friday_prep.apply(home, {}, TODAY, mode="auto")
+    assert friday_prep.workspace_dir(home, "ghost") is None
+
+
+def test_release_marks_new_lessons(home: Path) -> None:
+    from gtm import release
+
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    path = home / group(rep)["entry_path"]
+    finish(path)
+    version = release.release(home / "shared", "minor", ["Weekly review."], TODAY)
+    assert read_frontmatter(path)[0]["released_in"] == f"v{version}"
+    release.release(home / "shared", "patch", ["Again."], TODAY)
+    assert read_frontmatter(path)[0]["released_in"] == f"v{version}"  # set once

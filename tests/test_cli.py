@@ -222,8 +222,20 @@ def registry_entry(env: dict[str, str], cid: str) -> dict[str, object]:
     return entry
 
 
+_TEST_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@noreply.test",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@noreply.test",
+}
+
+
 def git_out(path: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True, check=True).stdout.strip()
+    # CI runners have no git identity, so commits made by the tests bring their own.
+    git_env = {**os.environ, **_TEST_GIT_IDENTITY}
+    return subprocess.run(
+        ["git", *args], cwd=path, env=git_env, capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 def test_setup_is_idempotent(env: dict[str, str]) -> None:

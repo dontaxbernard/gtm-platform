@@ -47,6 +47,16 @@ Useful later:
 - `gtm sync acme` updates the workspace's copy of your shared brain to the newest release.
 - `gtm status acme` shows open experiments and lesson warnings.
 
+## Every week
+
+- **Turn on the automated jobs once**: `gtm schedule`. Every Friday, an hour before the review time in your shared brain's config (so 12:00 with the default 13:00, on your computer's clock), `gtm loop` runs two things, and nothing else is automated:
+  - the **learning loop**: it updates how well each lesson works when applied, retires lessons that are hurting results or that strong new evidence contradicts, moves review dates for lessons that still hold, checks the result the same way `gtm release` does, and releases it as a patch of your shared brain. It never adds or publishes a lesson: new lessons wait for your review and your `gtm release`. While a review is open or waiting for `--accept`, or a reviewed change hasn't been released yet, it leaves the shared brain alone and says so in its log.
+  - the **Friday digest**: a page in each company's own workspace (`digests/<date>.md`) saying which experiments are running and which are ready to conclude, what concluded, which lessons in use were retired, and whether the workspace needs `gtm sync`. It never shows the results of a running experiment.
+
+  Each run is one commit per repository, and nothing is pushed anywhere: the results stay on your computer until you push. The log (`~/gtm/logs/loop.log`) lists what each company's digest asks of you, using company codes instead of names, and ends with the exact `gtm undo <run>` command that takes the run back. `gtm loop` runs it now; `gtm schedule --show` and `--remove` check or stop it. If your computer is asleep at that time, a Mac runs the job when it wakes; Linux skips it until the next week (run `gtm loop` by hand).
+- **Review new lessons**: `gtm review`. It copies only the companies that allow lesson sharing (read-only, committed files only) into a review folder, opens Claude Code there to write up what the numbers support, and brings the result back as a branch of your shared brain. Read it (the command prints how), then `gtm review --accept` and `gtm release`, which picks the right version number itself (a minor release when new lessons are published, otherwise a patch). If you stop halfway, `gtm review --resume` picks it up; typing plain `gtm review` again never throws the unfinished work away (`gtm review --fresh` does, after asking).
+- **Optional, on GitHub**: if you back up your shared brain to a **private** GitHub repository, [templates/github/shared-brain-digest.yml](../templates/github/shared-brain-digest.yml) opens a weekly summary issue there, written by Claude from the brain's anonymized files. It reads what you last pushed, so push after each release. The file lists the steps to turn it on, including adding an `ANTHROPIC_API_KEY` secret.
+
 ## When you leave a company
 
 ```

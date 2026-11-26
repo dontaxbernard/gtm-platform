@@ -52,6 +52,16 @@ Usage: gtm <command> [args]
   offboard <company-id>   Leaving a company: withdraws its lessons from your shared brain, deletes its
                           key and your local copy of its data, and prints a removal receipt
   sync [company-id]       Update the workspace's copy of your shared brain to the latest release
+  review                  The weekly review: opens Claude Code over the companies that share lessons
+                          (read-only copies), then brings its proposed changes back as a branch of
+                          your shared brain; --accept merges it once you've read it
+  release [patch|minor|major]
+                          Validate your shared brain and tag a release (--note TEXT for the changelog)
+  loop                    Run the automated weekly jobs now: the learning loop (lesson efficacy and
+                          retirements in your shared brain) and each company's Friday digest
+                          (--digest-only skips the learning loop)
+  undo [run-id]           Revert the last automated run (or the one named), one commit per repository
+  schedule                Run gtm loop every week at the review day and time (--show, --remove)
   status [company-id]     Active company, open experiments, shared-brain version gap, lesson warnings
   validate [dir]          validate.py + build_index.py --check + scan_leaks.py (+ tests in gtm-platform)
   setup                   Create your personal home and shared brain (onboard runs it when needed)
@@ -66,6 +76,7 @@ connect options: --header NAME (default Authorization)  --scheme WORD|none (defa
                  --read-tool NAME (repeatable: runs without asking; list only tools that never change anything)
                  --metrics-tool NAME (repeatable: a campaign-report tool; also counts as a read tool)
 offboard options: --keep-lessons (only for companies that opted in to sharing)  --yes
+review options:  --accept [--date YYYY-MM-DD]  --resume (reopen an unfinished review)  --keep
 
 Environment:
   GTM_HOME            Root of your local GTM files (default ~/gtm)
@@ -518,7 +529,7 @@ cmd_offboard() {
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
   local dir plan; dir="$(client_dir "$id")"
-  plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir")" || exit 1
+  plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --review-session "$GTM_HOME/review-session")" || exit 1
   local name status share secret_ref warnings
   name="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["display_name"])')"
   status="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
@@ -527,7 +538,7 @@ cmd_offboard() {
   warnings="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["warnings"]))')"
   local live
   live="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(", ".join(map(str, json.load(sys.stdin)["live_sessions"])))')"
-  [[ -z "$live" ]] || die "Claude Code is still running inside $dir (process $live); quit every Claude Code session in that folder, then run gtm offboard again. Nothing was changed."
+  [[ -z "$live" ]] || die "Claude Code is still running inside $dir or the weekly review workspace (process $live); quit those Claude Code sessions, then run gtm offboard again. Nothing was changed."
   [[ -z "$keep" || -n "$share" ]] || die "$name never opted in to sharing lessons, so they can't be kept; run without --keep-lessons"
   [[ "$status" != inactive ]] || warn "$name is already offboarded; running again re-checks and cleans up"
 
@@ -568,9 +579,135 @@ cmd_offboard() {
     *) key_status=manual ;;
   esac
   local -a run=(run --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --key-status "$key_status"
-                --plugin-data "$PLUGIN_DATA")
+                --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session")
   [[ -z "$keep" ]] || run+=(--keep-lessons)
   python3 "$SCRIPTS/offboard_company.py" "${run[@]}" || die "offboarding did not finish; fix the error above and run it again"
+}
+
+# --------------------------------------------------------------------------- #
+# weekly review / release / automated jobs
+# --------------------------------------------------------------------------- #
+REVIEW_SESSION="$GTM_HOME/review-session"
+
+json_get() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v in (None, False) else ("true" if v is True else v))' "$1"; }
+
+cmd_review() {
+  local accept="" date="" resume="" keep="" fresh=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --accept) accept=1; shift ;;
+      --date) date="${2:?--date needs YYYY-MM-DD}"; shift 2 ;;
+      --resume) resume=1; shift ;;
+      --keep) keep=1; shift ;;
+      --fresh) fresh=1; shift ;;
+      *) die "usage: gtm review [--accept [--date YYYY-MM-DD]] [--resume | --fresh] [--keep]" ;;
+    esac
+  done
+  [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (run gtm setup)"
+  if [[ -n "$accept" ]]; then
+    local -a acc=(accept --review "$REVIEW_DIR")
+    [[ -z "$date" ]] || acc+=(--date "$date")
+    python3 "$SCRIPTS/review_session.py" "${acc[@]}" >/dev/null || exit 1
+    info "merged into your shared brain; publish it with: gtm release"
+    return 0
+  fi
+  local out noop branch
+  if [[ -n "$resume" ]]; then
+    [[ -d "$REVIEW_SESSION/shared" ]] || die "no unfinished review at $REVIEW_SESSION; run gtm review"
+    branch="$(git -C "$REVIEW_SESSION/shared" rev-parse --abbrev-ref HEAD)"; noop=""
+  else
+    local -a prep=(prepare --review "$REVIEW_DIR" --dest "$REVIEW_SESSION" --clients "$CLIENTS_DIR")
+    if [[ -n "$fresh" ]]; then
+      confirm "Throw away the unfinished review in $REVIEW_SESSION and start again? [y/N]" n || die "nothing was changed; continue it with: gtm review --resume"
+      prep+=(--fresh)
+    fi
+    out="$(python3 "$SCRIPTS/review_session.py" "${prep[@]}")" || exit 1
+    noop="$(printf '%s' "$out" | json_get noop)"
+    branch="$(printf '%s' "$out" | json_get branch)"
+    info "review workspace: $REVIEW_SESSION ($(printf '%s' "$out" | json_get companies) companies sharing lessons; $(printf '%s' "$out" | json_get skipped) not sharing, left out)"
+  fi
+  if [[ -n "$noop" ]]; then
+    info "nothing new to review this week; the no-op review log is on $branch"
+  else
+    info "opening Claude Code in review mode (no sending-tool key, no company copies are writable)"
+    ( cd "$REVIEW_SESSION" && unset GTM_SENDING_KEY GTM_CLIENT GTM_REF_SALT \
+        && GTM_MODE=review GTM_OPERATOR="$(operator_handle)" "$CLAUDE_BIN" "/gtm:friday-review" ) \
+      || warn "Claude Code exited with an error"
+  fi
+  local rc=0
+  out="$(python3 "$SCRIPTS/review_session.py" collect --review "$REVIEW_DIR" --dest "$REVIEW_SESSION" --date "${branch#friday-review/}")" || rc=$?
+  [[ $rc -eq 0 || $rc -eq 3 ]] || exit 1
+  printf '%s\n' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["changes"] or "(no changes)"); [print("problem: " + p) for p in d["problems"]]' >&2
+  if [[ $rc -eq 3 ]]; then
+    warn "the review isn't finished: fix the problems above with gtm review --resume (your work is kept in $REVIEW_SESSION)"
+    return 1
+  fi
+  [[ -n "$keep" ]] || python3 "$SCRIPTS/review_session.py" clean --review "$REVIEW_DIR" --dest "$REVIEW_SESSION" >/dev/null
+  info "the review is on branch $branch of your shared brain. Read it: git -C $SHARED_DIR diff HEAD...$branch"
+  info "then: gtm review --accept, and gtm release"
+}
+
+cmd_release() {
+  local part="auto"
+  local -a notes=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      patch|minor|major) part="$1"; shift ;;
+      --note) notes+=(--note "${2:?--note needs text}"); shift 2 ;;
+      *) die "usage: gtm release [patch|minor|major] [--note TEXT]   (no part: minor if new lessons are published, else patch)" ;;
+    esac
+  done
+  local out
+  out="$(python3 "$SCRIPTS/release_shared.py" "$part" --shared "$SHARED_DIR" --registry "$REVIEW_DIR/registry/clients.json" ${notes[@]+"${notes[@]}"})" || exit 1
+  info "released shared brain $(printf '%s' "$out" | json_get tag) ($(printf '%s' "$out" | json_get part) release); update each company with: gtm sync <company-id>"
+}
+
+cmd_loop() {
+  local action=run
+  case "${1:-}" in
+    "") ;;
+    --digest-only) action=digest ;;
+    *) die "usage: gtm loop [--digest-only]" ;;
+  esac
+  [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (run gtm setup)"
+  python3 "$SCRIPTS/learning_loop.py" "$action" --review "$REVIEW_DIR" --clients "$CLIENTS_DIR" --review-session "$REVIEW_SESSION"
+}
+
+cmd_undo() {
+  local run_id="" yes=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --yes|-y) yes=1; shift ;;
+      -*) die "usage: gtm undo [run-id] [--yes]" ;;
+      *) run_id="$1"; shift ;;
+    esac
+  done
+  if [[ -z "$yes" ]]; then
+    confirm "Revert the ${run_id:-latest} automated run in every repository it changed? [y/N]" n || die "nothing was changed"
+  fi
+  local -a args=(undo --review "$REVIEW_DIR" --clients "$CLIENTS_DIR")
+  [[ -z "$run_id" ]] || args+=(--run-id "$run_id")
+  python3 "$SCRIPTS/learning_loop.py" "${args[@]}"
+}
+
+cmd_schedule() {
+  local action=install yes=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --show) action=show; shift ;;
+      --remove) action=remove; shift ;;
+      --yes|-y) yes=1; shift ;;
+      *) die "usage: gtm schedule [--show | --remove] [--yes]" ;;
+    esac
+  done
+  if [[ "$action" == install ]]; then
+    [[ -f "$SHARED_DIR/config/gtm.json" ]] || die "no shared brain at $SHARED_DIR (run gtm setup)"
+    printf 'Every week, gtm loop will update lesson efficacy and retire lessons that stopped working in your\nshared brain (released as a patch), and write each company'"'"'s Friday digest into its own workspace.\nIt never adds lessons, never contacts a sending tool, and every run can be undone with gtm undo.\n' >&2
+    if [[ -z "$yes" ]]; then confirm "Schedule it? [y/N]" n || die "nothing was changed"; fi
+    python3 "$SCRIPTS/schedule.py" install --gtm "$GTM_ROOT/cli/gtm" --gtm-home "$GTM_HOME" --shared "$SHARED_DIR"
+  else
+    python3 "$SCRIPTS/schedule.py" "$action"
+  fi
 }
 
 # --------------------------------------------------------------------------- #
@@ -618,6 +755,11 @@ case "${1:-help}" in
   connect) shift; cmd_connect "$@" ;;
   offboard) shift; cmd_offboard "$@" ;;
   sync) shift; cmd_sync "$@" ;;
+  review) shift; cmd_review "$@" ;;
+  release) shift; cmd_release "$@" ;;
+  loop) shift; cmd_loop "$@" ;;
+  undo) shift; cmd_undo "$@" ;;
+  schedule) shift; cmd_schedule "$@" ;;
   status) shift; cmd_status "$@" ;;
   validate) shift; cmd_validate "$@" ;;
   setup) shift; [[ $# -eq 0 ]] || die "usage: gtm setup"; cmd_setup ;;

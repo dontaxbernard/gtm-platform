@@ -221,7 +221,9 @@ SHARED_EVIDENCE_DIRS = ("lessons", "patterns", "anti-patterns", "playbooks")
 KEYCHAIN_PREFIX = "gtm-sending-"  # same as cli/gtm and gtm.bootstrap
 
 
-def plan_company(review: Path, client_id: str, workspace: Path | None = None) -> dict[str, Any]:
+def plan_company(
+    review: Path, client_id: str, workspace: Path | None = None, review_session: Path | None = None
+) -> dict[str, Any]:
     entry = registry.get(review, client_id)
     if entry is None:
         raise OffboardError(f"'{client_id}' is not in {registry.path_for(review)}")
@@ -243,7 +245,10 @@ def plan_company(review: Path, client_id: str, workspace: Path | None = None) ->
         "workspace_exists": bool(workspace and workspace.exists()),
         "warnings": workspace_warnings(workspace) if workspace else [],
         # Claude Code sessions running inside the workspace would write their transcript back.
-        "live_sessions": claude_history.sessions_in(workspace) if workspace else [],
+        "live_sessions": sorted(
+            set(claude_history.sessions_in(workspace) if workspace else [])
+            | set(claude_history.sessions_in(review_session) if review_session else [])
+        ),
     }
 
 
@@ -330,11 +335,12 @@ def offboard_company(
     keep_lessons: bool = False,
     key_status: str = "not-applicable",
     plugin_data: Path | None = None,
+    review_session: Path | None = None,
     today: date | None = None,
 ) -> dict[str, Any]:
     """Withdraw the company's evidence (default), delete local copies, deactivate it, and return a receipt."""
     today = today or utcnow().date()
-    plan = plan_company(review, client_id, workspace)
+    plan = plan_company(review, client_id, workspace, review_session)
     entry = registry.get(review, client_id) or {}
     ref = plan["client_ref"]
     if keep_lessons and not plan["share_lessons"]:
@@ -390,6 +396,20 @@ def offboard_company(
     if workspace is not None and workspace.exists():
         shutil.rmtree(workspace)
         workspace_deleted = True
+    # The weekly review's workspace holds copies of the companies that share lessons, and its Claude Code
+    # history holds what those sessions read.
+    review_copy = False
+    review_history = claude_history.HistoryRemoval()
+    if review_session is not None:
+        copy = review_session / "clients" / f"gtm-client-{client_id}"
+        if copy.exists():
+            from gtm.review import remove_session
+
+            remove_session(copy)
+            (review_session / "report.json").unlink(missing_ok=True)
+            review_copy = True
+        if review_copy or plan["share_lessons"]:
+            review_history = claude_history.remove(review_session)
     state_removed = 0
     audit_removed = 0
     if plugin_data is not None:
@@ -432,6 +452,8 @@ def offboard_company(
         "claude_settings_skipped": history.config_skipped,
         "claude_settings_error": history.config_error,
         "claude_config_dir": claude_history.config_dir().as_posix(),
+        "review_copy_removed": review_copy,
+        "review_sessions_removed": review_history.sessions,
         "claude_config_file": claude_history.config_file().as_posix(),
         "sending_key": key_status,
         "registry_status": "inactive",
@@ -472,6 +494,14 @@ def _history_text(r: dict[str, Any]) -> str:
     return text
 
 
+def _review_text(r: dict[str, Any]) -> str:
+    parts = ["the company's copy deleted" if r.get("review_copy_removed") else "held no copy of the company"]
+    n = int(r.get("review_sessions_removed") or 0)
+    if n:
+        parts.append(f"{_count(n, 'review session transcript')} deleted")
+    return "; ".join(parts)
+
+
 def _history_left(r: dict[str, Any]) -> list[str]:
     """What is still on this computer after the rescan, each with what to do about it."""
     out = []
@@ -504,8 +534,8 @@ UNTOUCHED = (
     "past versions in the shared brain's git history (a random code and aggregate numbers, never the "
     "company's name), and any copy of the shared brain you pushed elsewhere before this release",
     "other companies' workspaces keep their copy of the previous shared-brain version until their next `gtm sync`",
-    "transcripts of Claude Code sessions run from your review workspace, Claude Code's shell snapshots, and "
-    "backups of its settings file",
+    "transcripts of Claude Code sessions run from your personal home (gtm-review) itself, Claude Code's shell "
+    "snapshots, and backups of its settings file",
 )
 
 
@@ -539,6 +569,7 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"- Local session state: {_count(r['plugin_state_files_removed'], 'file')} removed; "
         f"{_count(int(r.get('audit_lines_removed') or 0), 'audit log line')} removed",
         f"- Claude Code history: {_history_text(r)}",
+        f"- Weekly review workspace: {_review_text(r)}",
         "- Registry: marked inactive; the company's names stay on the blocklist so they can never be written "
         "into the shared brain",
     ]
@@ -563,10 +594,11 @@ def company_main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--keep-lessons", action="store_true")
     ap.add_argument("--key-status", choices=sorted(KEY_STATUS_TEXT), default="not-applicable")
     ap.add_argument("--plugin-data", type=Path)
+    ap.add_argument("--review-session", type=Path, help="the weekly review's workspace (gtm review)")
     args = ap.parse_args(argv)
     try:
         if args.action == "plan":
-            print(json.dumps(plan_company(args.review, args.client_id, args.workspace), indent=2))
+            print(json.dumps(plan_company(args.review, args.client_id, args.workspace, args.review_session), indent=2))
             return 0
         if args.action == "record-key":
             # Called right after the keychain item is deleted, so a run that fails later still knows.
@@ -579,6 +611,7 @@ def company_main(argv: Sequence[str] | None = None) -> int:
             keep_lessons=args.keep_lessons,
             key_status=args.key_status,
             plugin_data=args.plugin_data,
+            review_session=args.review_session,
         )
     except (OffboardError, registry.RegistryError, BootstrapError, release.ReleaseError, OSError) as exc:
         print(f"offboard: {exc}", file=sys.stderr)

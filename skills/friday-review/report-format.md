@@ -75,3 +75,11 @@ Written by `scripts/friday_prep.py --workspace <review workspace> --out report.j
 | `reject` | Listed in the log only. |
 
 Reason codes: `single_client`, `below_min_confidence`, `mixed_direction`, `high_contradiction`, `guardrail_failures`, `manual_unverified`, `heterogeneous_effect` (on a downgrade from universal to segment), `banned_pattern`.
+
+## Other fields
+
+- Each group also carries `new_evidence` (items not yet in its entry), `existing_status`, `validation_level` (the weakest across the evidence the entry is built from) and `used_decisions` (the evidence the entry is built from: for `promote_*`, only items at `min_confidence` or above). Groups are keyed by channel, the set of pattern keys and polarity (wins are `positive`, losses `negative`); inconclusive results don't form groups. Evidence already in an entry counts, even from a company no longer read.
+- `deprecations`: lessons to deprecate, each with `lesson_id`, `reason` and `contradicted_by` (high-confidence decisions pointing the other way). They come from efficacy (`hurting`) and from high-confidence contradictions.
+- `efficacy` rows also carry `baseline_tests` and `reason`.
+- `due_for_review` reasons: `new_evidence`, `efficacy_helping` (supported), `no_new_evidence`, `contradicted`.
+- The automated learning loop applies only `efficacy`, `deprecations` and supported `due_for_review` items (`friday_prep.py --apply report.json --mode loop`). New and updated lessons, candidates and playbook drafts wait for your review.
