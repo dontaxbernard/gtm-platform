@@ -42,6 +42,7 @@ SENDING_ALWAYS_DENY = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNO
 ATTESTATION_RE = re.compile(
     r"(?:sending_import\.py|gtm\.connectors\.sending)\b.*\s--(?:opt-out|physical-address|suppression)\b", re.DOTALL
 )
+AWK = re.compile(r"^(?:awk|gawk|mawk|nawk|busybox)$")
 INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|ruby|perl|deno|bun|bash|sh|zsh|dash|ksh)$")
 # Files that decide what the guard allows or how a tool's numbers are read: an edit asks the operator (G5),
 # and a shell command can't write them.
@@ -453,7 +454,16 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
                 asks.append(nested)
 
         # Leaving the workspace without a path the guard can follow (D24).
-        if (name == "cd" and (not args or args[0] in {"~", "-"})) or name in {"pushd", "popd"}:
+        assigned = {w.split("=", 1)[0] for w in seg.words if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w)}
+        if assigned & {"HOME", "CDPATH", "OLDPWD", "PWD"}:
+            return Decision(
+                DENY,
+                "G8",
+                f"Setting {', '.join(sorted(assigned & {'HOME', 'CDPATH', 'OLDPWD', 'PWD'}))} "
+                "changes where paths lead; the guard can't follow it.",
+            )
+        cd_target = next((a for a in args if a == "-" or not a.startswith("-")), None) if name == "cd" else None
+        if (name == "cd" and cd_target in {None, "", "~", "-"}) or name in {"pushd", "popd"}:
             return Decision(
                 DENY, "G8", f"'{' '.join([name, *args[:1]])}' leaves the workspace; cd to a path inside it."
             )
@@ -464,8 +474,15 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             inline = bool({"-c", "-e", "--eval", "-p"} & set(args))
             info_only = bool(args) and all(a in {"--version", "-V", "--help", "-h"} for a in args)
             reason = ""
-            if INTERPRETERS.match(name) and not inline and not info_only:
-                script = next((a for a in args if not a.startswith("-")), "")
+            if name == "find" and {"-exec", "-execdir", "-ok", "-okdir"} & set(args):
+                reason = "runs another command for each file found (find -exec)"
+            elif AWK.match(name) and ("-f" in args or any(re.search(r"[>|]|system|getline", a) for a in args)):
+                reason = "runs an awk program that writes files or runs commands"
+            elif INTERPRETERS.match(name) and not inline and not info_only:
+                rest = list(args)
+                while rest and rest[0].startswith("-") and rest[0] != "-":
+                    rest = rest[2:] if rest[0] in {"-X", "-W"} else rest[1:]
+                script = rest[0] if rest and rest[0] != "-" else ""
                 if "-m" in args or not script:
                     reason = "runs code the guard can't read (a module or code from standard input)"
                 else:

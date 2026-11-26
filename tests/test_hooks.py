@@ -603,10 +603,28 @@ def test_programs_written_into_the_workspace_ask(client_ws: Path, review_ws: Pat
         "node - < stage/w.py",
         "python3",
         "./not-yet-there.sh",
+        "find . -maxdepth 0 -exec sh -c 'echo 1' \\;",
+        "find . -name x -exec python3 - \\;",
+        "awk 'BEGIN{print 1 > \"a.json\"}'",
+        "awk -f stage/w.awk context/icp.md",
     ):
         assert decide(client_ws, "Bash", {"command": cmd})[0] == "ask", cmd
     assert decide(client_ws, "Bash", {"command": "python3 --version"}) == ("pass", "-")
-    for cmd in ("cd; cd .config/gtm; cd pulls; echo x > a.json", "cd ~ && ls", "cd - && ls", "pushd /tmp", "popd"):
+    assert decide(client_ws, "Bash", {"command": f"python3 -X utf8 -I {REPO}/scripts/validate.py ."}) == ("pass", "-")
+    assert decide(client_ws, "Bash", {"command": "awk '{print $1}' context/icp.md"}) == ("pass", "-")
+    assert decide(client_ws, "Bash", {"command": "cd decisions && ls"}) == ("pass", "-")
+    for cmd in (
+        "cd; cd .config/gtm; cd pulls; echo x > a.json",
+        "cd ~ && ls",
+        "cd - && ls",
+        "cd -P; ls",
+        "cd -- && ls",
+        "cd -L",
+        "CDPATH=/tmp cd x",
+        "HOME=/tmp ls",
+        "pushd /tmp",
+        "popd",
+    ):
         assert decide(client_ws, "Bash", {"command": cmd})[0] == "deny", cmd
     use(review_ws)
     assert decide(review_ws, "Bash", {"command": "python3 stage/w.py"})[0] == "deny"
