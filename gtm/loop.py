@@ -171,7 +171,7 @@ def _last_digest(root: Path, before: date | None = None) -> str | None:
         sorted(
             p.stem
             for p in folder.glob("*.md")
-            if re.match(r"^\d{4}-\d{2}-\d{2}$", p.stem) and (before is None or p.stem < before.isoformat())
+            if re.match(r"^\d{4}-\d{2}-\d{2}\Z", p.stem) and (before is None or p.stem < before.isoformat())
         )
         if folder.is_dir()
         else []

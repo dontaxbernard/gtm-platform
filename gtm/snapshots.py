@@ -40,9 +40,9 @@ NUMERIC_FIELDS = (
     "calls",
     "connects",
 )
-REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
-SOURCE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-CONNECTOR_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+SOURCE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+CONNECTOR_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+\Z")
 
 
 class SnapshotError(ValueError):
@@ -63,7 +63,7 @@ def _count(value: Any, field: str) -> int:
         raise SnapshotError(f"{field} must be an integer")
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    if isinstance(value, str) and value.strip().isdigit():
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
         value = int(value.strip())
     if not isinstance(value, int) or value < 0:
         raise SnapshotError(f"{field} must be a non-negative integer, got {value!r}")
@@ -127,7 +127,7 @@ def normalize(
         raise SnapshotError(f"source '{source}' must be a lowercase slug")
     if not CONNECTOR_VERSION_RE.match(connector_version):
         raise SnapshotError("connector_version must be semver, e.g. 1.0.0")
-    if not re.match(r"^@[A-Za-z0-9][A-Za-z0-9-]*$", pulled_by):
+    if not re.match(r"^@[A-Za-z0-9][A-Za-z0-9-]*\Z", pulled_by):
         raise SnapshotError("pulled_by must be a GitHub handle like @operator")
     arms_raw = raw.get("arms")
     if not isinstance(arms_raw, list) or not arms_raw:

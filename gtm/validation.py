@@ -34,8 +34,8 @@ from gtm.util import (
 TEXT_SUFFIXES = {".md", ".json", ".yaml", ".yml", ".txt", ".csv", ".jsonl"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".gtm", ".pytest_cache"}
 
-DECISION_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-([a-z0-9-]+)-([a-z0-9]{4})\.md$")
-SNAPSHOT_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{4})Z-([a-z0-9]+)-([a-z0-9]+)\.json$")
+DECISION_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-([a-z0-9-]+)-([a-z0-9]{4})\.md\Z")
+SNAPSHOT_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{4})Z-([a-z0-9]+)-([a-z0-9]+)\.json\Z")
 SHARED_PREFIX = {"lessons": "les", "patterns": "pat", "anti-patterns": "anti"}
 
 

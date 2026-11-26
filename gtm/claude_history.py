@@ -104,7 +104,7 @@ def claude_processes() -> list[tuple[int, str]]:
     proc = Path("/proc")
     if proc.is_dir():
         for entry in proc.iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            if not (entry.name.isascii() and entry.name.isdigit()) or int(entry.name) == os.getpid():
                 continue
             with contextlib.suppress(OSError):
                 argv = (entry / "cmdline").read_bytes().split(b"\0")
