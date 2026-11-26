@@ -170,6 +170,7 @@ def run_experiment(repo: entries.ClientRepo) -> RunExperiment:
     ) -> tuple[str, dict[str, Any]]:
         path = entries.plan(
             repo,
+            daily_sends=10,
             slug=slug,
             hypothesis="Question subjects lift positive replies for technical buyers with an audit trigger.",
             arms=ARMS_AB,

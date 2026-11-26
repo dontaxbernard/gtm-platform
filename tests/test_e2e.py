@@ -183,6 +183,7 @@ def experiment(
     )
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug=slug,
         hypothesis="Question subjects lift positive replies for technical buyers.",
         arms=spec,

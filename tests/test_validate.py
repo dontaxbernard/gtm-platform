@@ -52,8 +52,7 @@ def test_unlocked_running_decision_is_rejected(repo: entries.ClientRepo, run_exp
 
 
 def test_planned_with_hash_or_results_is_rejected(repo: entries.ClientRepo) -> None:
-    path = entries.plan(
-        repo, slug="subjects", hypothesis="Question subjects lift replies.", arms=[
+    path = entries.plan(repo, daily_sends=10, slug="subjects", hypothesis="Question subjects lift replies.", arms=[
             {"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}],
         pattern_keys=["subject_line.question"], now=T0,
     )  # fmt: skip

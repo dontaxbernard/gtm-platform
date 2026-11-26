@@ -191,6 +191,10 @@ def plan(
     th = repo.config["thresholds"]
     is_exp = type_ in prereg.EXPERIMENT_TYPES
     p: dict[str, Any] = {"hypothesis": hypothesis}
+    if is_exp and daily_sends is None:
+        raise EntryError(
+            f"--daily-sends is required for an experiment (the daily cap is {repo.limits['daily_send_cap']})"
+        )
     if daily_sends is not None:
         cap = repo.limits["daily_send_cap"]
         if not 0 < daily_sends <= cap:
@@ -297,21 +301,29 @@ def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dic
 def _check_daily_cap(repo: ClientRepo, decision_id: str, d: Mapping[str, Any]) -> None:
     """Refuse a launch that would push all running campaigns together over the company's daily send cap."""
     mine = int((d.get("prereg") or {}).get("daily_sends") or 0)
-    if not mine:
-        return
-    others = {
-        other_id: int((other.get("prereg") or {}).get("daily_sends") or 0)
+    running = {
+        other_id: other
         for other_id, (_, other, _) in repo.decisions().items()
         if other_id != decision_id and other.get("status") == "running"
     }
+    unknown = sorted(k for k, o in running.items() if prereg.is_experiment(o) and not o["prereg"].get("daily_sends"))
+    if unknown:
+        raise EntryError(
+            f"running experiment(s) {', '.join(unknown)} state no daily sends, so the daily cap can't count them. "
+            "Conclude or abandon them first (plan them again with --daily-sends if they should keep running)"
+        )
+    if not mine:
+        return
+    others = {k: int(o["prereg"].get("daily_sends") or 0) for k, o in running.items()}
     used = sum(others.values())
     cap = repo.limits["daily_send_cap"]
     if used + mine > cap:
-        running = ", ".join(f"{k} {v}/day" for k, v in sorted(others.items()) if v)
+        listing = ", ".join(f"{k} {v}/day" for k, v in sorted(others.items()) if v)
         raise EntryError(
             f"over the daily send cap: this plan sends {mine}/day and running campaigns already send {used}/day "
-            f"({running}), {used + mine} in all against a cap of {cap} (client.json limits.daily_send_cap). "
-            "Lower --daily-sends, or conclude or abandon a running campaign first"
+            f"({listing}), {used + mine} in all against a cap of {cap} (client.json limits.daily_send_cap). "
+            "Plan it again with lower --daily-sends, conclude or abandon a running campaign, "
+            "or ask the operator whether to raise the company's cap"
         )
 
 
@@ -639,10 +651,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             seg_keys = {k for k, _ in args.segment}
             if seg_keys - set(SEGMENT_KEYS):
                 raise EntryError(f"unknown segment key(s): {', '.join(sorted(seg_keys - set(SEGMENT_KEYS)))}")
-            if args.type_ in prereg.EXPERIMENT_TYPES and args.daily_sends is None:
-                raise EntryError(
-                    f"--daily-sends is required for an experiment (the daily cap is {repo.limits['daily_send_cap']})"
-                )
             path = plan(
                 repo,
                 slug=args.slug,

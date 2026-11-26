@@ -40,16 +40,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-# Per-company limits, set in that company's client.json under "limits" (Donta tunes them company by company).
+# Per-company limits, set in that company's client.json under "limits" (the operator tunes them per company).
 DEFAULT_LIMITS: dict[str, int] = {
     # Most emails all running campaigns together may send in one day; `lock` refuses a launch that goes over.
     "daily_send_cap": 350,
     # Fewest delivered sends an arm needs before a bounce, spam or unsubscribe breach may stop a test early.
     "guardrail_min_delivered": 100,
 }
-# Spam complaints this bad stop a test whatever the sample: at least this many, at this many times the limit.
-EXTREME_SPAM_MIN_COMPLAINTS = 3
-EXTREME_SPAM_MULTIPLE = 10
+# Breaches this bad stop a test whatever the sample: rate -> (counter, at least this many, times the limit).
+# Validation re-checks concluded decisions with these, so changing them changes how past early stops are judged.
+EXTREME_BREACHES: dict[str, tuple[str, int, int]] = {
+    "spam_complaint_rate": ("spam_complaints", 3, 10),  # 3+ complaints and a rate of 1% or more
+    "bounce_rate": ("bounces", 10, 3),  # 10+ bounces and a rate of 9% or more
+}
 
 
 def client_limits(client: Mapping[str, Any]) -> dict[str, int]:

@@ -67,6 +67,7 @@ def experiment(
     repo = entries.ClientRepo(root or home / "clients" / f"gtm-client-{cid}")
     path = entries.plan(
         repo,
+        daily_sends=10,
         slug=slug,
         hypothesis="Question subjects lift positive replies for technical buyers.",
         arms=ARMS_AB,

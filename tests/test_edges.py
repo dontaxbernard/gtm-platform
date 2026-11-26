@@ -112,9 +112,9 @@ def test_check_slug_rejects_an_empty_slug(repo: Any) -> None:
 def test_plan_refuses_to_overwrite(repo: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entries, "rand4", lambda: "same")
     kw: dict[str, Any] = {"slug": "s", "hypothesis": "Move to mid-market.", "arms": [], "type_": "strategy", "now": T0}
-    entries.plan(repo, **kw)
+    entries.plan(repo, daily_sends=10, **kw)
     with pytest.raises(entries.EntryError, match="already exists"):
-        entries.plan(repo, **kw)
+        entries.plan(repo, daily_sends=10, **kw)
 
 
 def test_conclude_refuses_a_tampered_design(repo: Any, run_experiment: RunExperiment) -> None:
