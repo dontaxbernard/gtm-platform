@@ -172,38 +172,66 @@ def lock(
     return out
 
 
+def result_bars(prereg: Mapping[str, Any], th: Mapping[str, Any]) -> tuple[int, int]:
+    """(delivered per arm before the test may be called, delivered per arm for a normal, medium-confidence
+    result). The first is the plan's own minimum, which `conclude_blockers` enforces; the second is at least
+    the medium tier's bar. Lock and conclude both report these, so they never disagree."""
+    need = int(prereg.get("min_delivered_per_arm", th["min_delivered_per_arm"]))
+    return need, max(need, int(th["medium"]["min_delivered_per_arm"]))
+
+
 def milestones(decision: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
-    """Expected dates for a locked experiment, from its daily sends and arm count (display only).
+    """Earliest dates for a locked experiment, from its daily sends and arm count (display only).
 
     "alarms armed": every arm has the plan's `guardrail_min_delivered`, so a bounce, spam or unsubscribe
-    breach may stop the test. "normal result": every arm has the larger of the plan's minimum and the
-    medium tier's delivered bar, and `min_days` have passed; with more challengers the win-probability bar
-    is stricter (Bonferroni), but the delivered bar is not. Returns None when there is nothing to estimate."""
+    breach may stop the test. "normal result": every arm has the medium-confidence bar (see `result_bars`)
+    and `min_days` have passed; `waits_on` says which of the two sets the date. With more challengers the
+    win-probability bar is stricter (Bonferroni), but the delivered bar is not. These are lower bounds:
+    they count every send as delivered. Only a test counted in delivered emails gets dates; another gets
+    {"none": reason}, as does a plan without daily sends. Returns None for a non-experiment or unlocked plan."""
     prereg: Mapping[str, Any] = decision.get("prereg") or {}
     daily = int(prereg.get("daily_sends") or 0)
     locked = prereg.get("locked_at")
     arms = prereg.get("arms") or []
-    if not (is_experiment(decision) and daily and locked and arms):
+    if not (is_experiment(decision) and locked and arms):
         return None
+    unit = stats.metric_for(str(prereg.get("primary_metric"))).denominator
+    if unit != "delivered":
+        return {"none": f"no estimate: this test counts {unit}, which daily sends can't date"}
+    if not daily:
+        return {"none": "no estimate: the plan states no daily_sends"}
     th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
     th.update((config or {}).get("thresholds", {}))
     start = parse_ts(locked)
     n = len(arms)
 
-    def at(per_arm: int, floor_days: int = 0) -> dict[str, Any]:
-        days = max(-(-per_arm * n // daily), floor_days)
+    def at(per_arm: int, days: int) -> dict[str, Any]:
         return {"delivered_per_arm": per_arm, "days": days, "date": (start + timedelta(days=days)).date().isoformat()}
 
-    need = max(int(prereg["min_delivered_per_arm"]), int(th["medium"]["min_delivered_per_arm"]))
-    normal = at(need, int(prereg["min_days"]))
-    normal["send_days"] = -(-need * n // daily)
-    normal["win_probability_bar"] = round(stats.adjusted_bar(float(th["medium"]["p_beat"]), n - 1), 4)
+    def send_days(per_arm: int) -> int:
+        return -(-per_arm * n // daily)
+
+    _, normal_need = result_bars(prereg, th)
+    min_days = int(prereg["min_days"])
+    normal = at(normal_need, max(send_days(normal_need), min_days))
+    normal.update(
+        send_days=send_days(normal_need),
+        waits_on="min_days" if min_days >= send_days(normal_need) else "sends",
+        min_positive_per_arm=int(th["min_positive_events_per_arm"]),
+        required_p_beat=round(stats.adjusted_bar(float(th["medium"]["p_beat"]), n - 1), 4),
+    )
+    alarms = int(prereg.get("guardrail_min_delivered") or 0)
     return {
         "daily_sends": daily,
         "arms": n,
-        "alarms_armed": at(int(prereg.get("guardrail_min_delivered") or 0)),
+        "alarms_armed": at(alarms, send_days(alarms)),
         "normal_result": normal,
-        "assumes": "every send is delivered and sending runs every day; bounces or days off push the dates later",
+        "note": (
+            "earliest dates, not forecasts: they count every send as delivered and assume sending every day, "
+            "so bounces or days off push them later, and replies to the last sends may still be on the way. On the "
+            "result date the test can be called; it needs min_positive_per_arm replies on every arm, and may still "
+            "come back inconclusive"
+        ),
     }
 
 

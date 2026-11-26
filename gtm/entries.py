@@ -389,13 +389,15 @@ def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) ->
     return d
 
 
-def sample_check(d: Mapping[str, Any], results: Mapping[str, Any]) -> dict[str, Any]:
+def sample_check(d: Mapping[str, Any], results: Mapping[str, Any], th: Mapping[str, Any]) -> dict[str, Any]:
     """What the result needed per arm against what each arm had, so the call can be checked at a glance."""
     p = d.get("prereg") or {}
     metric = stats.metric_for(str(p.get("primary_metric")))
+    required, normal = prereg.result_bars(p, th)
     return {
         "unit": metric.denominator,
-        "required_per_arm": p.get("min_delivered_per_arm"),
+        "required_per_arm": required,
+        "normal_result_per_arm": normal,
         "had_per_arm": {arm: row.get(metric.denominator) for arm, row in (results.get("per_arm") or {}).items()},
         "required_p_beat": results.get("required_p_beat"),
     }
@@ -697,9 +699,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.cmd == "lock":
             locked = lock(repo, args.id, now)
             out = {"id": args.id, "status": locked["status"]}
-            expected = prereg.milestones(locked, repo.config)
-            if expected:
-                out["expected"] = expected
+            try:
+                earliest = prereg.milestones(locked, repo.config)
+            except (KeyError, TypeError, ValueError) as exc:  # the plan is sealed; the display must not say it failed
+                earliest = {"none": f"no estimate ({exc!r}); the plan is sealed"}
+            if earliest:
+                out["earliest"] = earliest
         elif args.cmd == "attach-snapshot":
             out = {"id": args.id, "arm_map": attach_snapshot(repo, args.id, dict(args.arm))["arm_map"]}
         elif args.cmd == "conclude":
@@ -711,7 +716,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 **{k: r.get(k) for k in ("outcome", "confidence", "p_beat_control")},
             }
             if r:
-                out["sample"] = sample_check(d, r)
+                out["sample"] = sample_check(d, r, repo.config["thresholds"])
         elif args.cmd == "verify":
             out = {"id": args.id, "verified_by": verify_manual(repo, args.id, args.by)["verified_by"]}
         elif args.cmd == "reseal":

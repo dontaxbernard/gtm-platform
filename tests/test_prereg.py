@@ -161,13 +161,20 @@ def test_milestones_three_arms_at_the_full_cap() -> None:
         "days": 9,
         "date": "2026-11-13",
         "send_days": 9,
-        "win_probability_bar": 0.95,
+        "waits_on": "sends",
+        "min_positive_per_arm": 5,
+        "required_p_beat": 0.95,
     }
+    assert m["note"].startswith("earliest dates, not forecasts")
 
 
 def test_milestones_none_when_there_is_nothing_to_estimate() -> None:
     assert prereg.milestones(decision()) is None  # not locked
-    assert prereg.milestones(prereg.lock(decision(), T0)) is None  # no daily sends (older plan)
+    assert prereg.milestones(prereg.lock(decision(), T0)) == {"none": "no estimate: the plan states no daily_sends"}
+    # A test counted in accepted connection requests or phone connects can't be dated from daily sends.
+    li = decision()
+    li["prereg"].update(daily_sends=50, primary_metric="phone_meeting_rate")
+    assert "counts connects" in prereg.milestones(prereg.lock(li, T0))["none"]
     assert prereg.milestones(decision(type="strategy", prereg={"locked_at": "2026-11-04T17:00:00Z"})) is None
     # A plan from before guardrail_min_delivered arms its alarms at once.
     d = decision()
@@ -175,4 +182,4 @@ def test_milestones_none_when_there_is_nothing_to_estimate() -> None:
     m = prereg.milestones(prereg.lock(d, T0), {"thresholds": {"medium": {"p_beat": 0.8, "min_delivered_per_arm": 600}}})
     assert m is not None and m["alarms_armed"]["days"] == 0
     assert m["normal_result"]["delivered_per_arm"] == 600 and m["normal_result"]["days"] == 24
-    assert m["normal_result"]["win_probability_bar"] == 0.8
+    assert m["normal_result"]["required_p_beat"] == 0.8 and m["normal_result"]["waits_on"] == "sends"
