@@ -1,6 +1,6 @@
 ---
 name: sending-tool
-description: Work with this company's outbound sending tool through the workspace's `sending` MCP server. Read campaigns and metrics freely, store every metrics pull as a hashed snapshot with scripts/snapshot.py, capture campaigns as playbooks, and route every write (create, launch, pause, contact upload, send) through operator approval with the company, campaign and effect stated first.
+description: Work with this company's outbound sending tool through the workspace's `sending` MCP server. Read campaigns and metrics with the declared read tools, import every captured metrics pull as a sealed snapshot through the workspace adapter with scripts/sending_import.py, capture campaigns as playbooks, and route every write (create, launch, pause, contact upload, send) through operator approval with the company, campaign and effect stated first.
 when_to_use: Use when the operator asks about campaign status or performance, wants metrics for an experiment, wants a campaign captured as a playbook, or asks to change anything in the sending tool.
 ---
 
@@ -26,28 +26,48 @@ The guard never guesses what a tool does from its name.
 
 `read_tools` is the operator's declaration, so list only tools that cannot change anything. If every call is prompting, that's because the list is empty: tell the operator which tools you used and suggest they review the list. Never edit `client.json` to add a tool yourself.
 
+## How this company's numbers are read
+
+Numbers never pass through you. When a tool declared in `connectors.sending.metrics_tools` returns, the capture hook saves the response exactly as returned, outside the workspace, and tells you its pull id. The importer reads only those captures. Never try to write, copy or move captures, and never retype numbers into a file. Running any program other than the platform's own scripts needs the operator's approval, so don't work around the importer that way.
+
+`connectors/sending.json` (the adapter) says where each counter lives in this tool's output: a field, a sum of fields, a table of reply labels sorted into counted and ignored, or contacted minus bounces. It's versioned, and every snapshot records the version and a hash of the mapping it was read with. A new workspace starts with the identity adapter, which expects each counter under its own name. The syntax, a glossary and a worked example are in the platform's `docs/SENDING_ADAPTER.md`.
+
+If an import fails with "the tool's output has no '<field>'" or "neither counts nor ignores", the adapter doesn't match this tool yet. Show the operator the field or label names involved (names only, never values that identify contacts), and propose the change with a new version. The operator makes the edit. The guard asks before any change to the file, and you never write it from a shell command.
+
+Positive replies and meetings follow the shared brain's measurement standard (`frameworks/measurement-standard.md`). A positive reply expresses interest, asks a qualifying question or refers you to the right person. Out-of-office, unsubscribe and "not interested" replies count as replies but not as positive. Meetings are meetings booked from the campaign. When the tool's labels don't line up with these definitions, settle the mapping once in the adapter, not per pull.
+
 ## Pull metrics into a snapshot (the only source of experiment numbers)
 
-1. Find the campaign and its per-arm metrics with the server's read tools.
-2. Build the aggregate-only payload, one entry per arm, with whitelisted counters only:
-   ```json
-   { "campaign_ref": "<campaign id>", "arms": [
-       { "arm_ref": "A", "contacted": 0, "delivered": 0, "positive_replies": 0, "replies": 0,
-         "meetings": 0, "bounces": 0, "spam_complaints": 0, "unsubscribes": 0 } ] }
-   ```
-   Counters follow the measurement standard in the shared brain (`frameworks/measurement-standard.md`). No names, emails, contact ids, reply text or subject lines. Prefer one campaign per arm, so bounces and unsubscribes are counted per arm for the guardrails.
-3. Write it to the git-ignored scratch folder and store it:
+1. Read the campaign's per-arm report with a metrics tool. Prefer one campaign per arm, so bounces and unsubscribes are counted per arm for the guardrails. If the report comes in pages, read every page.
+2. Import the captures the hook reported:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/snapshot.py --source sending --file .gtm/pull.json --channel email
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --pull <id> [--pull <id> ...]
    ```
-   The script keeps only whitelisted numeric fields and refs, rejects PII-like values, stamps `pulled_at`/`pulled_by`, hashes the result and rebuilds `index.json`. Snapshots are immutable; pull again for newer numbers.
-4. Attach it to the experiment with `/gtm:experiment` (`new_entry.py attach-snapshot`). Report the snapshot id.
+   Add `--campaign-ref <id>` only if the adapter doesn't say where the campaign id is; it can't override an id the tool returned. The importer checks each capture, maps it through the adapter, keeps only whitelisted counters and refs, and rejects PII-like values and impossible numbers. Counts are campaign-to-date, so a pull missing an arm, or with a lower contacted count than the last snapshot, is refused as partial. Other drops (late bounces, relabelled replies) come back as `warnings`: tell the operator. It then stamps `pulled_at`, `pulled_by` and the adapter version, seals the snapshot, rebuilds `index.json` and deletes the captures, whether or not the import succeeded. Snapshots are immutable: pull again for newer numbers.
+3. Attach it to the experiment with `/gtm:experiment` (`new_entry.py attach-snapshot`). Report the snapshot id.
 
-**Positive replies** use the measurement standard's definition: the reply expresses interest, asks a qualifying question or refers you to the right person. Out-of-office, unsubscribe and "not interested" replies count as replies, not as positive. **Meetings** count meetings booked from the campaign. If the tool's own labels don't map cleanly onto these definitions, say how you mapped them in the decision's notes, and use the same mapping for every arm.
+If the hook didn't report a pull id, the tool isn't declared in both `read_tools` and `metrics_tools`, or its response wasn't JSON. Tell the operator; don't work around it. Numbers the operator gives you by hand (for example from a tool with no MCP server) go through `scripts/snapshot.py --source manual`, so they are never mistaken for a pull.
 
 ## Capture a campaign as a playbook
 
-Normalize a campaign's structure into `playbooks/email/pb-YYYYMMDD-<slug>-<rand4>.yaml` (schema: addendum A1 in the platform's IMPLEMENTATION_NOTES): steps, delays, send windows, variant ids, subjects, and bodies saved to `bodies/`. Include the `deliverability` settings and the `compliance` block (opt-out mechanism, physical address, suppression honored, open and link tracking off). Never include contact data, mailbox identities or reply text. Run `validate.py` afterwards.
+1. Read the campaign's sequence with the server's read tools.
+2. Transcribe it into the contract's sequence shape in `.gtm/seq.json`; use only these fields:
+   ```json
+   { "campaign_ref": "<campaign id>",
+     "steps": [ { "delay_days": 0,
+                  "send_window": { "days": ["tue", "wed"], "local_start": "08:00", "local_end": "11:00" },
+                  "stop_on": ["reply", "unsubscribe"],
+                  "variants": [ { "id": "a", "subject": "...", "body": "..." } ] } ],
+     "tracking": { "opens": false, "links": false },
+     "daily_cap_per_inbox": 30, "warmup_required": true }
+   ```
+   Replace any personal detail in the copy with a merge field such as `{{first_name}}`. Never include contact data, mailbox identities or reply text.
+3. Run the import with the compliance flags. A playbook can't be saved without all three:
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py sequence --file .gtm/seq.json \
+     --slug <short-slug> --title "<what it is>" --opt-out --physical-address --suppression
+   ```
+   The flags are the operator's attestation that every email has an opt-out, the footer has a physical address, and the suppression list is honored. The guard shows the operator an approval prompt for this command, so the operator attests, not you. If they decline, stop. The script writes a draft playbook to `playbooks/email/` with its bodies in `bodies/`, then validates the workspace. If the new files add any problem, nothing is kept and the problems are printed. Fix the source and run it again.
 
 ## Writes (always operator-approved)
 

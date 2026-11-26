@@ -108,8 +108,12 @@ def load_yaml(text: str) -> Any:
     return yaml.load(text, Loader=_Loader)
 
 
+def dump_yaml(data: Mapping[str, Any]) -> str:
+    return str(yaml.dump(dict(data), Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=1000))
+
+
 def render_frontmatter(data: Mapping[str, Any], body: str = "") -> str:
-    fm = yaml.dump(dict(data), Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=1000)
+    fm = dump_yaml(data)
     body = body if body.startswith("\n") or not body else "\n" + body
     return f"---\n{fm}---\n{body}" if body else f"---\n{fm}---\n"
 

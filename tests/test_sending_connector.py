@@ -1,0 +1,557 @@
+"""The vendor-neutral sending connector (D24): captures, adapter, metric mapping, sequence import and the CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pull_capture  # type: ignore[import-not-found]
+import pytest
+from conftest import FIXTURES
+from hook_helpers import REPO
+
+from gtm import provenance
+from gtm.connectors import sending
+from gtm.util import load_yaml, read_json
+from gtm.validation import validate_repo
+
+TEMPLATE = REPO / "templates" / "client-repo" / "connectors" / "sending.json"
+RAW_IDENTITY = json.loads((FIXTURES / "raw" / "sending-campaign.json").read_text())
+
+# A tool whose output differs from the contract: nested rows, split bounces, labelled replies.
+ADAPTER: dict[str, Any] = {
+    "schema_version": 1,
+    "contract": "sending/1",
+    "version": "2.1.0",
+    "metrics": {
+        "counts": "cumulative",
+        "campaign_ref": "campaign.id",
+        "arms": "report.variants",
+        "arm_ref": "key",
+        "counters": {
+            "contacted": "sent",
+            "bounces": {"sum": ["bounce.hard", "bounce.soft"]},
+            "delivered": {"difference": ["contacted", "bounces"]},
+            "replies": "replied",
+            "positive_replies": {
+                "labels": "reply_labels",
+                "count": ["Interested", "referral"],
+                "ignore": ["not_interested", "out_of_office"],
+            },
+            "unsubscribes": "opt_outs",
+        },
+    },
+}
+RAW_OTHER: dict[str, Any] = {
+    "campaign": {"id": "camp-91", "name": "Do not keep me"},
+    "report": {
+        "variants": [
+            {
+                "key": "arm-a",
+                "sent": 500,
+                "bounce": {"hard": 6, "soft": "4"},
+                "replied": 20,
+                "reply_labels": {"interested": 7, "Referral": 2, "not_interested": 9},
+                "opt_outs": 2,
+                "lead_email": "prospect@example.com",
+            },
+            {
+                "key": "arm-b",
+                "sent": 480.0,
+                "bounce": {"hard": 5, "soft": 5},
+                "replied": 25,
+                "reply_labels": {"INTERESTED": 11, "out_of_office": 3},
+                "opt_outs": 1,
+            },
+        ]
+    },
+}
+
+
+def copy(obj: Any) -> Any:
+    return json.loads(json.dumps(obj))
+
+
+def write_adapter(root: Path, adapter: dict[str, Any]) -> None:
+    (root / "connectors").mkdir(exist_ok=True)
+    (root / "connectors" / "sending.json").write_text(json.dumps(adapter))
+
+
+@pytest.fixture
+def hook_env(client_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "plugin-data"))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(client_repo))
+    yield client_repo  # conftest points the capture folder at tmp_path
+
+
+def pulls_dir(root: Path) -> Path:
+    return sending.capture_root("northwind-pay")
+
+
+def capture(root: Path, response: Any, tool: str = "mcp__sending__campaign_metrics") -> str:
+    """Run the capture hook on one tool response and return the pull id it reports."""
+    note = pull_capture.process({"tool_name": tool, "tool_input": {}, "tool_response": response}, str(root))
+    assert note is not None, "nothing was captured"
+    return str(note.split("as pull ")[1].split(".")[0])
+
+
+# --------------------------------------------------------------------------- #
+# Capture hook
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        RAW_IDENTITY,
+        json.dumps(RAW_IDENTITY),
+        [{"type": "text", "text": json.dumps(RAW_IDENTITY)}],
+        {"content": [{"type": "text", "text": json.dumps(RAW_IDENTITY)}]},
+        {"content": [{"type": "text", "text": "ignored"}], "structuredContent": RAW_IDENTITY},
+    ],
+)
+def test_capture_hook_saves_the_response_verbatim(hook_env: Path, response: Any) -> None:
+    pull = capture(hook_env, response)
+    path = sending.find_capture(hook_env, pull)
+    digest, saved = sending.read_capture(hook_env, path)
+    assert digest.startswith(pull) and saved == RAW_IDENTITY
+    assert pull_capture.response_payload([{"id": 1}]) == [{"id": 1}]  # a bare JSON array is kept as is
+
+
+def test_capture_hook_ignores_undeclared_and_non_json(hook_env: Path) -> None:
+    def run(tool: str, response: Any) -> Any:
+        return pull_capture.process({"tool_name": tool, "tool_response": response}, str(hook_env))
+
+    assert run("mcp__sending__launch_campaign", RAW_IDENTITY) is None  # not a declared read
+    assert run("mcp__sending__fetch_campaign_report", RAW_IDENTITY) is None  # a read, but not a metrics tool
+    assert run("mcp__notion__fetch_campaign_report", RAW_IDENTITY) is None
+    assert run("mcp__sending__campaign_metrics", "plain text, not JSON") is None
+    assert run("mcp__sending__campaign_metrics", [{"type": "image", "data": "x"}]) is None
+    assert run("mcp__sending__campaign_metrics", 42) is None
+    assert not pulls_dir(hook_env).exists()
+
+
+def test_capture_hook_limits_size_and_age(hook_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pull_capture, "MAX_BYTES", 50)
+    note = pull_capture.process(
+        {"tool_name": "mcp__sending__campaign_metrics", "tool_response": RAW_IDENTITY}, str(hook_env)
+    )
+    assert note is not None and "larger than" in note
+    monkeypatch.setattr(pull_capture, "MAX_BYTES", 5 * 1024 * 1024)
+    old = capture(hook_env, RAW_IDENTITY)
+    stale = sending.find_capture(hook_env, old)
+    os.utime(stale, (1, 1))
+    capture(hook_env, RAW_OTHER)
+    assert not stale.exists()
+
+
+def test_capture_hook_main_fails_open(
+    hook_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+
+    payload = {"tool_name": "mcp__sending__campaign_metrics", "tool_response": RAW_IDENTITY, "cwd": str(hook_env)}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    assert pull_capture.main() == 0
+    assert "as pull" in capsys.readouterr().out
+    monkeypatch.setattr("sys.stdin", io.StringIO("{not json"))
+    assert pull_capture.main() == 0 and capsys.readouterr().out == ""
+
+
+def test_tampered_or_foreign_captures_are_refused(hook_env: Path) -> None:
+    pull = capture(hook_env, RAW_IDENTITY)
+    path = sending.find_capture(hook_env, pull)
+    path.write_bytes(path.read_bytes().replace(b"1200", b"9200"))
+    with pytest.raises(sending.ConnectorError, match="changed after it was captured"):
+        sending.read_capture(hook_env, path)
+    forged = pull_capture.capture_bytes("fetch_campaign_report", "2026-11-20T10:00:00Z", RAW_IDENTITY)
+    import hashlib
+
+    fake = path.parent / f"{hashlib.sha256(forged).hexdigest()}.json"
+    fake.write_bytes(forged)
+    with pytest.raises(sending.ConnectorError, match="not a declared metrics tool"):
+        sending.read_capture(hook_env, fake)
+    for blob, message in ((b"{nope", "not valid JSON"), (b"[]", "not a capture")):
+        bad = path.parent / f"{hashlib.sha256(blob).hexdigest()}.json"
+        bad.write_bytes(blob)
+        with pytest.raises(sending.ConnectorError, match=message):
+            sending.read_capture(hook_env, bad)
+    with pytest.raises(sending.ConnectorError, match="not a pull id"):
+        sending.find_capture(hook_env, "xyz")
+    with pytest.raises(sending.ConnectorError, match="no captured pull"):
+        sending.find_capture(hook_env, "0" * 12)
+
+
+def test_ambiguous_pull_ids(hook_env: Path) -> None:
+    folder = pulls_dir(hook_env)
+    folder.mkdir(parents=True)
+    for tail in ("a", "b"):
+        (folder / f"{'1' * 63}{tail}.json").write_text("{}")
+    with pytest.raises(sending.ConnectorError, match="ambiguous"):
+        sending.find_capture(hook_env, "1" * 12)
+
+
+# --------------------------------------------------------------------------- #
+# Adapter
+# --------------------------------------------------------------------------- #
+
+
+def test_template_is_the_identity_adapter() -> None:
+    template = read_json(TEMPLATE)
+    template.pop("notes")
+    assert template == sending.IDENTITY_ADAPTER
+    assert sending.check_adapter(template)["contract"] == "sending/1"
+
+
+def test_missing_adapter_means_identity(client_repo: Path) -> None:
+    assert sending.load_adapter(client_repo) == sending.IDENTITY_ADAPTER
+    write_adapter(client_repo, ADAPTER)
+    assert sending.load_adapter(client_repo)["version"] == "2.1.0"
+    assert len(sending.adapter_sha256(ADAPTER)) == 64
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda a: a.update(contract="other/1"), "schema"),
+        (lambda a: a.update(version="2"), "schema"),
+        (lambda a: a["metrics"].update(counts="per_day"), "schema"),
+        (lambda a: a["metrics"]["counters"].update(opens="opened"), "unknown counters opens"),
+        (lambda a: a["metrics"]["counters"].update(replies={"sum": []}), "schema"),
+        (lambda a: a["metrics"]["counters"].update(replies="a..b"), "schema"),
+        (lambda a: a["metrics"]["counters"]["positive_replies"].pop("ignore"), "schema"),
+        (
+            lambda a: a["metrics"]["counters"]["positive_replies"]["ignore"].append("INTERESTED"),
+            "both counted and ignored",
+        ),
+        (lambda a: a["metrics"]["counters"].update(delivered={"difference": ["contacted", "calls"]}), "unmapped"),
+        (lambda a: a["metrics"]["counters"].update(delivered={"difference": ["delivered", "bounces"]}), "unmapped"),
+        (
+            lambda a: a["metrics"]["counters"].update(replies={"difference": ["delivered", "bounces"]}),
+            "directly mapped",
+        ),
+    ],
+)
+def test_bad_adapters_are_rejected(change: Any, message: str) -> None:
+    adapter = copy(ADAPTER)
+    change(adapter)
+    with pytest.raises(sending.ConnectorError, match=message):
+        sending.check_adapter(adapter)
+
+
+def test_unreadable_adapter_files(client_repo: Path) -> None:
+    (client_repo / "connectors").mkdir()
+    path = client_repo / "connectors" / "sending.json"
+    path.write_text("{nope")
+    with pytest.raises(sending.ConnectorError, match="not valid JSON"):
+        sending.load_adapter(client_repo)
+    path.write_text("[]")
+    with pytest.raises(sending.ConnectorError, match="JSON object"):
+        sending.load_adapter(client_repo)
+    issues = [str(i) for i in validate_repo(client_repo)]
+    assert any("connectors/sending.json" in i and "JSON object" in i for i in issues)
+
+
+# --------------------------------------------------------------------------- #
+# Metrics
+# --------------------------------------------------------------------------- #
+
+
+def test_identity_mapping_keeps_only_contract_counters() -> None:
+    mapped = sending.map_metrics(sending.IDENTITY_ADAPTER, RAW_IDENTITY)
+    assert mapped["campaign_ref"] == "camp-7f3a91c2"
+    assert mapped["arms"][0] == {
+        "arm_ref": "arm-a", "contacted": 1200, "delivered": 1170, "positive_replies": 14, "replies": 31,
+        "meetings": 4, "bounces": 30, "spam_complaints": 0, "unsubscribes": 6,
+    }  # fmt: skip
+    assert "prospect@example.com" not in json.dumps(mapped)
+
+
+def test_every_mapped_counter_must_be_present() -> None:
+    raw = copy(RAW_IDENTITY)
+    del raw["arms"][1]["spam_complaints"]
+    with pytest.raises(
+        sending.ConnectorError, match="arm 2 spam_complaints: the tool's output has no 'spam_complaints'"
+    ):
+        sending.map_metrics(sending.IDENTITY_ADAPTER, raw)
+    adapter = copy(sending.IDENTITY_ADAPTER)
+    del adapter["metrics"]["counters"]["spam_complaints"]  # a counter the tool doesn't report is left unmapped
+    assert "spam_complaints" not in sending.map_metrics(adapter, raw)["arms"][1]
+
+
+def test_declared_mapping_sums_labels_and_differences() -> None:
+    mapped = sending.map_metrics(ADAPTER, RAW_OTHER)
+    assert mapped["campaign_ref"] == "camp-91"
+    a, b = mapped["arms"]
+    assert a == {
+        "arm_ref": "arm-a", "contacted": 500, "bounces": 10, "replies": 20, "positive_replies": 9,
+        "unsubscribes": 2, "delivered": 490,
+    }  # fmt: skip
+    assert (b["contacted"], b["delivered"], b["positive_replies"]) == (480, 470, 11)
+    assert sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-91")["campaign_ref"] == "camp-91"
+    with pytest.raises(sending.ConnectorError, match="doesn't match the campaign the tool returned"):
+        sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-other")
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda r: r["report"].update(variants=[]), "non-empty list"),
+        (lambda r: r.pop("campaign"), "no campaign ref"),
+        (lambda r: r["report"]["variants"][0].update(sent=-1), "non-negative count"),
+        (lambda r: r["report"]["variants"][0].update(sent=True), "must be a count"),
+        (lambda r: r["report"]["variants"][0].update(sent="lots"), "non-negative count"),
+        (lambda r: r["report"]["variants"][0].update(reply_labels=[1]), "must map labels to counts"),
+        (lambda r: r["report"]["variants"][0]["reply_labels"].update({"Interested - hot": 4}), "neither counts nor"),
+        (lambda r: r["report"]["variants"][0]["reply_labels"].update({"INTERESTED": 1}), "twice"),
+        (lambda r: r["report"]["variants"][0]["bounce"].update(hard=600), "contacted minus bounces is negative"),
+        (lambda r: r["report"]["variants"][0].pop("key"), "arm 1 arm_ref: the tool's output has no 'key'"),
+    ],
+)
+def test_mapping_errors_name_the_problem(mutate: Any, message: str) -> None:
+    raw = copy(RAW_OTHER)
+    mutate(raw)
+    with pytest.raises(sending.ConnectorError, match=message):
+        sending.map_metrics(ADAPTER, raw)
+
+
+def test_paths_reach_into_lists() -> None:
+    adapter = copy(ADAPTER)
+    adapter["metrics"].update(arms="", campaign_ref="")
+    rows = RAW_OTHER["report"]["variants"]
+    assert len(sending.map_metrics(adapter, rows, campaign_ref="c-1")["arms"]) == 2
+    assert sending._get({"a": [{"b": 4}]}, "a.0.b") == 4
+    assert sending._get({"a": [1]}, "a.3") is sending._MISSING
+
+
+def test_import_metrics_stores_a_sealed_traceable_snapshot(hook_env: Path) -> None:
+    write_adapter(hook_env, ADAPTER)
+    pull = capture(hook_env, RAW_OTHER)
+    snap, path, _ = sending.import_metrics(hook_env, [pull], pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
+    assert path == hook_env / "snapshots" / "2026-11-20T1000Z-sending-camp91.json"
+    assert (snap["source"], snap["connector_version"]) == ("sending", "2.1.0")
+    assert snap["captures"][0].startswith(pull) and snap["adapter_sha256"] == sending.adapter_sha256(ADAPTER)
+    assert provenance.verify_snapshot(read_json(path)) == []
+    assert "prospect" not in path.read_text()
+    assert not list(pulls_dir(hook_env).iterdir())  # consumed
+    assert validate_repo(hook_env) == []
+
+
+def test_pages_combine_and_must_share_a_campaign(hook_env: Path) -> None:
+    write_adapter(hook_env, ADAPTER)
+    page1, page2 = copy(RAW_OTHER), copy(RAW_OTHER)
+    page1["report"]["variants"] = page1["report"]["variants"][:1]
+    page2["report"]["variants"] = page2["report"]["variants"][1:]
+    pulls = [capture(hook_env, page1), capture(hook_env, page2)]
+    snap, _, _ = sending.import_metrics(hook_env, pulls, pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
+    assert [a["arm_ref"] for a in snap["arms"]] == ["arm-a", "arm-b"] and len(snap["captures"]) == 2
+    page2["campaign"]["id"] = "camp-92"
+    pulls = [capture(hook_env, page1), capture(hook_env, page2)]
+    with pytest.raises(sending.ConnectorError, match="different campaigns"):
+        sending.import_metrics(hook_env, pulls, pulled_by="@alex-operator", now="2026-11-21T10:00:00Z")
+    assert not list(pulls_dir(hook_env).iterdir())  # deleted even when the import fails
+    with pytest.raises(sending.ConnectorError, match="at least one"):
+        sending.import_metrics(hook_env, [], pulled_by="@alex-operator")
+
+
+def test_cumulative_counts_cannot_go_down(hook_env: Path) -> None:
+    write_adapter(hook_env, ADAPTER)
+    kw: dict[str, Any] = {"pulled_by": "@alex-operator"}
+    sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-20T10:00:00Z", **kw)
+    partial = copy(RAW_OTHER)
+    partial["report"]["variants"][0]["sent"] = 300
+    with pytest.raises(sending.ConnectorError, match="arm arm-a: contacted is lower than"):
+        sending.import_metrics(hook_env, [capture(hook_env, partial)], now="2026-11-21T10:00:00Z", **kw)
+    one_page = copy(RAW_OTHER)
+    one_page["report"]["variants"] = one_page["report"]["variants"][:1]
+    with pytest.raises(sending.ConnectorError, match=r"arms arm-b were in .* but not in this pull"):
+        sending.import_metrics(hook_env, [capture(hook_env, one_page)], now="2026-11-21T10:00:00Z", **kw)
+    # Late bounces lower delivered and relabelled replies lower positive replies: reported, not refused.
+    later = copy(RAW_OTHER)
+    later["report"]["variants"][0]["bounce"]["hard"] = 9
+    later["report"]["variants"][0]["reply_labels"]["interested"] = 6
+    later["report"]["variants"][0]["reply_labels"]["not_interested"] = 10
+    _, _, warnings = sending.import_metrics(hook_env, [capture(hook_env, later)], now="2026-11-21T10:00:00Z", **kw)
+    assert warnings == ["arm arm-a: delivered, positive_replies lower than in 2026-11-20T1000Z-sending-camp91.json"]
+    # A new mapping (new version) starts a new series, so it isn't compared with the old one.
+    write_adapter(hook_env, {**ADAPTER, "version": "2.2.0", "notes": "remapped"})
+    sending.import_metrics(hook_env, [capture(hook_env, partial)], now="2026-11-22T10:00:00Z", **kw)
+
+
+def test_metrics_tools_must_be_reads(client_repo: Path) -> None:
+    client = read_json(client_repo / "client.json")
+    client["connectors"]["sending"]["metrics_tools"] = ["export_everything"]
+    (client_repo / "client.json").write_text(json.dumps(client))
+    assert any("metrics_tools not in read_tools" in str(i) for i in validate_repo(client_repo))
+    assert sending.metrics_tools(client) == frozenset()
+    with pytest.raises(sending.ConnectorError, match=r"no readable client\.json"):
+        sending._client(client_repo / "nowhere")
+    (client_repo / "client.json").write_text("[]")
+    with pytest.raises(sending.ConnectorError, match="no company id"):
+        sending._client(client_repo)
+
+
+def test_same_minute_pull_has_a_clear_error(hook_env: Path) -> None:
+    kw: dict[str, Any] = {"pulled_by": "@alex-operator", "now": "2026-11-20T10:00:00Z"}
+    sending.import_metrics(hook_env, [capture(hook_env, RAW_IDENTITY)], **kw)
+    with pytest.raises(sending.ConnectorError, match="after the minute turns"):
+        sending.import_metrics(hook_env, [capture(hook_env, RAW_IDENTITY)], **kw)
+
+
+def test_changed_mapping_without_a_version_bump_is_flagged(hook_env: Path) -> None:
+    write_adapter(hook_env, ADAPTER)
+    kw: dict[str, Any] = {"pulled_by": "@alex-operator"}
+    sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-20T10:00:00Z", **kw)
+    changed = copy(ADAPTER)
+    changed["metrics"]["counters"]["positive_replies"]["count"].append("not_interested")
+    changed["metrics"]["counters"]["positive_replies"]["ignore"].remove("not_interested")
+    write_adapter(hook_env, changed)
+    issues = [str(i) for i in validate_repo(hook_env)]
+    assert any("bump the version" in i for i in issues)
+    sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-21T10:00:00Z", **kw)
+    issues = [str(i) for i in validate_repo(hook_env)]
+    assert any("adapter 2.1.0 used 2 different mappings" in i for i in issues)
+
+
+def test_cli_metrics(hook_env: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_adapter(hook_env, ADAPTER)
+    pull = capture(hook_env, RAW_OTHER)
+    rc = sending.main(["--root", str(hook_env), "metrics", "--pull", pull, "--now", "2026-11-20T10:00:00Z"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["path"] == "snapshots/2026-11-20T1000Z-sending-camp91.json"
+    assert (out["id"], out["adapter_version"]) == ("snap-20261120T1000Z-sending-camp91", "2.1.0")
+    pull = capture(hook_env, RAW_IDENTITY)
+    args = ["--root", str(hook_env), "metrics", "--pull", pull, "--pulled-by", "sam-ops", "--no-index"]
+    assert sending.main([*args, "--campaign-ref", "c2"]) == 1  # identity paths don't fit this adapter
+    assert "no 'report.variants'" in capsys.readouterr().err
+    write_adapter(hook_env, sending.IDENTITY_ADAPTER)
+    pull = capture(hook_env, RAW_IDENTITY)
+    assert sending.main(["--root", str(hook_env), "metrics", "--pull", pull, "--pulled-by", "sam-ops"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert read_json(hook_env / out["path"])["pulled_by"] == "@sam-ops"
+    assert sending.main(["--root", str(hook_env), "metrics", "--pull", "deadbeef0000"]) == 1
+    assert "no captured pull" in capsys.readouterr().err
+
+
+SEQUENCE: dict[str, Any] = {
+    "campaign_ref": "camp-91",
+    "steps": [
+        {
+            "delay_days": 0,
+            "send_window": {"days": ["tue", "wed"], "local_start": "08:00", "local_end": "11:00"},
+            "stop_on": ["reply", "reply", "unsubscribe"],
+            "variants": [
+                {"id": "a", "subject": "{{first_name}}, quick question", "body": "Hi {{first_name}},\n\nOne line."},
+                {"id": "b", "subject": "", "body": "Hi {{first_name}}, short version."},
+            ],
+        },
+        {"delay_days": 3, "variants": [{"id": "a", "body": "Following up.\n"}]},
+    ],
+    "tracking": {"opens": False, "links": False},
+    "daily_cap_per_inbox": 30,
+    "warmup_required": True,
+}
+ATTESTED = {"opt_out_mechanism": True, "physical_address": True, "suppression_honored": True}
+
+
+# --------------------------------------------------------------------------- #
+# Sequences -> playbooks
+# --------------------------------------------------------------------------- #
+
+
+def test_build_playbook_references_bodies() -> None:
+    pb, bodies = sending.build_playbook(
+        SEQUENCE, slug="fintech-cto", title="Fintech CTO opener", today=date(2026, 11, 20), compliance=ATTESTED,
+        playbook_id="pb-20261120-fintech-cto-ab12", pattern_keys=["hook.question"],
+        applies_to={"verticals": ["fintech"]},
+    )  # fmt: skip
+    assert (pb["status"], pb["scope"], pb["connector"], pb["source"]) == (
+        "draft", "client", "sending", {"campaign_ref": "camp-91"},
+    )  # fmt: skip
+    step1, step2 = pb["sequence"]
+    assert step1["stop_on"] == ["reply", "unsubscribe"]
+    assert step1["variants"][1] == {
+        "id": "b", "subject": None, "body_template_ref": "bodies/pb-20261120-fintech-cto-ab12-s1-b.md",
+    }  # fmt: skip
+    assert "send_window" not in step2 and step2["delay_days"] == 3
+    assert bodies["bodies/pb-20261120-fintech-cto-ab12-s2-a.md"] == "Following up.\n"
+    assert pb["deliverability"] == {"tracking": {"opens": False, "links": False}, "daily_cap_per_inbox": 30,
+                                    "warmup_required": True}  # fmt: skip
+    assert pb["compliance"]["suppression_honored"] is True
+    assert pb["applies_to"] == {"verticals": ["fintech"]} and pb["pattern_keys"] == ["hook.question"]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda s: s.update(steps=[]), "steps must be a non-empty list"),
+        (lambda s: s.update(sender="x"), "unknown sequence fields: sender"),
+        (lambda s: s["steps"].append("x"), "step 3 must be an object"),
+        (lambda s: s["steps"][1].update(delay_days=-1), "delay_days"),
+        (lambda s: s["steps"][1].update(variants=[]), "variants must be a non-empty list"),
+        (lambda s: s["steps"][1].update(variants=[{"id": "a b"}]), "every variant needs an id"),
+        (lambda s: s["steps"][1].update(variants=[{"id": "a"}, {"id": "a"}]), "unique"),
+        (lambda s: s["steps"][1].update(variants=[{"id": "a", "body": 3}]), "bodies must be text"),
+        (lambda s: s["steps"][0]["send_window"].update(days=["monday"]), "send_window.days"),
+        (lambda s: s["steps"][0]["send_window"].update(local_start="8am"), "HH:MM"),
+        (lambda s: s["steps"][0].update(stop_on=["open"]), "stop_on"),
+        (lambda s: s.update(tracking={"opens": "no"}), "tracking"),
+        (lambda s: s.update(daily_cap_per_inbox=0), "daily_cap_per_inbox"),
+    ],
+)
+def test_sequence_problems(mutate: Any, message: str) -> None:
+    seq = json.loads(json.dumps(SEQUENCE))
+    mutate(seq)
+    with pytest.raises(sending.ConnectorError, match=message):
+        sending.build_playbook(seq, slug="x-y", title="Some title", today=date(2026, 11, 20), compliance=ATTESTED)
+
+
+def test_build_playbook_rejects_bad_slug_and_schema() -> None:
+    with pytest.raises(sending.ConnectorError, match="not a slug"):
+        sending.build_playbook(SEQUENCE, slug="Bad Slug", title="Some title", today=date(2026, 11, 20), compliance={})
+    with pytest.raises(sending.ConnectorError, match="title"):
+        sending.build_playbook(SEQUENCE, slug="ok", title="x", today=date(2026, 11, 20), compliance={})
+
+
+def test_cli_sequence_writes_a_valid_draft(client_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    seq = client_repo / ".gtm" / "seq.json"
+    seq.parent.mkdir()
+    seq.write_text(json.dumps(SEQUENCE))
+    rc = sending.main([
+        "--root", str(client_repo), "sequence", "--file", str(seq), "--slug", "fintech-cto",
+        "--title", "Fintech CTO opener", "--opt-out", "--physical-address", "--suppression", "--today", "2026-11-20",
+    ])  # fmt: skip
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["status"] == "draft" and out["file_removed"] is True
+    pb = load_yaml((client_repo / out["path"]).read_text())
+    assert pb["connector_version"] == "1.0.0"
+    for step in pb["sequence"]:
+        for v in step["variants"]:
+            assert (client_repo / v["body_template_ref"]).is_file()
+    assert validate_repo(client_repo) == []
+
+
+def test_sequence_that_fails_validation_is_rolled_back(client_repo: Path) -> None:
+    index_before = (client_repo / "index.json").read_text()
+    seq = json.loads(json.dumps(SEQUENCE))
+    seq["steps"][0]["variants"][0]["body"] = (
+        "Write to jane" + "@acme.com for details."
+    )  # split so this file is not itself flagged
+    with pytest.raises(sending.ConnectorError, match="the playbook was not saved"):
+        sending.import_sequence(client_repo, seq, slug="leaky", title="Leaky opener", compliance=ATTESTED)
+    assert not list((client_repo / "playbooks").rglob("*.yaml"))
+    assert not (client_repo / "bodies").exists() or not list((client_repo / "bodies").iterdir())
+    assert (client_repo / "index.json").read_text() == index_before
+
+
+def test_sequence_never_overwrites(client_repo: Path) -> None:
+    kw: dict[str, Any] = {"slug": "x-y", "title": "Some title", "compliance": ATTESTED, "today": date(2026, 11, 20)}
+    pb, _ = sending.import_sequence(client_repo, SEQUENCE, **kw)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sending, "rand4", lambda: pb["id"][-4:])
+        with pytest.raises(sending.ConnectorError, match="already exists"):
+            sending.import_sequence(client_repo, SEQUENCE, **kw)

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "contract": "sending/1",
+  "version": "1.0.0",
+  "metrics": {
+    "counts": "cumulative",
+    "campaign_ref": "campaign_ref",
+    "arms": "arms",
+    "arm_ref": "arm_ref",
+    "counters": {
+      "contacted": "contacted",
+      "delivered": "delivered",
+      "positive_replies": "positive_replies",
+      "replies": "replies",
+      "meetings": "meetings",
+      "bounces": "bounces",
+      "spam_complaints": "spam_complaints",
+      "unsubscribes": "unsubscribes"
+    }
+  },
+  "notes": "Starting mapping: it expects the tool to return each counter under its own name. If the tool uses other names, change the paths, remove counters the tool does not report, and bump version. See docs/SENDING_ADAPTER.md in the platform for the syntax and a worked example."
+}

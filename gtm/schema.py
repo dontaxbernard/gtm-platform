@@ -25,6 +25,7 @@ SCHEMA_NAMES = (
     "taxonomy-banned",
     "registry",
     "index",
+    "sending-adapter",
 )
 
 

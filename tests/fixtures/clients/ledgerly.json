@@ -7,7 +7,7 @@
   "segment": { "verticals": ["fintech"], "company_sizes": ["201-400"], "personas": ["CISO"], "geos": ["US", "CA"] },
   "offer_type": "audit-readiness",
   "channels": ["email"],
-  "connectors": { "sending": { "secret_ref": "env:GTM_SENDING_KEY", "read_tools": ["fetch_campaign_report", "campaign_metrics"] } },
+  "connectors": { "sending": { "secret_ref": "env:GTM_SENDING_KEY", "read_tools": ["fetch_campaign_report", "campaign_metrics"], "metrics_tools": ["campaign_metrics"] } },
   "owners": ["@sam-operator"],
   "data_retention_days": 365,
   "status": "active"

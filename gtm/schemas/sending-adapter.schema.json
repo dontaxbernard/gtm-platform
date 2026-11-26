@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtm.local/schemas/sending-adapter.schema.json",
+  "title": "Sending-tool adapter: maps a company's sending tool onto the sending/1 contract (D24)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract",
+    "version",
+    "metrics"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "contract": {
+      "const": "sending/1"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counts",
+        "arm_ref",
+        "counters"
+      ],
+      "properties": {
+        "counts": {
+          "const": "cumulative",
+          "description": "counters are campaign-to-date totals as of the pull"
+        },
+        "campaign_ref": {
+          "$ref": "#/$defs/path"
+        },
+        "arms": {
+          "$ref": "#/$defs/path"
+        },
+        "arm_ref": {
+          "$ref": "#/$defs/path"
+        },
+        "counters": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/counter"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "path": {
+      "type": "string",
+      "pattern": "^([A-Za-z0-9_-]{1,64}(\\.[A-Za-z0-9_-]{1,64}){0,7})?$"
+    },
+    "nonempty_path": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}(\\.[A-Za-z0-9_-]{1,64}){0,7}$"
+    },
+    "counter": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/nonempty_path"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sum"
+          ],
+          "properties": {
+            "sum": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "$ref": "#/$defs/nonempty_path"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "labels",
+            "count",
+            "ignore"
+          ],
+          "properties": {
+            "labels": {
+              "$ref": "#/$defs/nonempty_path"
+            },
+            "count": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "ignore": {
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "difference"
+          ],
+          "properties": {
+            "difference": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z_]+$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

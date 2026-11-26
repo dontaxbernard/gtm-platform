@@ -19,12 +19,14 @@ import datetime as _dt
 import os
 import re
 import sys
+import time
 from collections.abc import Mapping
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import common
+import pull_capture
 
 MAX_CHARS = 2500
 CONF_RANK = {"high": 3, "medium": 2, "low": 1, "insufficient": 0}
@@ -336,10 +338,7 @@ def fit(sections: list[list[str]], lesson_section: int | None) -> str:
 
 
 def sending_read_tools(client: Mapping[str, Any]) -> list[str]:
-    connectors = client.get("connectors")
-    sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
-    tools = sending.get("read_tools") if isinstance(sending, Mapping) else None
-    return [t for t in common.as_list(tools) if isinstance(t, str) and t]
+    return sorted(common.sending_read_tools(client))
 
 
 def client_context(root: str, config: Mapping[str, Any]) -> str:
@@ -372,6 +371,11 @@ def client_context(root: str, config: Mapping[str, Any]) -> str:
         warnings.append(
             "No sending-tool reads are declared (connectors.sending.read_tools), so every sending-tool call asks the "
             "operator."
+        )
+    elif not common.sending_metrics_tools(client):
+        warnings.append(
+            "No metrics tools are declared (connectors.sending.metrics_tools), so campaign numbers can't be imported "
+            "from the sending tool."
         )
     note = stale_note(root, client_index, "client")
     if note:
@@ -488,6 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         payload = common.read_payload()
         root = common.project_dir(payload)
+        client = common.load_client(root) if common.detect_mode(root) == common.MODE_CLIENT else None
+        if client is not None:
+            pull_capture.prune(common.capture_root(str(client["id"])), time.time())
         _, text = build_context(root)
         common.emit(common.additional_context("SessionStart", text))
     except Exception:

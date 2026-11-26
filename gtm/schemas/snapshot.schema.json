@@ -124,6 +124,21 @@
     "sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "captures": {
+      "description": "sha256 of each sending-tool response this snapshot was read from (D24)",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "adapter_sha256": {
+      "description": "sha256 of the workspace adapter used to read the captures (D24)",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     }
   }
 }

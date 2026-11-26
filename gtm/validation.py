@@ -19,6 +19,7 @@ import yaml
 from gtm import anonymize, compliance, prereg, provenance, stats
 from gtm import index as gindex
 from gtm.config import load_config
+from gtm.connectors import sending
 from gtm.schema import validate as schema_validate
 from gtm.util import (
     FrontmatterError,
@@ -333,6 +334,28 @@ def _check_client_anti_pattern(ctx: _Ctx, path: Path, a: dict[str, Any], decisio
         ctx.add(path, "anti_pattern", "guardrail-driven failures must set failure_class: deliverability")
 
 
+def _check_adapter_versions(
+    ctx: _Ctx, snaps: Sequence[tuple[Path, Mapping[str, Any]]], adapter: Mapping[str, Any] | None
+) -> None:
+    """One adapter version means one mapping: a changed mapping needs a new version (D24)."""
+    used: dict[str, set[str]] = {}
+    for _, snap in snaps:
+        if snap.get("source") == sending.SOURCE and isinstance(snap.get("adapter_sha256"), str):
+            used.setdefault(str(snap.get("connector_version")), set()).add(snap["adapter_sha256"])
+    path = ctx.root / sending.ADAPTER_PATH
+    for version, hashes in sorted(used.items()):
+        if len(hashes) > 1:
+            ctx.add(path, "provenance", f"snapshots read with adapter {version} used {len(hashes)} different mappings")
+    if adapter is not None:
+        hashes = used.get(str(adapter["version"]), set())
+        if hashes and sending.adapter_sha256(adapter) not in hashes:
+            ctx.add(
+                path,
+                "provenance",
+                f"the mapping changed since snapshots were read with version {adapter['version']}; bump the version",
+            )
+
+
 def validate_client(ctx: _Ctx) -> None:
     root = ctx.root
     client = _load_json(ctx, root / "client.json")
@@ -348,6 +371,16 @@ def validate_client(ctx: _Ctx) -> None:
                     f"connectors.{name}.secret_ref must be op://, vault:, env: or keychain:",
                 )
         own_terms = anonymize.denylist_from_clients([client])
+        conn = (client.get("connectors") or {}).get("sending") or {}
+        stray = sorted(set(map(str, conn.get("metrics_tools") or [])) - set(map(str, conn.get("read_tools") or [])))
+        if stray:
+            ctx.add(root / "client.json", "schema", f"connectors.sending.metrics_tools not in read_tools: {stray}")
+    adapter: dict[str, Any] | None = None
+    if (root / sending.ADAPTER_PATH).is_file():
+        try:
+            adapter = sending.load_adapter(root)
+        except sending.ConnectorError as exc:
+            ctx.add(root / sending.ADAPTER_PATH, "schema", str(exc))
 
     snaps = provenance.load_snapshots(root)
     seen_snaps: list[tuple[Path, dict[str, Any]]] = []
@@ -368,6 +401,7 @@ def validate_client(ctx: _Ctx) -> None:
         else:
             ctx.add(snap_path, "id", "file name must be YYYY-MM-DDTHHMMZ-<source>-<ref>.json")
     _check_unique_ids(ctx, seen_snaps)
+    _check_adapter_versions(ctx, seen_snaps, adapter)
 
     decisions: dict[str, dict[str, Any]] = {}
     loaded: list[tuple[Path, dict[str, Any]]] = []

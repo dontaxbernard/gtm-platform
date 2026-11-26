@@ -125,6 +125,15 @@
             },
             "uniqueItems": true,
             "description": "Exact MCP tool names on this connector's server that only read, bare (fetch_report) or as Claude Code shows them (mcp__sending__fetch_report). The guard runs these without a prompt; every other tool asks the operator."
+          },
+          "metrics_tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "uniqueItems": true,
+            "description": "declared reads that return campaign reports; only their responses are captured for import (D24). Each must also be in read_tools."
           }
         },
         "additionalProperties": true

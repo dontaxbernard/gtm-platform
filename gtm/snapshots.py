@@ -108,11 +108,14 @@ def normalize(
     channel: str = "email",
     campaign_ref: str | None = None,
     pulled_at: datetime | None = None,
+    captures: Sequence[str] = (),
+    adapter_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Build a sealed snapshot from connector output.
 
     `raw` must hold `arms` (list of mappings) and may hold `campaign_ref`.
-    Everything not whitelisted is dropped.
+    Everything not whitelisted is dropped. `captures` and `adapter_sha256` record where a
+    connector import's numbers came from (D24); they are sealed with the rest.
     """
     if not SOURCE_RE.match(source):
         raise SnapshotError(f"source '{source}' must be a lowercase slug")
@@ -142,6 +145,10 @@ def normalize(
         "channel": channel,
         "arms": arms,
     }
+    if captures:
+        snap["captures"] = list(captures)
+    if adapter_sha256:
+        snap["adapter_sha256"] = adapter_sha256
     sealed = provenance.seal(snap)
     errors = schema_validate("snapshot", sealed)
     if errors:

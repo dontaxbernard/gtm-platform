@@ -7,7 +7,7 @@
   "segment": { "verticals": ["fintech"], "company_sizes": ["51-200"], "personas": ["VP Engineering"], "geos": ["US"] },
   "offer_type": "compliance-automation",
   "channels": ["email"],
-  "connectors": { "sending": { "secret_ref": "op://GTM/northwind-pay-sending/credential", "read_tools": ["fetch_campaign_report", "campaign_metrics"] } },
+  "connectors": { "sending": { "secret_ref": "op://GTM/northwind-pay-sending/credential", "read_tools": ["fetch_campaign_report", "campaign_metrics"], "metrics_tools": ["campaign_metrics"] } },
   "crm": { "system": "hubspot", "attribution_enabled": false },
   "owners": ["@alex-operator"],
   "data_retention_days": 730,

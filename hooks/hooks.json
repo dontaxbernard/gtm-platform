@@ -30,6 +30,17 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "^mcp__sending__",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/pull_capture.py"],
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "^(Edit|Write|MultiEdit|Bash|Skill)$|^mcp__.*",
         "hooks": [
           {

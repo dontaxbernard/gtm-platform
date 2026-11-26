@@ -38,8 +38,15 @@ MCP_RESOURCE_TOOLS = {"ReadMcpResourceTool", "ListMcpResourcesTool"}
 # company workspace declares as reads (`connectors.sending.read_tools` in client.json) run without a
 # prompt; every other call asks the operator. Credential and integration surfaces are always denied.
 SENDING_ALWAYS_DENY = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNORECASE)
-# Files that decide what the guard allows: an edit asks the operator (G5), a shell command can't write them.
-CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json"})
+# A sequence import with compliance flags records the operator's attestation, so the operator approves it.
+ATTESTATION_RE = re.compile(
+    r"(?:sending_import\.py|gtm\.connectors\.sending)\b.*\s--(?:opt-out|physical-address|suppression)\b", re.DOTALL
+)
+AWK = re.compile(r"^(?:awk|gawk|mawk|nawk|busybox)$")
+INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|ruby|perl|deno|bun|bash|sh|zsh|dash|ksh)$")
+# Files that decide what the guard allows or how a tool's numbers are read: an edit asks the operator (G5),
+# and a shell command can't write them.
+CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json", "connectors/sending.json"})
 
 NETWORK_TOOLS = {
     "curl",
@@ -446,6 +453,49 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             if nested:
                 asks.append(nested)
 
+        # Leaving the workspace without a path the guard can follow (D24).
+        assigned = {w.split("=", 1)[0] for w in seg.words if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w)}
+        if assigned & {"HOME", "CDPATH", "OLDPWD", "PWD"}:
+            return Decision(
+                DENY,
+                "G8",
+                f"Setting {', '.join(sorted(assigned & {'HOME', 'CDPATH', 'OLDPWD', 'PWD'}))} "
+                "changes where paths lead; the guard can't follow it.",
+            )
+        cd_target = next((a for a in args if a == "-" or not a.startswith("-")), None) if name == "cd" else None
+        if (name == "cd" and cd_target in {None, "", "~", "-"}) or name in {"pushd", "popd"}:
+            return Decision(
+                DENY, "G8", f"'{' '.join([name, *args[:1]])}' leaves the workspace; cd to a path inside it."
+            )
+
+        # Programs the guard can't read: only the plugin's own scripts run unprompted (D24).
+        if ctx.mode in {common.MODE_CLIENT, common.MODE_REVIEW}:
+            first = words[0] if words else ""
+            inline = bool({"-c", "-e", "--eval", "-p"} & set(args))
+            info_only = bool(args) and all(a in {"--version", "-V", "--help", "-h"} for a in args)
+            reason = ""
+            if name == "find" and {"-exec", "-execdir", "-ok", "-okdir"} & set(args):
+                reason = "runs another command for each file found (find -exec)"
+            elif AWK.match(name) and ("-f" in args or any(re.search(r"[>|]|system|getline", a) for a in args)):
+                reason = "runs an awk program that writes files or runs commands"
+            elif INTERPRETERS.match(name) and not inline and not info_only:
+                rest = list(args)
+                while rest and rest[0].startswith("-") and rest[0] != "-":
+                    rest = rest[2:] if rest[0] in {"-X", "-W"} else rest[1:]
+                script = rest[0] if rest and rest[0] != "-" else ""
+                if "-m" in args or not script:
+                    reason = "runs code the guard can't read (a module or code from standard input)"
+                else:
+                    path = common.canon(os.path.expandvars(script), seg.base)
+                    if not common.is_within(path, ctx.plugin_root):
+                        reason = f"runs a program that isn't one of the platform's scripts ({script})"
+            elif "/" in first and not INTERPRETERS.match(name):
+                path = common.canon(os.path.expandvars(first), seg.base)
+                if ctx.rel(path) is not None:
+                    reason = f"runs a program from the workspace ({ctx.rel(path)})"
+            if reason:
+                asks.append(Decision(DENY if review else ASK, "G8", f"This {reason}. Confirm with the operator."))
+
         # Inline interpreters that write files.
         if name.startswith(("python", "node", "ruby", "perl", "deno", "bun")) and any(
             a in {"-c", "-e", "--eval", "-p"} for a in args
@@ -693,7 +743,17 @@ def rule_g8_bash(ctx: Ctx) -> Decision | None:
     command = ctx.tool_input.get("command")
     if not isinstance(command, str):
         return None
-    return analyze_bash(ctx, command)
+    if common.CAPTURE_PATH_RE.search(command):
+        return Decision(DENY, "G8", "Captured sending-tool responses are written only by the capture hook.")
+    decision = analyze_bash(ctx, command)
+    if (decision is None or decision.kind != DENY) and ATTESTATION_RE.search(command):
+        return Decision(
+            ASK,
+            "G8",
+            "This saves a playbook with your attestation that every email has an opt-out, the footer has a "
+            "physical address, or the suppression list is honored. Approve only if you have checked that yourself.",
+        )
+    return decision
 
 
 def mcp_target(ctx: Ctx) -> tuple[str, str] | None:
@@ -712,14 +772,7 @@ def mcp_target(ctx: Ctx) -> tuple[str, str] | None:
 
 
 def sending_read_tools(client: Mapping[str, Any] | None) -> frozenset[str]:
-    """Exact tool names the workspace declares as reads (bare or `mcp__sending__`-prefixed); anything else asks."""
-    connectors = (client or {}).get("connectors")
-    sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
-    tools = sending.get("read_tools") if isinstance(sending, Mapping) else None
-    prefix = "mcp__sending__"
-    return frozenset(
-        t[len(prefix) :] if t.startswith(prefix) else t for t in common.as_list(tools) if isinstance(t, str) and t
-    )
+    return common.sending_read_tools(client)
 
 
 def target_ref(tool_input: Mapping[str, Any]) -> str | None:

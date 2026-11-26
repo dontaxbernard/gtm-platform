@@ -194,6 +194,39 @@ def load_json_or(path: str, default: Any) -> Any:
         return default
 
 
+SENDING_PREFIX = "mcp__sending__"
+CAPTURE_PATH_RE = re.compile(r"gtm[/\\]+pulls", re.IGNORECASE)
+
+
+def capture_root(client_id: str) -> str:
+    """Where hooks/pull_capture.py keeps one company's verbatim sending-tool responses (D24).
+
+    Outside every workspace, under the account's real home folder (not $HOME, which a command can
+    override), so Claude's tools can't write there: the guard denies Write, Edit and shell paths
+    outside the workspace. gtm/connectors/sending.py resolves the same folder.
+    """
+    import pwd
+
+    return os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "gtm", "pulls", client_id)
+
+
+def sending_read_tools(client: Mapping[str, Any] | None, key: str = "read_tools") -> frozenset[str]:
+    """Exact tool names the workspace declares under `connectors.sending.<key>` (bare or prefixed)."""
+    connectors = (client or {}).get("connectors")
+    sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
+    tools = sending.get(key) if isinstance(sending, Mapping) else None
+    return frozenset(
+        t[len(SENDING_PREFIX) :] if t.startswith(SENDING_PREFIX) else t
+        for t in as_list(tools)
+        if isinstance(t, str) and t
+    )
+
+
+def sending_metrics_tools(client: Mapping[str, Any] | None) -> frozenset[str]:
+    """Declared reads that return campaign reports; only their responses are captured for import."""
+    return sending_read_tools(client, "metrics_tools") & sending_read_tools(client)
+
+
 def load_client(root: str) -> dict[str, Any] | None:
     data = load_json_or(os.path.join(root, "client.json"), None)
     if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
