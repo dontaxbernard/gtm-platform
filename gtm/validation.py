@@ -55,9 +55,13 @@ class _Ctx:
         self.display_root = display_root
         self.denylist = denylist
         self.issues: list[Issue] = []
-        self.config = load_config(root)
-        self.banned = compliance.load_banned(root)
-        self.taxonomy = compliance.load_taxonomy_keys(root)
+        try:
+            self.config = load_config(root)
+            self.banned = compliance.load_banned(root)
+            self.taxonomy = compliance.load_taxonomy_keys(root)
+        except ValueError as exc:  # report a corrupt config or taxonomy instead of crashing
+            self.add(root, "parse", f"config or taxonomy is not valid JSON: {exc}")
+            self.config, self.banned, self.taxonomy = load_config(None), compliance.load_banned(None), None
 
     def rel(self, path: Path) -> str:
         try:
@@ -200,10 +204,9 @@ def _check_playbook(
                 ref = variant.get("body_template_ref")
                 if ref and not (ctx.root / ref).is_file():
                     ctx.add(path, "reference", f"body_template_ref '{ref}' does not exist")
-        if decisions is not None:
-            for ref in (pb.get("source") or {}).get("decision_refs") or []:
-                if ref not in decisions:
-                    ctx.add(path, "reference", f"source.decision_refs '{ref}' does not exist")
+        for ref in (pb.get("source") or {}).get("decision_refs") or []:
+            if ref not in (decisions or {}):
+                ctx.add(path, "reference", f"source.decision_refs '{ref}' does not exist")
     elif "{{" not in canonical_json(pb):
         ctx.add(path, "anonymize", "shared playbook text must be generalized with {{placeholders}}")
     return pb

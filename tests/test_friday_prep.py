@@ -404,3 +404,158 @@ def test_effects_too_far_apart_narrow_to_the_vertical_that_clears_the_bar(home: 
     g = group(report(home))
     # Two companies in two verticals, no vertical with two on its own: not promoted anywhere.
     assert (g["verdict"], g["reason"]) == ("candidate", "heterogeneous_effect")
+
+
+# --------------------------------------------------------------------------- #
+# Helper edge cases
+# --------------------------------------------------------------------------- #
+
+
+def _ev(cid: str, lift: float, vertical: str) -> dict[str, Any]:
+    return {"client_ref": cid, "decision_id": f"dec-{cid}", "relative_lift": lift, "confidence": "medium",
+            "provenance": "api", "vertical": vertical, "outcome": "win" if lift > 0 else "loss",
+            "delivered_per_arm": 1000, "ci95_relative": [lift - 0.1, lift + 0.1]}  # fmt: skip
+
+
+def test_helper_edge_cases(tmp_path: Path) -> None:
+    from gtm.config import DEFAULT_CONFIG
+
+    (tmp_path / "broken.md").write_text("---\n: [\n---\n")
+    assert friday_prep._frontmatters(tmp_path) == []
+    with pytest.raises(friday_prep.PrepError, match="no registry"):
+        friday_prep.load_companies(tmp_path)
+    assert friday_prep._single(["Fintech"]) == "fintech" and friday_prep._single(["a", "b"]) is None
+    company = friday_prep.Company("acme-co", "c-1", tmp_path, {})
+    assert friday_prep.evidence_for(company, {"status": "running", "type": "ab_test"}) is None
+    assert friday_prep.evidence_for(company, {"status": "concluded", "type": "ab_test", "results": {}}) is None
+    bare = {"client_ref": "c-1", "decision_id": "d-1", "confidence": "low", "provenance": "api"}
+    assert set(friday_prep.lesson_evidence(bare)) == {"client_ref", "decision_id", "relative_lift", "confidence",
+                                                       "provenance"}  # fmt: skip
+    assert friday_prep.applies_to([{"offer_type": "Audit", "vertical": "Fintech"}]) == {
+        "verticals": ["fintech"],
+        "offer_types": ["audit"],
+    }
+    promo = DEFAULT_CONFIG["promotion"]
+    far_apart = [_ev("c-1", 0.5, "fintech"), _ev("c-2", 0.6, "fintech"), _ev("c-3", 5.0, "healthtech")]
+    verdict, reason, used = friday_prep.verdict_for(far_apart, [], "positive", ["x.y"], promo, {}, None)
+    assert (verdict, reason) == ("promote_segment", "heterogeneous_effect") and len(used) == 2
+    mixed = [_ev("c-1", 0.5, "fintech"), _ev("c-2", -0.6, "fintech")]
+    assert friday_prep.verdict_for(mixed, [], "positive", ["x.y"], promo, {}, None)[:2] == ("reject", "mixed_direction")
+    assert friday_prep._agreement([], "positive") == 0.0
+    assert friday_prep._version_bump([], [], [], True, False) == {"level": "PATCH", "reason": "efficacy updates"}
+
+
+def test_ops_metrics_ignore_other_rows_and_states(tmp_path: Path) -> None:
+    company = friday_prep.Company("acme-co", "c-1", tmp_path, {})
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / "a.jsonl").write_text('{"client_ref": "c-1", "decision": "allow", "rule": "G1"}\n')
+    (tmp_path / "plugin" / "workflow").mkdir(parents=True)
+    (tmp_path / "plugin" / "workflow" / "s.json").write_text('{"suggested": ["not", "a", "map"]}')
+    ops = friday_prep._ops_metrics([company], tmp_path / "audit", tmp_path / "plugin")
+    assert ops["guard"] == {"deny": {}, "ask": {}} and ops["crystallize_suggestions"] == 0
+
+
+def test_apply_edge_cases(home: Path) -> None:
+    from gtm.util import dump_yaml
+
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    g = group(rep)
+    path = home / g["entry_path"]
+    finish(path)
+    lesson_id = read_frontmatter(path)[0]["id"]
+    # Re-applied to an active lesson: universal scope, then a candidate verdict that never demotes it.
+    for verdict in ("promote_universal", "candidate"):
+        friday_prep.apply(home, {"groups": [{**g, "existing_entry": lesson_id, "verdict": verdict}]}, TODAY)
+        data = read_frontmatter(path)[0]
+        assert data["status"] == "active" and data["scope"] == "universal"
+    # Rows for unknown lessons, unchanged efficacy and an unknown deprecation change nothing.
+    eff = {**read_frontmatter(path)[0]["efficacy"], "lesson_id": lesson_id}
+    eff.setdefault("baseline_tests", None)
+    eff.setdefault("p_better", None)
+    friday_prep.apply(home, {"efficacy": [eff, {**eff, "lesson_id": "les-unknown"}]}, TODAY)
+    done = friday_prep.apply(home, {"efficacy": [eff], "deprecations": [{"lesson_id": "les-unknown", "reason": "x"}]},
+                             TODAY)  # fmt: skip
+    assert done.deprecated == [] and done.efficacy_updated == []
+    # Playbook drafts: a missing source, an unknown company, and one that still names the company.
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    (ws / "playbooks" / "email").mkdir(parents=True, exist_ok=True)
+    source = ws / "playbooks" / "email" / "pb-leaky.yaml"
+    source.write_text(dump_yaml({"id": "pb-leaky", "title": "t", "applies_to": {"verticals": ["Northwind Pay"]},
+                                 "sequence": [{"variants": [{"id": "a"}]}], "source": {}}))  # fmt: skip
+    rel = source.relative_to(home).as_posix()
+    items = [
+        {"source_path": "clients/missing.yaml", "draft_path": "shared/playbooks/email/a.yaml", "client_ref": "c-1"},
+        {"source_path": rel, "draft_path": "shared/playbooks/email/b.yaml", "client_ref": "c-00000000"},
+        {"source_path": rel, "draft_path": "shared/playbooks/email/c.yaml", "client_ref": ref("northwind-pay")},
+    ]
+    done = friday_prep.apply(home, {"playbooks": items}, TODAY)
+    assert done.playbooks == [] and len(done.playbooks_skipped) == 1 and "pb-leaky" in done.playbooks_skipped[0]
+
+
+def _seed(shared: Path, lesson_id: str, keys: list[str], status: str, review_by: str = "2027-06-01") -> None:
+    data = {
+        "schema_version": 1, "id": lesson_id, "title": "Seeded lesson", "status": status, "scope": "segment",
+        "polarity": "positive", "channel": "email", "applies_to": {"verticals": ["fintech"]}, "pattern_keys": keys,
+        "confidence": "medium", "validation_level": "leading", "evidence": [],
+        "mechanism": "A seeded mechanism for {{persona}} buyers.", "how_to_apply": "Seeded steps.",
+        "boundary": "Seeded boundary.",
+        "efficacy": {"applications": 0, "wins_when_applied": 0, "baseline_win_rate": None, "status": "unmeasured"},
+        "first_promoted": "2026-10-01", "last_validated": "2026-10-01", "review_by": review_by,
+    }  # fmt: skip
+    (shared / "lessons" / f"{lesson_id}.md").write_text(render_frontmatter(data, "\n"))
+
+
+def test_report_edge_cases(home: Path) -> None:
+    shared = home / "shared"
+    config = read_json(shared / "config" / "gtm.json")
+    config["efficacy_min_applications"] = 2
+    (shared / "config" / "gtm.json").write_text(json.dumps(config))
+    registry.update(home, "carewell-clinics", status="inactive")
+    seed_id, quiet_id, helper_id = (
+        "les-20261001-seeded-s1s1", "les-20261001-quiet-q1q1", "les-20261001-helper-h1h1"
+    )  # fmt: skip
+    # A seed contradicted by a high-confidence loss is due for review but not deprecated.
+    _seed(shared, seed_id, ["subject_line.question"], "seed", review_by="2026-11-30")
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", HIGH_LOSS, slug="question-loss")
+    # An active lesson with no evidence this week, contradicted by a high-confidence loss.
+    _seed(shared, quiet_id, ["offer.trial"], "active")
+    experiment(home, "ledgerly", HIGH_LOSS, slug="trial-loss", keys=("offer.trial",))
+    # A lesson that helps where it is applied, due for review.
+    _seed(shared, helper_id, ["angle.trigger_event"], "active", review_by="2026-11-30")
+    for i, cid in enumerate(("northwind-pay", "ledgerly")):
+        experiment(home, cid, HIGH_WIN, slug=f"applied-{i}", keys=("offer.benchmark",), lessons=(helper_id,))
+        experiment(home, cid, MEDIUM_LOSS, slug=f"baseline-{i}", keys=("offer.benchmark",))
+    # An inconclusive test, and one whose pattern keys were removed, are not evidence.
+    experiment(home, "northwind-pay", ((1170, 14), (1150, 14)), slug="flat-test", keys=("angle.peer_proof",))
+    no_keys = experiment(home, "northwind-pay", MEDIUM_WIN, slug="no-keys", keys=("angle.peer_proof",))
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    path = next((ws / "decisions").glob("*no-keys*.md"))
+    data, body = read_frontmatter(path)
+    data["prereg"]["pattern_keys"] = []
+    path.write_text(render_frontmatter(data, body))
+    rep = report(home)
+    due = {d["lesson_id"]: d["reason"] for d in rep["due_for_review"]}
+    assert due[seed_id] == "contradicted" and due[helper_id] == "efficacy_helping"
+    deprecated = {d["lesson_id"] for d in rep["deprecations"]}
+    assert quiet_id in deprecated and seed_id not in deprecated
+    assert all(no_keys not in [e["decision_id"] for e in g["evidence"]] for g in rep["groups"])
+
+
+def test_active_lesson_stays_active_when_a_company_stops_sharing(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    path = home / group(rep)["entry_path"]
+    finish(path)
+    # Ledgerly stops sharing and its evidence leaves the lesson; one company is left.
+    registry.update(home, "ledgerly", share_lessons=False)
+    data, body = read_frontmatter(path)
+    data["evidence"] = [e for e in data["evidence"] if e["client_ref"] == ref("northwind-pay")]
+    path.write_text(render_frontmatter(data, body))
+    later = group(report(home, date(2026, 12, 11)))
+    assert later["verdict"] == "candidate" and later["reason"] == "single_client"

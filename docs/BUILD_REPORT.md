@@ -146,6 +146,6 @@ The full table (D1 to D25 and spec gaps G-1 to G-5) is in [IMPLEMENTATION_NOTES.
 
 ### Coverage
 
-All tests pass on Python 3.11, 3.12 and 3.13. CI runs `pytest --cov=gtm --cov-fail-under=90`, which gives 96% line and branch coverage of `gtm/`, with every module at 90% or above. Adding `--cov=hooks` gives 94% over both. The hooks read lower (82% to 96%) because many of their tests run them as real subprocesses, which coverage doesn't count. Lint (ruff), formatting, type checks (mypy, with `--strict` on the hooks), the vendor-neutrality test and `claude plugin validate --strict` also pass.
+All tests pass on Python 3.11, 3.12 and 3.13. CI runs `pytest --cov=gtm --cov-fail-under=100`: every line and branch of `gtm/` is covered, and CI fails if that ever drops. Adding `--cov=hooks` gives 94% over both. The hooks read lower (82% to 96%) because many of their tests run them as real subprocesses, which coverage doesn't count. Lint (ruff), formatting, type checks (mypy, with `--strict` on the hooks), the vendor-neutrality test and `claude plugin validate --strict` also pass.
 
 Known limits of the tests: the end-to-end tests rely on `tests/conftest.py` (a fixed clock and fixed ids) and on test-only switches in the hooks (`GTM_FAKE_NOW`, `GTM_GUARD_TEST_RAISE`), which do nothing unless set. SessionStart's stale-index warning compares file lists, so it catches new and deleted files but not an edited one; `gtm start` and `gtm validate` catch edits.

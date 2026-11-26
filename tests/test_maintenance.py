@@ -217,3 +217,97 @@ def test_digest_workflow_template_is_pinned_and_read_only() -> None:
     step = workflow["jobs"]["digest"]["steps"][1]["with"]
     assert step["anthropic_api_key"] == "${{ secrets.ANTHROPIC_API_KEY }}"
     assert "Write" not in step["claude_args"] and "Edit" not in step["claude_args"]
+
+
+def test_isolation_edge_cases(home: Path, capsys: Any) -> None:
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    reg = home / "registry" / "clients.json"
+    base = git(ws, "rev-parse", "HEAD")
+    (ws / "context" / "icp.md").unlink()  # a deleted file has nothing to scan
+    (ws / "context" / "notes.md").write_text("# Notes\n\nWe beat Carewell Clinics last year.\n")
+    commit(ws, "notes")
+    assert maintenance.isolation_main(["--root", str(ws), "--base", base, "--registry", str(reg)]) == 1
+    assert "names a registered company" in capsys.readouterr().out
+
+
+def test_export_a_shared_brain_with_entries(home: Path) -> None:
+    shared = home / "shared"
+    (shared / "lessons" / "les-x.md").write_text(render_frontmatter({"schema_version": 1, "id": "les-x"}, "\n"))
+    (shared / "playbooks" / "email").mkdir(parents=True, exist_ok=True)
+    (shared / "playbooks" / "email" / "pb.yaml").write_text("id: pb-x\n")
+    kinds = [json.loads(line)["kind"] for line in maintenance.export_jsonl(shared).splitlines()]
+    assert kinds == ["lesson", "playbook"]
+
+
+def test_migrate_yaml_json_and_missing_files(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    (ws / "playbooks" / "email").mkdir(parents=True, exist_ok=True)
+    (ws / "playbooks" / "email" / "pb.yaml").write_text("schema_version: 1\nid: pb-x\n")
+    for kind in ("playbook", "snapshot"):
+        monkeypatch.setitem(maintenance.CURRENT, kind, 2)
+        monkeypatch.setitem(maintenance.MIGRATIONS, (kind, 1), lambda d: d)
+    monkeypatch.setattr(maintenance, "schema_validate", lambda kind, data: [])
+    done = maintenance.migrate(ws, apply=True)
+    assert {d["steps"][0].split()[0] for d in done} == {"playbook", "snapshot"}
+    assert "schema_version: 2" in (ws / "playbooks" / "email" / "pb.yaml").read_text()
+    assert maintenance.migrate(tmp_path) == []  # not a gtm repository: nothing to migrate
+    review = tmp_path / "review"
+    (review / "clients").mkdir(parents=True)
+    (review / "shared").mkdir()
+    assert maintenance.migrate(review) == []  # no registry file yet
+
+
+def test_schedule_edge_cases(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm import schedule
+
+    assert schedule._run(["true"]).returncode == 0
+    state = {"tab": "MAILTO=me\n", "fail": ""}
+
+    class Done:
+        def __init__(self, rc: int = 0, out: str = "") -> None:
+            self.returncode, self.stdout, self.stderr = rc, out, "boom"
+
+    def fake_run(cmd: list[str], stdin: str | None = None) -> Done:
+        if cmd[0] == state["fail"] and cmd[1] in ("-", "bootstrap"):
+            return Done(1)
+        if cmd[:2] == ["crontab", "-l"]:
+            return Done(0, state["tab"])
+        if cmd[:2] == ["crontab", "-"]:
+            state["tab"] = stdin or ""
+        return Done()
+
+    monkeypatch.setattr(schedule, "_run", fake_run)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GTM_REVIEW_DIR", str(home))
+    monkeypatch.setenv("GTM_SCHEDULE_BACKEND", "cron")
+    shared = home / "shared"
+    config = read_json(shared / "config" / "gtm.json")
+    config["review_local_time"] = "00:30"
+    (shared / "config" / "gtm.json").write_text(json.dumps(config))
+    assert schedule.job_time(shared) == (4, 23, 30)  # a Friday 00:30 review runs the loop Thursday 23:30
+    assert schedule.show()["scheduled"] is False
+    args = ["install", "--gtm", "/opt/gtm/cli/gtm", "--gtm-home", str(tmp_path / "gtm"), "--shared", str(shared)]
+    assert schedule.main(args) == 0
+    assert state["tab"].startswith("MAILTO=me\n") and "GTM_REVIEW_DIR=" in state["tab"]
+    assert schedule.main(["remove"]) == 0 and state["tab"] == "MAILTO=me\n"
+    state["fail"] = "crontab"
+    with pytest.raises(schedule.ScheduleError, match="crontab could not be updated"):
+        schedule.install(Path("/opt/gtm/cli/gtm"), tmp_path / "gtm", shared)
+    monkeypatch.setenv("GTM_SCHEDULE_BACKEND", "launchd")
+    assert schedule.remove() == {"backend": "launchd", "removed": False}
+    state["fail"] = "launchctl"
+    with pytest.raises(schedule.ScheduleError, match="launchctl could not load"):
+        schedule.install(Path("/opt/gtm/cli/gtm"), tmp_path / "gtm", shared)
+
+
+def test_release_refuses_a_loose_folder_and_an_invalid_brain(home: Path, tmp_path: Path, capsys: Any) -> None:
+    from gtm import release
+
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    assert release.main(["--shared", str(loose)]) == 1 and "not a git repository" in capsys.readouterr().err
+    shared = home / "shared"
+    (shared / "lessons" / "les-bad.md").write_text(render_frontmatter({"schema_version": 1, "id": "les-bad"}, "\n"))
+    commit(shared, "bad lesson")
+    assert release.main(["--shared", str(shared)]) == 1 and "does not validate" in capsys.readouterr().err

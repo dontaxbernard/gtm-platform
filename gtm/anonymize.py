@@ -354,9 +354,8 @@ def anonymize_playbook(
     source.pop("campaign_ref", None)
     source["client_refs"] = [ref or client_ref(client_id, salt)]
     out["source"] = source
-    for key in ("title",):
-        if isinstance(out.get(key), str):
-            out[key] = redact(out[key], terms, placeholder)
+    if isinstance(out.get("title"), str):
+        out["title"] = redact(out["title"], terms, placeholder)
     for step in out.get("sequence") or []:
         for variant in step.get("variants") or []:
             ref = variant.pop("body_template_ref", None)

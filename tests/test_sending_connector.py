@@ -19,6 +19,7 @@ from gtm.connectors import sending
 from gtm.util import load_yaml, read_json
 from gtm.validation import validate_repo
 
+REAL_CAPTURE_ROOT = sending.capture_root  # before conftest points it at tmp_path
 TEMPLATE = REPO / "templates" / "client-repo" / "connectors" / "sending.json"
 RAW_IDENTITY = json.loads((FIXTURES / "raw" / "sending-campaign.json").read_text())
 
@@ -555,3 +556,67 @@ def test_sequence_never_overwrites(client_repo: Path) -> None:
         mp.setattr(sending, "rand4", lambda: pb["id"][-4:])
         with pytest.raises(sending.ConnectorError, match="already exists"):
             sending.import_sequence(client_repo, SEQUENCE, **kw)
+
+
+# --------------------------------------------------------------------------- #
+# Edge cases
+# --------------------------------------------------------------------------- #
+
+
+def test_real_capture_root_is_under_the_home_folder() -> None:
+    assert REAL_CAPTURE_ROOT("acme").parts[-4:] == (".config", "gtm", "pulls", "acme")
+
+
+def test_build_playbook_without_cap_or_warmup() -> None:
+    seq = {k: v for k, v in SEQUENCE.items() if k not in ("daily_cap_per_inbox", "warmup_required")}
+    pb, _ = sending.build_playbook(seq, slug="x-y", title="Some title", today=date(2026, 11, 20), compliance=ATTESTED)
+    assert set(pb["deliverability"]) == {"tracking"}
+
+
+def test_read_object_and_discard_raw(client_repo: Path) -> None:
+    bad = client_repo / "bad.json"
+    bad.write_text("{nope")
+    with pytest.raises(sending.ConnectorError, match="not valid JSON"):
+        sending._read_object(bad)
+    bad.write_text("[]")
+    with pytest.raises(sending.ConnectorError, match="JSON object"):
+        sending._read_object(bad)
+    assert sending._discard_raw(client_repo, bad, keep=True) is False
+    assert sending._discard_raw(client_repo, bad, keep=False) is False  # outside the scratch folder
+    assert bad.exists()
+
+
+def test_import_metrics_passes_other_store_errors_through(hook_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(root: Path, snap: Any) -> Path:
+        raise sending.SnapshotError("disk says no")
+
+    monkeypatch.setattr(sending, "store", broken)
+    with pytest.raises(sending.SnapshotError, match="disk says no"):
+        sending.import_metrics(hook_env, [capture(hook_env, RAW_IDENTITY)], pulled_by="@alex-operator")
+
+
+def test_import_metrics_without_reindex(hook_env: Path) -> None:
+    before = (hook_env / "index.json").read_text()
+    sending.import_metrics(hook_env, [capture(hook_env, RAW_IDENTITY)], pulled_by="@alex-operator", reindex=False)
+    assert (hook_env / "index.json").read_text() == before
+
+
+def test_rollback_keeps_other_files_and_removes_a_new_index(client_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import gtm.validation
+
+    real = gtm.validation.validate_repo
+    calls: list[int] = []
+
+    def flaky(root: Path, *a: Any, **kw: Any) -> list[Any]:
+        calls.append(1)
+        if len(calls) == 1:
+            return list(real(root, *a, **kw))
+        (root / "bodies" / "keep.md").write_text("someone else's file")
+        return ["new problem"]
+
+    (client_repo / "index.json").unlink()
+    monkeypatch.setattr(gtm.validation, "validate_repo", flaky)
+    with pytest.raises(sending.ConnectorError, match="not saved"):
+        sending.import_sequence(client_repo, SEQUENCE, slug="x-y", title="Some title", compliance=ATTESTED)
+    assert (client_repo / "bodies" / "keep.md").exists()
+    assert not (client_repo / "index.json").exists()

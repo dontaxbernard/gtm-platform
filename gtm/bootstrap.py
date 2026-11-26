@@ -418,7 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(connect_sending(args.workspace, args.url, header=args.header, scheme=args.scheme))
         elif args.cmd == "tools":
             print(json.dumps(declare_tools(args.workspace, args.read_tool, args.metrics_tool)))
-        elif args.cmd == "sync":
+        else:  # sync
             print(install_shared_copy(args.workspace, args.shared, args.version))
     except (BootstrapError, registry.RegistryError, anonymize.AnonymizeError, OSError) as exc:
         print(f"bootstrap: {exc}", file=sys.stderr)

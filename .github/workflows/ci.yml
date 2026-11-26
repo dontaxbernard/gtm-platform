@@ -41,7 +41,7 @@ jobs:
           GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
         run: |
           if ls tests/test_*.py >/dev/null 2>&1; then
-            pytest --cov=gtm --cov-report=term-missing --cov-fail-under=90
+            pytest --cov=gtm --cov-report=term-missing --cov-fail-under=100
           else
             echo "no tests yet; skipping"
           fi

@@ -428,3 +428,146 @@ def test_digest_window_and_same_day_rerun(home: Path) -> None:
 def test_local_today_uses_the_brain_time_zone(home: Path) -> None:
     # 03:00 UTC on Saturday is still Friday evening in Los Angeles.
     assert loop.local_today(home, parse_ts("2026-12-05T03:00:00Z")) == date(2026, 12, 4)
+
+
+def test_digest_edge_cases(home: Path) -> None:
+    from gtm import entries
+
+    nw = home / "clients" / "gtm-client-northwind-pay"
+    repo = entries.ClientRepo(nw)
+    for slug, conclude in (("live-strategy", False), ("done-strategy", True)):
+        path = entries.plan(repo, slug=slug, hypothesis="Move to mid-market.", arms=[], type_="strategy",
+                            lessons_applied=["les-20261101-unknown-u0u0"], now=NOW)  # fmt: skip
+        dec = read_frontmatter(path)[0]["id"]
+        entries.lock(repo, dec, NOW)
+        if conclude:
+            entries.conclude(repo, dec, NOW)
+    (nw / "decisions" / "broken.md").write_text("---\n: [\n---\n")
+    text = loop.digest_text(nw, home, NOW)[0]
+    assert "concluded (strategy)" in text and "les-20261101-unknown-u0u0`: not in your shared brain" in text
+    # A running test whose snapshot is gone, and one past its planned days but short of the sample.
+    ledgerly = home / "clients" / "gtm-client-ledgerly"
+    gone = experiment(home, "ledgerly", MEDIUM_WIN, slug="lost-snapshot", conclude=False)
+    for snap in (ledgerly / "snapshots").glob("*.json"):
+        snap.unlink()
+    assert f"`{gone}`: day 24 of at least 7; smallest arm 0 of" in loop.digest_text(ledgerly, home, NOW)[0]
+    carewell = home / "clients" / "gtm-client-carewell-clinics"
+    small = experiment(home, "carewell-clinics", ((100, 1), (100, 2)), slug="small", conclude=False)
+    text, actions = loop.digest_text(carewell, home, NOW)
+    assert "Planned days are done" in text and f"Pull numbers for `{small}`." in actions
+    early = loop.digest_text(carewell, home, parse_ts("2026-11-12T17:00:00Z"))[0]
+    assert f"`{small}`: day 2 of at least 7; smallest arm 100 of 500 delivered (as of the last pull)\n" in early
+
+
+def test_digest_outside_git_and_unchanged(home: Path, tmp_path: Path) -> None:
+    import shutil
+
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    plain = tmp_path / "plain"
+    shutil.copytree(ws, plain, ignore=shutil.ignore_patterns(".git"))
+    assert loop.write_digest(plain, home, NOW, "r1")["committed"] is False
+    assert loop.write_digest(ws, home, NOW, "r1")["committed"] is True
+    assert loop.write_digest(ws, home, NOW, "r1")["committed"] is False  # same text: nothing to commit
+
+
+def test_loop_edge_cases(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    registry.update(home, "carewell-clinics", status="inactive")
+    assert "carewell-clinics" not in [cid for cid, _ in loop.active_workspaces(home)]
+    config_path = home / "shared" / "config" / "gtm.json"
+    config = json.loads(config_path.read_text())
+    config["timezone"] = "Not/AZone"
+    config_path.write_text(json.dumps(config))
+    assert loop.local_today(home, NOW) == NOW.date()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert loop._run_commits(plain) == []
+    git(plain, "init", "-q")
+    assert loop._run_commits(plain) == []  # no commits yet
+    bare = bootstrap.create_review(tmp_path / "bare")
+    bootstrap.create_shared(bare / "shared")
+    with pytest.raises(loop.LoopError, match="not a git repository"):
+        loop.learning_loop(bare, NOW.date(), "r1")
+    reg = tmp_path / "names" / "registry"
+    reg.mkdir(parents=True)
+    (reg / "clients.json").write_text(json.dumps({"clients": [{"id": "acme-co", "client_ref": "c-12345678"}]}))
+    assert loop._without_names("acme-co did it", tmp_path / "names").startswith("c-")
+
+    def broken(*a: Any, **kw: Any) -> dict[str, Any]:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(loop, "write_digest", broken)
+    result = loop.run(home, NOW, loop=False)
+    assert any("disk full" in s for s in result.skipped)
+
+
+def test_undo_one_run_keeps_a_later_run(home: Path) -> None:
+    first = loop.run(home, NOW, loop=False)
+    loop.run(home, parse_ts("2026-12-11T21:00:00Z"), loop=False)
+    loop.undo(home, NOW.date(), run_id=first.run_id)
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    assert not (ws / "digests" / "2026-12-04.md").exists() and (ws / "digests" / "2026-12-11.md").exists()
+
+
+def test_review_edge_cases(home: Path, tmp_path: Path) -> None:
+    import os
+
+    shared = home / "shared"
+    # Read-only and writable passes leave symlinks alone.
+    box = tmp_path / "box"
+    box.mkdir()
+    (box / "f.md").write_text("x")
+    os.symlink(box / "f.md", box / "link.md")
+    review._read_only(box)
+    review._writable(box)
+    # A company folder that isn't a git repository is copied without its brain copy.
+    plain = tmp_path / "plain-company"
+    (plain / "shared").mkdir(parents=True)
+    (plain / "client.json").write_text("{}")
+    review._copy_company(plain, tmp_path / "copy")
+    assert (tmp_path / "copy" / "client.json").exists() and not (tmp_path / "copy" / "shared").exists()
+    review._writable(tmp_path / "copy")
+    # Prepare refuses a loose shared brain and a missing registry.
+    bare = bootstrap.create_review(tmp_path / "bare")
+    bootstrap.create_shared(bare / "shared")
+    with pytest.raises(review.ReviewError, match="not a git repository"):
+        review.prepare(bare, tmp_path / "s0", NOW.date())
+    reg = home / "registry" / "clients.json"
+    saved = reg.read_text()
+    reg.unlink()
+    with pytest.raises(review.ReviewError, match="no registry"):
+        review.prepare(home, tmp_path / "s1", NOW.date())
+    reg.write_text(saved)
+    # Collect needs the review branch; a second collect has nothing new to commit.
+    dest = tmp_path / "s2"
+    review.prepare(home, dest, NOW.date())
+    review.collect(home, dest, NOW.date())
+    review.collect(home, dest, NOW.date())
+    git(dest / "shared", "checkout", "-q", "-b", "elsewhere")
+    with pytest.raises(review.ReviewError, match="is not on"):
+        review.collect(home, dest, NOW.date())
+    # Accept refuses a dirty brain and a brain left on a review branch.
+    (shared / "notes.md").write_text("x\n")
+    with pytest.raises(review.ReviewError, match="uncommitted changes"):
+        review.accept(home, NOW.date())
+    (shared / "notes.md").unlink()
+    git(shared, "checkout", "-q", "friday-review/2026-12-04")
+    with pytest.raises(review.ReviewError, match="switch back"):
+        review.accept(home, NOW.date())
+    git(shared, "checkout", "-q", "main")
+    # Merging a branch that is already in the brain commits nothing.
+    head = git(shared, "rev-parse", "HEAD")
+    git(shared, "branch", "already-in", head)
+    review._merge(shared, "already-in")
+    assert git(shared, "rev-parse", "HEAD") == head
+
+
+def test_accept_keeps_the_main_lines_version_on_a_conflict(home: Path, tmp_path: Path) -> None:
+    shared = home / "shared"
+    dest = tmp_path / "session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "VERSION").write_text("9.9.9\n")
+    (dest / "shared" / "CHANGELOG.md").write_text("# Changelog\n\nreview edit\n")
+    review.collect(home, dest, NOW.date())
+    release.release(shared, "patch", ["by hand"], NOW.date())
+    review.accept(home, NOW.date())
+    assert (shared / "VERSION").read_text().strip() != "9.9.9" and git(shared, "status", "--porcelain") == ""

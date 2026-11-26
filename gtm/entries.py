@@ -27,7 +27,6 @@ from gtm.util import (
     SCHEMA_VERSION,
     FrontmatterError,
     fmt_ts,
-    is_slug,
     override_clock,
     rand4,
     read_frontmatter,
@@ -91,9 +90,10 @@ class ClientRepo:
         return found
 
     def check_slug(self, slug: str) -> str:
-        slug = slugify(slug)
-        if not is_slug(slug):
-            raise EntryError(f"invalid slug '{slug}'")
+        try:
+            slug = slugify(slug)
+        except ValueError as exc:
+            raise EntryError(f"invalid slug '{slug}': {exc}") from exc
         hits = anonymize.find_identifiers(slug, self.terms)
         if hits:
             raise EntryError(f"slug contains a client identifier ('{hits[0].match}'); entry ids must not")

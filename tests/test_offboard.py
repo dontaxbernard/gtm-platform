@@ -209,3 +209,32 @@ def test_promotion_helpers() -> None:
     assert any(
         "no direction" in p for p in promotion.scope_problems([ev("a", 0.0) | {"outcome": None}], "segment", promo)
     )
+
+
+def test_remove_client_edge_cases(shared: Path) -> None:
+    a, b, c = "northwind-pay", "ledgerly", "carewell-clinics"
+    write = lambda name, data: (shared / "lessons" / f"{name}.md").write_text(  # noqa: E731
+        render_frontmatter(data, "\nNotes.\n")
+    )
+    # Still clears the segment bar after one company goes: stays active, unchanged scope.
+    write("strong", lesson("les-20261128-strong-k1k1", "segment", [ev(a, 0.5, n=1), ev(b, 0.6, n=2), ev(c, 0.4, n=3)]))
+    # A candidate stays a candidate; the remaining evidence has no lift, so the range is dropped.
+    no_lift = {**ev(b, 0.6, n=2), "relative_lift": None}
+    write("cand2", lesson("les-20261128-cand-two-k2k2", "segment", [ev(c, 0.5, n=1), no_lift], status="candidate"))
+    (shared / "playbooks" / "email").mkdir(parents=True, exist_ok=True)
+    (shared / "playbooks" / "email" / "list.yaml").write_text("- not a mapping\n")
+    offboard.remove_client(shared, ref(c), TODAY)
+    assert fm(shared, "strong")["status"] == "active" and fm(shared, "strong")["scope"] == "segment"
+    assert fm(shared, "cand2")["status"] == "candidate" and "effect_range_relative" not in fm(shared, "cand2")
+
+
+def test_markdown_without_entries_and_cli_without_files(shared: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    summary = offboard.remove_client(shared, "c-00000000", TODAY)
+    assert "| Entry |" not in offboard.render_markdown(summary)
+    monkeypatch.setenv("GTM_REF_SALT", SALT)
+    assert offboard.main(["--shared", str(shared), "--client-id", "carewell-clinics"]) == 0
+
+
+def test_history_left_reports_entries_and_errors() -> None:
+    lines = offboard._history_left({"claude_settings_entries_left": 2, "claude_settings_error": "/x/.claude.json"})
+    assert any("2 settings entries" in line for line in lines) and any("could not update" in line for line in lines)
