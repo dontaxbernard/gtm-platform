@@ -4,12 +4,14 @@ Every company you work with has its own sending tool, and every tool reports its
 
 ## How a pull works
 
-1. In a session started with `gtm start <company>`, Claude reads the campaign's report with one of the tools listed in `client.json` under `connectors.sending.read_tools`.
-2. The capture hook saves that response exactly as the tool returned it, to `.gtm/pulls/<hash>.json`, and tells Claude the pull id. The folder isn't committed, nothing else can write to it, and a capture is deleted after a day.
+1. In a session started with `gtm start <company>`, Claude reads the campaign's report with a tool listed in `client.json` under both `connectors.sending.read_tools` and `connectors.sending.metrics_tools`.
+2. The capture hook saves that response exactly as the tool returned it, to `~/.config/gtm/pulls/<company>/<hash>.json`, and tells Claude the pull id. The folder is outside every repository. Claude's tools can't write there: the guard blocks writes outside the workspace and any command that names the folder. An unread capture is deleted after a day, and on offboarding.
 3. Claude runs `scripts/sending_import.py metrics --pull <id>`. If the report came in pages, it repeats `--pull` once for each page.
 4. The importer checks that each capture is unchanged and came from a declared read. It then reads the numbers through the adapter and checks them: delivered can't exceed contacted, and counts can't go down since the last pull. It stores a snapshot recording the capture hashes and the adapter's version and hash, and deletes the captures.
 
 If a check fails, nothing is stored, the captures are deleted, and the error names the field or label to fix.
+
+`--campaign-ref` is only for adapters that don't map `campaign_ref`; if the tool returns a campaign id, a different `--campaign-ref` is refused.
 
 ## The counters (glossary)
 
@@ -87,4 +89,15 @@ Suppose the tool later renames `Interested` to `Interested - hot`. The next impo
 
 ## When the tool returns pages
 
-If a report covers some arms per call, capture every page and pass each one: `--pull <id1> --pull <id2>`. All pages must belong to the same campaign. Each arm can appear only once. A pull that covers only part of the campaign usually shows up as counts lower than last time, and the importer refuses it.
+If a report covers some arms per call, capture every page and pass each one: `--pull <id1> --pull <id2>`. All pages must belong to the same campaign, and each arm can appear only once.
+
+A pull that misses part of the campaign is caught in three places:
+- Arms that were in the previous snapshot but are missing from this pull are refused.
+- A lower `contacted` count than last time (a date window, or a missing page) is refused.
+- Attaching a snapshot to an experiment needs every planned arm, so a first pull that lacks an arm can't be used.
+
+Other counters can legitimately go down between pulls: late bounces lower `delivered`, and a reply that gets relabelled changes `positive_replies`. The importer reports those drops as warnings and still stores the snapshot.
+
+## What this does and doesn't prove
+
+A snapshot from the sending tool records the hash of every report it was read from and the hash of the mapping. Claude's file tools and ordinary shell commands can't write a capture, and running a program Claude wrote in the workspace needs your approval. That protects the numbers from transcription mistakes and from instructions hidden in tool output. It is not a sandbox: you, or a program you approve, can still write anything on your own computer.

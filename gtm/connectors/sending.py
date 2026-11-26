@@ -3,8 +3,8 @@
 The brain asks a sending tool for two things it stores: per-arm counts (a metric snapshot) and a
 sequence's structure and copy (a playbook).
 
-Numbers come only from *captures*: `hooks/pull_capture.py` saves each declared read's response
-verbatim to `.gtm/pulls/<sha256>.json` (the guard lets nothing else write there), and the importer
+Numbers come only from *captures*: `hooks/pull_capture.py` saves each metrics tool's response
+verbatim to `~/.config/gtm/pulls/<company>/<sha256>.json`, outside every workspace, and the importer
 reads those files, checks each one's hash, and records the hashes in the snapshot. Each company
 workspace declares how its tool's output maps onto the contract in `connectors/sending.json` (the
 *adapter*), and the snapshot records the adapter's version and hash. So a snapshot's numbers come
@@ -67,7 +67,6 @@ from gtm.util import dump_yaml, is_slug, parse_date, parse_ts, rand4, read_json,
 CONTRACT = "sending/1"
 SOURCE = "sending"
 ADAPTER_PATH = Path("connectors") / "sending.json"
-PULLS_DIR = Path(".gtm") / "pulls"
 PULL_REF_RE = re.compile(r"^[0-9a-f]{12,64}$")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 STOP_ON = ("reply", "bounce", "unsubscribe", "meeting", "positive_reply")
@@ -240,10 +239,11 @@ def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None =
     rows = _need(raw, m.get("arms", "arms"), "arms")
     if not isinstance(rows, list) or not rows:
         raise ConnectorError(f"'{m.get('arms', 'arms')}' must be a non-empty list of arms")
-    cref = campaign_ref
-    if cref is None and m.get("campaign_ref"):
-        found = _get(raw, m["campaign_ref"])
-        cref = None if found is _MISSING else str(found)
+    found = _get(raw, m["campaign_ref"]) if m.get("campaign_ref") else _MISSING
+    mapped = None if found is _MISSING or found in (None, "") else str(found)
+    if campaign_ref is not None and mapped is not None and campaign_ref != mapped:
+        raise ConnectorError(f"--campaign-ref {campaign_ref} doesn't match the campaign the tool returned ({mapped})")
+    cref = mapped or campaign_ref
     if not cref:
         raise ConnectorError("no campaign ref: pass --campaign-ref or map metrics.campaign_ref")
     counters: Mapping[str, Any] = m["counters"]
@@ -265,30 +265,47 @@ def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None =
 # --------------------------------------------------------------------------- #
 
 
-def _read_tools(root: Path) -> frozenset[str]:
+def capture_root(client_id: str) -> Path:
+    """Same folder as hooks/common.capture_root: outside every workspace, under the real home folder."""
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "gtm" / "pulls" / client_id
+
+
+def _client(root: Path) -> dict[str, Any]:
     try:
         client = read_json(root / "client.json")
-    except (OSError, ValueError):
-        return frozenset()
-    tools = (((client or {}).get("connectors") or {}).get("sending") or {}).get("read_tools") or []
-    prefix = "mcp__sending__"
-    return frozenset(t.removeprefix(prefix) for t in tools if isinstance(t, str))
+    except (OSError, ValueError) as exc:
+        raise ConnectorError("this isn't a company workspace (no readable client.json)") from exc
+    if not isinstance(client, dict) or not isinstance(client.get("id"), str):
+        raise ConnectorError("client.json has no company id")
+    return client
+
+
+def metrics_tools(client: Mapping[str, Any]) -> frozenset[str]:
+    """Declared reads that return campaign reports (`metrics_tools`, each also in `read_tools`)."""
+    sending = (client.get("connectors") or {}).get("sending") or {}
+
+    def names(key: str) -> set[str]:
+        return {t.removeprefix("mcp__sending__") for t in sending.get(key) or [] if isinstance(t, str)}
+
+    return frozenset(names("metrics_tools") & names("read_tools"))
 
 
 def find_capture(root: Path, ref: str) -> Path:
     if not PULL_REF_RE.match(ref):
         raise ConnectorError(f"'{ref}' is not a pull id (12 to 64 lowercase hex characters)")
-    folder = root / PULLS_DIR
+    folder = capture_root(_client(root)["id"])
     matches = sorted(folder.glob(f"{ref}*.json")) if folder.is_dir() else []
     if not matches:
-        raise ConnectorError(f"no captured pull {ref}: read the campaign again with a declared read tool")
+        raise ConnectorError(f"no captured pull {ref}: read the campaign again with a metrics tool")
     if len(matches) > 1:
         raise ConnectorError(f"pull id {ref} is ambiguous; give more characters")
     return matches[0]
 
 
 def read_capture(root: Path, path: Path) -> tuple[str, Any]:
-    """(sha256, response) of one capture, after checking it is intact and came from a declared read."""
+    """(sha256, response) of one capture, after checking it is intact and came from a metrics tool."""
     blob = path.read_bytes()
     digest = hashlib.sha256(blob).hexdigest()
     if path.name != f"{digest}.json":
@@ -299,14 +316,21 @@ def read_capture(root: Path, path: Path) -> tuple[str, Any]:
         raise ConnectorError(f"pull {digest[:12]} is not valid JSON") from exc
     if not isinstance(doc, dict) or doc.get("schema_version") != 1 or "response" not in doc:
         raise ConnectorError(f"pull {digest[:12]} is not a capture")
-    if doc.get("tool") not in _read_tools(root):
-        raise ConnectorError(f"pull {digest[:12]} came from '{doc.get('tool')}', which is not a declared read tool")
+    if doc.get("tool") not in metrics_tools(_client(root)):
+        raise ConnectorError(f"pull {digest[:12]} came from '{doc.get('tool')}', which is not a declared metrics tool")
     return digest, doc["response"]
 
 
-def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> None:
-    """Cumulative counts never go down between pulls read with the same adapter."""
-    for path, prior in provenance.load_snapshots(root).values():
+# Counters that only grow: contacted can't shrink, so a lower value means the pull missed rows.
+# Others can legitimately fall (late bounces lower delivered, replies get relabelled), so a drop
+# there is reported, not refused.
+GROWING = ("contacted",)
+
+
+def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> list[str]:
+    """Refuse a pull whose contacted count fell since an earlier pull with the same adapter; warn on other drops."""
+    warnings: list[str] = []
+    for path, prior in sorted(provenance.load_snapshots(root).values(), key=lambda v: str(v[1].get("pulled_at"))):
         if (
             prior.get("source") != SOURCE
             or prior.get("campaign_ref") != snap["campaign_ref"]
@@ -314,14 +338,23 @@ def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> None:
         ):
             continue
         before = {a["arm_ref"]: a for a in prior.get("arms", [])}
+        missing = sorted(set(before) - {a["arm_ref"] for a in snap["arms"]})
+        if missing:
+            raise ConnectorError(
+                f"arms {', '.join(missing)} were in {path.name} but not in this pull; capture every page and import "
+                "them together"
+            )
         for arm in snap["arms"]:
             old = before.get(arm["arm_ref"], {})
             lower = [f for f in NUMERIC_FIELDS if f in arm and f in old and arm[f] < old[f]]
-            if lower:
+            if any(f in GROWING for f in lower):
                 raise ConnectorError(
-                    f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}. Counts are cumulative, "
-                    "so this pull is partial (one page or a date window); capture every page and import them together"
+                    f"arm {arm['arm_ref']}: contacted is lower than in {path.name}. Counts are campaign-to-date, so "
+                    "this pull is partial (one page or a date window); capture every page and import them together"
                 )
+            if lower:
+                warnings.append(f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}")
+    return warnings
 
 
 # --------------------------------------------------------------------------- #
@@ -489,8 +522,8 @@ def import_metrics(
     channel: str = "email",
     now: str | None = None,
     reindex: bool = True,
-) -> tuple[dict[str, Any], Path]:
-    """Captured pulls (one per page) -> one sealed snapshot. The captures are deleted either way."""
+) -> tuple[dict[str, Any], Path, list[str]]:
+    """Captured pulls (one per page) -> (sealed snapshot, path, warnings). The captures are deleted either way."""
     paths = [find_capture(root, ref) for ref in dict.fromkeys(pulls)]
     if not paths:
         raise ConnectorError("give at least one --pull")
@@ -517,7 +550,7 @@ def import_metrics(
             captures=digests,
             adapter_sha256=adapter_sha256(adapter),
         )
-        _check_cumulative(root, snap)
+        warnings = _check_cumulative(root, snap)
         try:
             path = store(root, snap)
         except SnapshotError as exc:
@@ -531,7 +564,7 @@ def import_metrics(
             capture.unlink(missing_ok=True)
     if reindex and gindex.repo_kind(root) == "client":
         gindex.write_index(root)
-    return snap, path
+    return snap, path, warnings
 
 
 def import_sequence(
@@ -597,17 +630,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="sending_import.py",
         description="Import sending-tool output through the workspace adapter (contract sending/1).",
+        allow_abbrev=False,
     )
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="company workspace root")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    m = sub.add_parser("metrics", help="captured per-arm counts -> a sealed snapshot")
+    m = sub.add_parser("metrics", help="captured per-arm counts -> a sealed snapshot", allow_abbrev=False)
     m.add_argument("--pull", action="append", required=True, help="capture id the hook reported (repeat for each page)")
     m.add_argument("--campaign-ref")
     m.add_argument("--channel", default="email")
     m.add_argument("--pulled-by", help="GitHub handle (default: $GTM_OPERATOR)")
     m.add_argument("--now", help="ISO timestamp (testing)")
     m.add_argument("--no-index", action="store_true")
-    s = sub.add_parser("sequence", help="a neutral sequence description -> a draft playbook plus bodies")
+    s = sub.add_parser(
+        "sequence", help="a neutral sequence description -> a draft playbook plus bodies", allow_abbrev=False
+    )
     s.add_argument("--file", type=Path, required=True, help="sequence JSON in the contract shape")
     s.add_argument("--slug", required=True)
     s.add_argument("--title", required=True)
@@ -621,7 +657,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = args.root.resolve()
     try:
         if args.cmd == "metrics":
-            snap, path = import_metrics(
+            snap, path, warnings = import_metrics(
                 root,
                 args.pull,
                 pulled_by=_operator(args.pulled_by),
@@ -635,6 +671,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "path": path.relative_to(root).as_posix(),
                 "sha256": snap["sha256"],
                 "adapter_version": snap["connector_version"],
+                "warnings": warnings,
             }
         else:
             playbook, path = import_sequence(

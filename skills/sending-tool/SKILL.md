@@ -28,7 +28,7 @@ The guard never guesses what a tool does from its name.
 
 ## How this company's numbers are read
 
-Numbers never pass through you. When a declared read tool returns, the capture hook saves the response exactly as returned to `.gtm/pulls/` and tells you its pull id. The importer reads only those captures. You can't write to that folder, and you never retype numbers into a file.
+Numbers never pass through you. When a tool declared in `connectors.sending.metrics_tools` returns, the capture hook saves the response exactly as returned, outside the workspace, and tells you its pull id. The importer reads only those captures. Never try to write, copy or move captures, and never retype numbers into a file. Running a program you wrote in the workspace needs the operator's approval, so don't work around the importer that way.
 
 `connectors/sending.json` (the adapter) says where each counter lives in this tool's output: a field, a sum of fields, a table of reply labels sorted into counted and ignored, or contacted minus bounces. It's versioned, and every snapshot records the version and a hash of the mapping it was read with. A new workspace starts with the identity adapter, which expects each counter under its own name. The syntax, a glossary and a worked example are in the platform's `docs/SENDING_ADAPTER.md`.
 
@@ -38,15 +38,15 @@ Positive replies and meetings follow the shared brain's measurement standard (`f
 
 ## Pull metrics into a snapshot (the only source of experiment numbers)
 
-1. Read the campaign's per-arm report with a declared read tool. Prefer one campaign per arm, so bounces and unsubscribes are counted per arm for the guardrails. If the report comes in pages, read every page.
+1. Read the campaign's per-arm report with a metrics tool. Prefer one campaign per arm, so bounces and unsubscribes are counted per arm for the guardrails. If the report comes in pages, read every page.
 2. Import the captures the hook reported:
    ```bash
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --pull <id> [--pull <id> ...]
    ```
-   Add `--campaign-ref <id>` if the adapter doesn't say where the campaign id is. The importer checks each capture, maps it through the adapter, keeps only whitelisted counters and refs, and rejects PII-like values and impossible numbers. Counts are campaign-to-date, so a pull with lower counts than the last snapshot is refused as partial. It then stamps `pulled_at`, `pulled_by` and the adapter version, seals the snapshot, rebuilds `index.json` and deletes the captures, whether or not the import succeeded. Snapshots are immutable: pull again for newer numbers.
+   Add `--campaign-ref <id>` only if the adapter doesn't say where the campaign id is; it can't override an id the tool returned. The importer checks each capture, maps it through the adapter, keeps only whitelisted counters and refs, and rejects PII-like values and impossible numbers. Counts are campaign-to-date, so a pull missing an arm, or with a lower contacted count than the last snapshot, is refused as partial. Other drops (late bounces, relabelled replies) come back as `warnings`: tell the operator. It then stamps `pulled_at`, `pulled_by` and the adapter version, seals the snapshot, rebuilds `index.json` and deletes the captures, whether or not the import succeeded. Snapshots are immutable: pull again for newer numbers.
 3. Attach it to the experiment with `/gtm:experiment` (`new_entry.py attach-snapshot`). Report the snapshot id.
 
-If the hook didn't report a pull id, the tool isn't in `read_tools` or its response wasn't JSON. Tell the operator; don't work around it. Numbers the operator gives you by hand (for example from a tool with no MCP server) go through `scripts/snapshot.py --source manual`, so they are never mistaken for a pull.
+If the hook didn't report a pull id, the tool isn't declared in both `read_tools` and `metrics_tools`, or its response wasn't JSON. Tell the operator; don't work around it. Numbers the operator gives you by hand (for example from a tool with no MCP server) go through `scripts/snapshot.py --source manual`, so they are never mistaken for a pull.
 
 ## Capture a campaign as a playbook
 

@@ -266,6 +266,9 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     local = anonymize.client_ref("northwind-pay", "local-install-salt")
     (data / "workflow" / f"{local}.json").write_text("{}")
     (data / "nudge" / f"{local}.json").write_text("{}")
+    leftover = offboard.sending.capture_root("northwind-pay")
+    leftover.mkdir(parents=True)
+    (leftover / f"{'0' * 64}.json").write_text("{}")
     plan = offboard.plan_company(home, "northwind-pay", ws)
     assert plan["secret_ref"] == "keychain:gtm-sending-northwind-pay" and plan["client_ref"] == ref("northwind-pay")
     assert plan["warnings"] == [
@@ -277,7 +280,8 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     )
     assert receipt["lessons"] == "withdrawn" and receipt["entries_changed"] == 1 and receipt["entries_demoted"] == 1
     assert receipt["shared_brain_version"] == "1.1.1" and receipt["identity_findings_in_shared_brain"] == 0
-    assert receipt["workspace_deleted"] and not ws.exists() and receipt["plugin_state_files_removed"] == 2
+    assert receipt["workspace_deleted"] and not ws.exists() and receipt["plugin_state_files_removed"] == 3
+    assert not leftover.exists()
     lesson_fm = read_frontmatter(home / "shared" / "lessons" / "q.md")[0]
     assert [e["client_ref"] for e in lesson_fm["evidence"]] == [ref("ledgerly")] and lesson_fm["status"] == "candidate"
     assert "v1.1.1" in git(home / "shared", "tag").splitlines() and git(home / "shared", "status", "--porcelain") == ""

@@ -371,6 +371,10 @@ def validate_client(ctx: _Ctx) -> None:
                     f"connectors.{name}.secret_ref must be op://, vault:, env: or keychain:",
                 )
         own_terms = anonymize.denylist_from_clients([client])
+        conn = (client.get("connectors") or {}).get("sending") or {}
+        stray = sorted(set(map(str, conn.get("metrics_tools") or [])) - set(map(str, conn.get("read_tools") or [])))
+        if stray:
+            ctx.add(root / "client.json", "schema", f"connectors.sending.metrics_tools not in read_tools: {stray}")
     adapter: dict[str, Any] | None = None
     if (root / sending.ADAPTER_PATH).is_file():
         try:

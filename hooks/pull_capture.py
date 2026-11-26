@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""PostToolUse capture of sending-tool reads (D24).
+"""PostToolUse capture of campaign reports from the sending tool (D24).
 
-After a declared read on the `sending` MCP server (client.json `connectors.sending.read_tools`)
-returns, this hook saves the response verbatim to ``.gtm/pulls/<sha256>.json`` in the company
-workspace, where ``<sha256>`` is the hash of the file's bytes. `scripts/sending_import.py` reads
-numbers only from these captures, so a snapshot's numbers trace back to what the tool returned,
-never to something typed in conversation. The guard denies every other write to that folder.
+After a tool the workspace declares as a metrics read (client.json `connectors.sending.metrics_tools`,
+each also in `read_tools`) returns, this hook saves the response verbatim to
+``~/.config/gtm/pulls/<company>/<sha256>.json``, where ``<sha256>`` is the hash of the file's bytes.
+The folder is outside every workspace and repository, so Claude's tools can't write there (the
+guard denies paths outside the workspace and any shell command naming the folder).
+`scripts/sending_import.py` reads numbers only from these captures, so a snapshot's numbers trace
+back to what the tool returned, not to something typed in conversation.
 
-The folder is git-ignored. Captures older than a day are deleted on every run, and the importer
-deletes the captures it reads. Client mode only. Fails open: an error captures nothing, and the
+Only campaign reports are captured, never contact lists or replies. The importer deletes the
+captures it reads; anything left is deleted after a day (on the next capture or session start) and
+when the company is offboarded. Client mode only. Fails open: an error captures nothing, and the
 import then has nothing to read.
 """
 
@@ -79,9 +82,9 @@ def process(payload: Mapping[str, Any], root: str) -> str | None:
         return None
     tool = tool_name[len(common.SENDING_PREFIX) :]
     client = common.load_client(root)
-    if client is None or tool not in common.sending_read_tools(client):
+    if client is None or tool not in common.sending_metrics_tools(client):
         return None
-    folder = os.path.join(root, common.PULLS_DIR)
+    folder = common.capture_root(str(client["id"]))
     prune(folder, time.time())
     data = response_payload(payload.get("tool_response"))
     if not isinstance(data, (Mapping, list)):

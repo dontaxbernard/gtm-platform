@@ -372,6 +372,11 @@ def client_context(root: str, config: Mapping[str, Any]) -> str:
             "No sending-tool reads are declared (connectors.sending.read_tools), so every sending-tool call asks the "
             "operator."
         )
+    elif not common.sending_metrics_tools(client):
+        warnings.append(
+            "No metrics tools are declared (connectors.sending.metrics_tools), so campaign numbers can't be imported "
+            "from the sending tool."
+        )
     note = stale_note(root, client_index, "client")
     if note:
         warnings.append(note)
@@ -487,8 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         payload = common.read_payload()
         root = common.project_dir(payload)
-        if common.detect_mode(root) == common.MODE_CLIENT:
-            pull_capture.prune(os.path.join(root, common.PULLS_DIR), time.time())
+        client = common.load_client(root) if common.detect_mode(root) == common.MODE_CLIENT else None
+        if client is not None:
+            pull_capture.prune(common.capture_root(str(client["id"])), time.time())
         _, text = build_context(root)
         common.emit(common.additional_context("SessionStart", text))
     except Exception:

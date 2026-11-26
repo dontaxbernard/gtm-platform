@@ -85,7 +85,11 @@ def write_adapter(root: Path, adapter: dict[str, Any]) -> None:
 def hook_env(client_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "plugin-data"))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(client_repo))
-    yield client_repo
+    yield client_repo  # conftest points the capture folder at tmp_path
+
+
+def pulls_dir(root: Path) -> Path:
+    return sending.capture_root("northwind-pay")
 
 
 def capture(root: Path, response: Any, tool: str = "mcp__sending__campaign_metrics") -> str:
@@ -123,11 +127,12 @@ def test_capture_hook_ignores_undeclared_and_non_json(hook_env: Path) -> None:
         return pull_capture.process({"tool_name": tool, "tool_response": response}, str(hook_env))
 
     assert run("mcp__sending__launch_campaign", RAW_IDENTITY) is None  # not a declared read
+    assert run("mcp__sending__fetch_campaign_report", RAW_IDENTITY) is None  # a read, but not a metrics tool
     assert run("mcp__notion__fetch_campaign_report", RAW_IDENTITY) is None
     assert run("mcp__sending__campaign_metrics", "plain text, not JSON") is None
     assert run("mcp__sending__campaign_metrics", [{"type": "image", "data": "x"}]) is None
     assert run("mcp__sending__campaign_metrics", 42) is None
-    assert not (hook_env / ".gtm" / "pulls").exists()
+    assert not pulls_dir(hook_env).exists()
 
 
 def test_capture_hook_limits_size_and_age(hook_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,12 +168,12 @@ def test_tampered_or_foreign_captures_are_refused(hook_env: Path) -> None:
     path.write_bytes(path.read_bytes().replace(b"1200", b"9200"))
     with pytest.raises(sending.ConnectorError, match="changed after it was captured"):
         sending.read_capture(hook_env, path)
-    forged = pull_capture.capture_bytes("launch_campaign", "2026-11-20T10:00:00Z", RAW_IDENTITY)
+    forged = pull_capture.capture_bytes("fetch_campaign_report", "2026-11-20T10:00:00Z", RAW_IDENTITY)
     import hashlib
 
     fake = path.parent / f"{hashlib.sha256(forged).hexdigest()}.json"
     fake.write_bytes(forged)
-    with pytest.raises(sending.ConnectorError, match="not a declared read tool"):
+    with pytest.raises(sending.ConnectorError, match="not a declared metrics tool"):
         sending.read_capture(hook_env, fake)
     for blob, message in ((b"{nope", "not valid JSON"), (b"[]", "not a capture")):
         bad = path.parent / f"{hashlib.sha256(blob).hexdigest()}.json"
@@ -182,7 +187,7 @@ def test_tampered_or_foreign_captures_are_refused(hook_env: Path) -> None:
 
 
 def test_ambiguous_pull_ids(hook_env: Path) -> None:
-    folder = hook_env / ".gtm" / "pulls"
+    folder = pulls_dir(hook_env)
     folder.mkdir(parents=True)
     for tail in ("a", "b"):
         (folder / f"{'1' * 63}{tail}.json").write_text("{}")
@@ -287,7 +292,9 @@ def test_declared_mapping_sums_labels_and_differences() -> None:
         "unsubscribes": 2, "delivered": 490,
     }  # fmt: skip
     assert (b["contacted"], b["delivered"], b["positive_replies"]) == (480, 470, 11)
-    assert sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-override")["campaign_ref"] == "camp-override"
+    assert sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-91")["campaign_ref"] == "camp-91"
+    with pytest.raises(sending.ConnectorError, match="doesn't match the campaign the tool returned"):
+        sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-other")
 
 
 @pytest.mark.parametrize(
@@ -324,13 +331,13 @@ def test_paths_reach_into_lists() -> None:
 def test_import_metrics_stores_a_sealed_traceable_snapshot(hook_env: Path) -> None:
     write_adapter(hook_env, ADAPTER)
     pull = capture(hook_env, RAW_OTHER)
-    snap, path = sending.import_metrics(hook_env, [pull], pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
+    snap, path, _ = sending.import_metrics(hook_env, [pull], pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
     assert path == hook_env / "snapshots" / "2026-11-20T1000Z-sending-camp91.json"
     assert (snap["source"], snap["connector_version"]) == ("sending", "2.1.0")
     assert snap["captures"][0].startswith(pull) and snap["adapter_sha256"] == sending.adapter_sha256(ADAPTER)
     assert provenance.verify_snapshot(read_json(path)) == []
     assert "prospect" not in path.read_text()
-    assert not list((hook_env / ".gtm" / "pulls").iterdir())  # consumed
+    assert not list(pulls_dir(hook_env).iterdir())  # consumed
     assert validate_repo(hook_env) == []
 
 
@@ -340,33 +347,52 @@ def test_pages_combine_and_must_share_a_campaign(hook_env: Path) -> None:
     page1["report"]["variants"] = page1["report"]["variants"][:1]
     page2["report"]["variants"] = page2["report"]["variants"][1:]
     pulls = [capture(hook_env, page1), capture(hook_env, page2)]
-    snap, _ = sending.import_metrics(hook_env, pulls, pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
+    snap, _, _ = sending.import_metrics(hook_env, pulls, pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
     assert [a["arm_ref"] for a in snap["arms"]] == ["arm-a", "arm-b"] and len(snap["captures"]) == 2
     page2["campaign"]["id"] = "camp-92"
     pulls = [capture(hook_env, page1), capture(hook_env, page2)]
     with pytest.raises(sending.ConnectorError, match="different campaigns"):
         sending.import_metrics(hook_env, pulls, pulled_by="@alex-operator", now="2026-11-21T10:00:00Z")
-    assert not list((hook_env / ".gtm" / "pulls").iterdir())  # deleted even when the import fails
+    assert not list(pulls_dir(hook_env).iterdir())  # deleted even when the import fails
     with pytest.raises(sending.ConnectorError, match="at least one"):
         sending.import_metrics(hook_env, [], pulled_by="@alex-operator")
 
 
 def test_cumulative_counts_cannot_go_down(hook_env: Path) -> None:
     write_adapter(hook_env, ADAPTER)
-    sending.import_metrics(
-        hook_env, [capture(hook_env, RAW_OTHER)], pulled_by="@alex-operator", now="2026-11-20T10:00:00Z"
-    )
+    kw: dict[str, Any] = {"pulled_by": "@alex-operator"}
+    sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-20T10:00:00Z", **kw)
     partial = copy(RAW_OTHER)
     partial["report"]["variants"][0]["sent"] = 300
-    with pytest.raises(sending.ConnectorError, match="arm arm-a: contacted, delivered lower than"):
-        sending.import_metrics(
-            hook_env, [capture(hook_env, partial)], pulled_by="@alex-operator", now="2026-11-21T10:00:00Z"
-        )
+    with pytest.raises(sending.ConnectorError, match="arm arm-a: contacted is lower than"):
+        sending.import_metrics(hook_env, [capture(hook_env, partial)], now="2026-11-21T10:00:00Z", **kw)
+    one_page = copy(RAW_OTHER)
+    one_page["report"]["variants"] = one_page["report"]["variants"][:1]
+    with pytest.raises(sending.ConnectorError, match=r"arms arm-b were in .* but not in this pull"):
+        sending.import_metrics(hook_env, [capture(hook_env, one_page)], now="2026-11-21T10:00:00Z", **kw)
+    # Late bounces lower delivered and relabelled replies lower positive replies: reported, not refused.
+    later = copy(RAW_OTHER)
+    later["report"]["variants"][0]["bounce"]["hard"] = 9
+    later["report"]["variants"][0]["reply_labels"]["interested"] = 6
+    later["report"]["variants"][0]["reply_labels"]["not_interested"] = 10
+    _, _, warnings = sending.import_metrics(hook_env, [capture(hook_env, later)], now="2026-11-21T10:00:00Z", **kw)
+    assert warnings == ["arm arm-a: delivered, positive_replies lower than in 2026-11-20T1000Z-sending-camp91.json"]
     # A new mapping (new version) starts a new series, so it isn't compared with the old one.
     write_adapter(hook_env, {**ADAPTER, "version": "2.2.0", "notes": "remapped"})
-    sending.import_metrics(
-        hook_env, [capture(hook_env, partial)], pulled_by="@alex-operator", now="2026-11-21T10:00:00Z"
-    )
+    sending.import_metrics(hook_env, [capture(hook_env, partial)], now="2026-11-22T10:00:00Z", **kw)
+
+
+def test_metrics_tools_must_be_reads(client_repo: Path) -> None:
+    client = read_json(client_repo / "client.json")
+    client["connectors"]["sending"]["metrics_tools"] = ["export_everything"]
+    (client_repo / "client.json").write_text(json.dumps(client))
+    assert any("metrics_tools not in read_tools" in str(i) for i in validate_repo(client_repo))
+    assert sending.metrics_tools(client) == frozenset()
+    with pytest.raises(sending.ConnectorError, match=r"no readable client\.json"):
+        sending._client(client_repo / "nowhere")
+    (client_repo / "client.json").write_text("[]")
+    with pytest.raises(sending.ConnectorError, match="no company id"):
+        sending._client(client_repo)
 
 
 def test_same_minute_pull_has_a_clear_error(hook_env: Path) -> None:

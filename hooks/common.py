@@ -195,21 +195,36 @@ def load_json_or(path: str, default: Any) -> Any:
 
 
 SENDING_PREFIX = "mcp__sending__"
-# Verbatim sending-tool responses captured by hooks/pull_capture.py (D24). Only that hook writes here:
-# the guard denies every Write, Edit and shell write, so a capture is what the tool returned.
-PULLS_DIR = ".gtm/pulls"
+CAPTURE_PATH_RE = re.compile(r"gtm[/\\]+pulls", re.IGNORECASE)
 
 
-def sending_read_tools(client: Mapping[str, Any] | None) -> frozenset[str]:
-    """Exact tool names the workspace declares as reads (bare or `mcp__sending__`-prefixed)."""
+def capture_root(client_id: str) -> str:
+    """Where hooks/pull_capture.py keeps one company's verbatim sending-tool responses (D24).
+
+    Outside every workspace, under the account's real home folder (not $HOME, which a command can
+    override), so Claude's tools can't write there: the guard denies Write, Edit and shell paths
+    outside the workspace. gtm/connectors/sending.py resolves the same folder.
+    """
+    import pwd
+
+    return os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "gtm", "pulls", client_id)
+
+
+def sending_read_tools(client: Mapping[str, Any] | None, key: str = "read_tools") -> frozenset[str]:
+    """Exact tool names the workspace declares under `connectors.sending.<key>` (bare or prefixed)."""
     connectors = (client or {}).get("connectors")
     sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
-    tools = sending.get("read_tools") if isinstance(sending, Mapping) else None
+    tools = sending.get(key) if isinstance(sending, Mapping) else None
     return frozenset(
         t[len(SENDING_PREFIX) :] if t.startswith(SENDING_PREFIX) else t
         for t in as_list(tools)
         if isinstance(t, str) and t
     )
+
+
+def sending_metrics_tools(client: Mapping[str, Any] | None) -> frozenset[str]:
+    """Declared reads that return campaign reports; only their responses are captured for import."""
+    return sending_read_tools(client, "metrics_tools") & sending_read_tools(client)
 
 
 def load_client(root: str) -> dict[str, Any] | None:

@@ -396,8 +396,9 @@ CLIENT_BASH = [
     ("cat $UNSET_VAR_FOR_TEST/x", "ask"),
     ("rm index.json", "deny"),
     ("echo '{}' > snapshots/x.json", "deny"),
-    ("echo '{}' > .gtm/pulls/abc.json", "deny"),
-    ("cp /tmp/x.json .gtm/pulls/", "deny"),
+    ("echo '{}' > ~/.config/gtm/pulls/northwind-pay/abc.json", "deny"),
+    ("cp x.json gtm/pulls/", "deny"),
+    ("awk 'BEGIN{print 1 > \"gtm/pulls/a.json\"}'", "deny"),
     ("echo '{}' > .gtm/seq.json", "pass"),
     ("echo x >> shared/lessons/x.md", "deny"),
     ("cp context/icp.md shared/x.md", "deny"),
@@ -577,12 +578,28 @@ def test_read_list_cannot_be_widened_without_the_operator(client_ws: Path, revie
 
 def test_capture_folder_is_written_only_by_the_hook(client_ws: Path) -> None:
     use(client_ws)
+    folder = common.capture_root("northwind-pay")
+    assert not folder.startswith(str(client_ws))
     for tool, ti in (
-        ("Write", {"file_path": str(client_ws / ".gtm/pulls/abc.json"), "content": "{}"}),
-        ("Edit", {"file_path": ".gtm/pulls/abc.json", "old_string": "1", "new_string": "2"}),
+        ("Write", {"file_path": os.path.join(folder, "abc.json"), "content": "{}"}),
+        ("Edit", {"file_path": os.path.join(folder, "abc.json"), "old_string": "1", "new_string": "2"}),
     ):
-        assert decide(client_ws, tool, ti) == ("deny", "G4"), tool
-    assert decide(client_ws, "Write", {"file_path": ".gtm/seq.json", "content": "{}"})[0] != "deny"
+        assert decide(client_ws, tool, ti) == ("deny", "G1"), tool
+    assert decide(client_ws, "Bash", {"command": f"cp x.json {folder}/"})[0] == "deny"
+
+
+def test_programs_written_into_the_workspace_ask(client_ws: Path, review_ws: Path) -> None:
+    use(client_ws)
+    (client_ws / "stage").mkdir()
+    (client_ws / "stage" / "w.py").write_text("print(1)\n")
+    (client_ws / "stage" / "run.sh").write_text("echo 1\n")
+    for cmd in ("python3 stage/w.py", "bash stage/run.sh", "./stage/run.sh", "cd stage && python3 w.py"):
+        assert decide(client_ws, "Bash", {"command": cmd}) == ("ask", "G8"), cmd
+    assert decide(client_ws, "Bash", {"command": f"python3 {REPO}/scripts/validate.py ."}) == ("pass", "-")
+    assert decide(client_ws, "Bash", {"command": "python3 -m gtm.connectors.sending metrics --pull x"}) == (
+        "pass",
+        "-",
+    )
 
 
 @pytest.mark.parametrize(
@@ -592,6 +609,8 @@ def test_capture_folder_is_written_only_by_the_hook(client_ws: Path) -> None:
          "--title 'Some title' --opt-out --physical-address --suppression", ("ask", "G8")),
         ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py sequence --file .gtm/s.json --slug a "
          "--title 'Some title'", ("pass", "-")),
+        ("python3 -m gtm.connectors.sending sequence --file s.json --slug a --title 'Some title' --suppression",
+         ("ask", "G8")),
         ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --pull 0123456789ab", ("pass", "-")),
     ],
 )  # fmt: skip

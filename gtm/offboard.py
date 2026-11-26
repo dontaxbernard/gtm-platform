@@ -31,6 +31,7 @@ import yaml
 from gtm import anonymize, leaks, promotion, registry, release
 from gtm.bootstrap import BootstrapError, commit_all, git, is_repo
 from gtm.config import load_config
+from gtm.connectors import sending
 from gtm.index import write_index
 from gtm.util import read_frontmatter, utcnow, write_frontmatter
 
@@ -329,6 +330,11 @@ def offboard_company(
             if path.is_file():
                 path.unlink()
                 state_removed += 1
+
+    captures = sending.capture_root(client_id)
+    if captures.is_dir():
+        state_removed += sum(1 for p in captures.iterdir() if p.is_file())
+        shutil.rmtree(captures)
 
     registry.update(review, client_id, status="inactive", share_lessons=False)
     receipt: dict[str, Any] = {
