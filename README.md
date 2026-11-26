@@ -9,9 +9,9 @@ This repository holds:
 - the `cli/gtm` operator CLI (install it on your PATH with `cli/install.sh`);
 - templates for your shared brain, your personal `gtm-review` home and each company's `gtm-client-<id>` workspace.
 
-New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md). How a company's campaign numbers are read: [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md).
+New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), then [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) for day-to-day use. For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md). How a company's campaign numbers are read: [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md).
 
-> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5), the vendor-neutral sending-tool connector (Phase 6) and the weekly loop (Phase 7: `gtm review`, the automated learning loop and Friday digest, `gtm schedule`, `gtm undo`) are complete; full guides come in Phase 8. See `CHANGELOG.md`.
+> Status: in development. The deterministic core (Phase 2), hooks and CLI (Phase 3), skills (Phase 4) and templates with one-command onboarding and offboarding (Phase 5), the vendor-neutral sending-tool connector (Phase 6) and the weekly loop (Phase 7: `gtm review`, the automated learning loop and Friday digest, `gtm schedule`, `gtm undo`) and the guides and runbooks (Phase 8) are complete; end-to-end acceptance tests come in Phase 9. See `CHANGELOG.md`.
 
 ## Install the plugin (operators)
 
@@ -33,6 +33,8 @@ gtm sync <company-id>          # update the workspace's copy of your shared brai
 gtm status                     # open experiments, shared-brain version gap, lesson warnings
 gtm offboard <company-id>      # leaving: withdraw its lessons, delete its key and local data, print a receipt
 gtm validate                   # validate + index freshness + leak scan
+gtm review                     # weekly: turn shared evidence into lessons on a branch; --accept, then gtm release
+gtm loop / gtm schedule        # the two automated jobs (learning loop, Friday digest); gtm undo takes a run back
 ```
 
 ## Develop

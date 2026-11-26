@@ -1,24 +1,99 @@
 # Operator guide
 
-> Status: stub. Written in Phase 8 of the build spec.
+The day-to-day reference for using the GTM engine. For first-time setup and joining a new company, start with [GETTING_STARTED.md](GETTING_STARTED.md). This guide assumes you've done that.
+
+You talk to Claude in plain language. The skills (`/gtm:...`) and scripts below are what Claude runs for you; you rarely type them yourself. The `gtm` commands are the ones you run in your terminal.
 
 ## Install the gtm plugin
 
-TODO
+Once per computer (details in [GETTING_STARTED.md](GETTING_STARTED.md)):
+1. Install Python 3.11 or later, git and Claude Code 2.1.332 or later.
+2. Clone `gtm-platform` and run `cli/install.sh`, which puts `gtm` on your `PATH`.
+3. In Claude Code, run `/plugin marketplace add <path to gtm-platform>`, then `/plugin install gtm@gtm-platform`.
+4. Run `gtm setup` once to create your home and shared brain.
+
+To update the platform later: `git pull` in `gtm-platform`, then update the `gtm` plugin from Claude Code's `/plugin` menu. `gtm version` prints the version you have. If a workspace needs a newer plugin than you have, `gtm start` says so.
+
+Check it's working: open Claude Code in a company workspace with `gtm start <company-id>`. The first message should show the company, its open experiments and the lessons that apply. Type `/` and you should see the eight `/gtm:` skills.
 
 ## Daily workflow
 
-TODO
+1. **Open the company**: `gtm start acme`. Claude Code opens in Acme's workspace with Acme's key loaded for this session only. It runs some checks before it starts (company active, plugin version, workspace committed, brain copy up to date) and tells you about anything that needs fixing.
+2. **Read the session start.** Claude shows:
+   - running experiments and how far along they are;
+   - the shared-brain lessons that match this company's channel, segment and offer;
+   - any warnings (a newer brain release, an index out of date, the sending tool not connected).
+3. **Work in plain language.** For example:
+   - "What do we know about subject lines for fintech VPs?" (searches the brain: `/gtm:shared-brain`)
+   - "What has worked here before?" (this company's own winners and anti-patterns: `/gtm:client-brain`)
+   - "Plan a test of question subjects against statement subjects." (`/gtm:experiment`)
+   - "Pull the numbers for the audit campaign." (`/gtm:sending-tool`)
+4. **Approve or refuse each prompt.** Claude Code asks before anything that changes the sending tool, edits the workspace's settings, or reaches a website that isn't on the allowlist. Each prompt names what it will do. If you don't recognize it, say no.
+5. **Commit.** Ask Claude to commit when you're done. The pre-commit hook validates every entry and blocks anything with personal data, a broken seal or a company name that doesn't belong. Push to the company's GitHub as you normally would.
+
+What Claude **can't** do, by design:
+- read or write outside the company's workspace;
+- edit computed results or snapshots by hand;
+- send, launch or change a campaign without you saying yes;
+- see the sending tool's key;
+- write to your shared brain from a company session.
+
+If you hit one of these, Claude explains which rule stopped it.
+
+`gtm status [company-id]` shows the same summary in your terminal without opening Claude Code.
 
 ## Running an experiment
 
-TODO
+An experiment is a decision you register **before** you launch, so the result can't be bent to fit afterwards. Ask Claude to plan it, and it walks you through these steps with `/gtm:experiment`:
+
+1. **Plan.** You give:
+   - the hypothesis, phrased as "X lifts Y for Z because…";
+   - the primary metric (for example positive replies per delivered);
+   - the arms;
+   - the pattern keys from the taxonomy, so lessons can be matched later;
+   - any lessons you're applying.
+
+   Claude records the minimum days and minimum delivered per arm from your config. Nothing is sealed yet, so you can still change it.
+2. **Lock at launch.** When the campaign goes live, Claude locks the decision. That seals the hypothesis, arms, metric and thresholds with a hash. From then on, any edit to those fields fails validation.
+3. **Attach numbers as they come in.** Each pull creates a snapshot (see the next section). Claude maps each arm to the snapshot's arm. Re-attach newer snapshots as data builds up. Running results are never shown in the Friday digest, so nobody is tempted to stop early.
+4. **Conclude.** Once the minimum days and sample size are reached, Claude concludes. `stats.py` computes the lift, its 95% interval, the chance each arm beats control and a confidence level. Concluding early is refused unless a guardrail was breached (for example a spike in spam complaints), and that counts as a loss.
+5. **Record what it means.**
+   - A **win** becomes a winner: Claude asks why it worked, what would prove it wrong, and where it stops applying.
+   - A **loss** becomes an anti-pattern, with what to do instead.
+   - An experiment that couldn't run properly is **abandoned**, with a reason.
+
+Numbers typed in by hand (when the tool can't be reached) are capped at low confidence. A second person can verify them (`new_entry.py verify <id> --by @handle`); without that, a manual result can't become a winner or feed a lesson.
 
 ## Pulling metric snapshots
 
-TODO
+Ask "pull the numbers for <campaign>". Behind the scenes:
+1. Claude calls the campaign-report tool you declared with `gtm connect --metrics-tool` (it runs without a prompt because it only reads).
+2. A hook saves the tool's response exactly as it came back, outside every repository, in `~/.config/gtm/pulls/<company>/`, and tells Claude the pull id.
+3. `sending_import.py metrics --pull <id>` maps that response through the company's adapter (`connectors/sending.json`) into a sealed snapshot of counts per arm: contacted, delivered, replies, positive replies, meetings, bounces, spam complaints and unsubscribes.
+4. The capture is deleted once imported.
+
+When an import fails:
+- **"this pull is partial"**: the tool returned fewer arms or a smaller `contacted` count than last time. That usually means a date filter or a missing page. Pull every page, without a date range.
+- **"returned label …, which connectors/sending.json neither counts nor ignores"**: the tool started using a new reply label. Update the adapter and bump its version ([SENDING_ADAPTER.md](SENDING_ADAPTER.md)).
+- **"already stored this minute"**: you pulled the same campaign twice in one minute. Wait for the minute to turn.
+- **The tool is down**: see [runbooks/connector-outage.md](runbooks/connector-outage.md).
+
+## Every week
+
+- **The automated jobs** (`gtm schedule` once): on your review day, an hour before your review time, `gtm loop` updates lesson efficacy, retires lessons that hurt, and writes each company's Friday digest (`digests/<date>.md` in its workspace). It never adds or publishes a lesson. `gtm undo` takes a run back. The log is `~/gtm/logs/loop.log`.
+- **The review** (`gtm review`): turns new evidence from companies that share lessons into lessons on a branch. Read it, then run `gtm review --accept` and `gtm release`. Afterwards, `gtm sync <company-id>` gives each workspace the new release.
+
+More detail: the "Every week" section of [GETTING_STARTED.md](GETTING_STARTED.md).
 
 ## Getting help
 
-TODO
-
+- `gtm help` lists every command. Each command's errors say what to do next.
+- `gtm validate [dir]` runs every check on a workspace or your shared brain and lists what's wrong.
+- Ask Claude "why was that blocked?" after a refusal. The message names the rule (G1 to G14), and [SECURITY.md](SECURITY.md) explains each one.
+- Something went wrong:
+  - a key may have leaked: [runbooks/key-leak.md](runbooks/key-leak.md);
+  - one company's data reached another: [runbooks/cross-client-leak.md](runbooks/cross-client-leak.md);
+  - a bad lesson went out: [runbooks/bad-lesson-rollback.md](runbooks/bad-lesson-rollback.md);
+  - the sending tool is down: [runbooks/connector-outage.md](runbooks/connector-outage.md);
+  - you're leaving a company: [runbooks/client-offboarding.md](runbooks/client-offboarding.md).
+- Who does what: [RACI.md](RACI.md).

@@ -423,4 +423,12 @@ Left for the owner to decide (not built):
 - `check_diff_isolation.py`, `export_jsonl.py` and `migrate.py` (all in `gtm/maintenance.py`). No migrations exist yet; `CURRENT` and `MIGRATIONS` show where they go.
 
 ### Not built, and why
+- Snapshot pruning by `data_retention_days` (spec §9.3): a scheduled job would be a third automated job, which the owner ruled out, and validation re-checks every decision's results against its snapshots, so deleting one would break verification. Open item: a prune command that keeps a hash of each removed snapshot so results stay verifiable.
 - Dependabot configs for generated repos and a shared-brain release workflow (spec §10.4): D17 and D18 replaced them with `gtm sync` and local `gtm release`. The platform repo keeps its Dependabot config and release-on-tag job.
+
+## Phase 8: guides and runbooks
+
+- The guides describe the engine as built for one operator (D16): no GitHub App, teams or central runner. `ADMIN_GUIDE.md` and the SOC 2 table in `SECURITY.md` say what replaced each agency control. `GTM_REF_SALT` and `CLIENT_DENYLIST` are not Actions secrets: the salt stays in the keychain (D20) and the denylist comes from the local registry.
+- `SECURITY.md` states that G8 (shell commands) is heuristic, and names the enforced backstops: separate repositories and sessions, validation and the leak scan on every commit and release, and the operator's sign-off on releases.
+- `RACI.md` uses the roles that exist: operator, employer, Claude, and the two automated jobs.
+- Runbooks use only commands that exist. `gtm sync --version X.Y.Z` was added so a workspace can pin an earlier brain release during a rollback. History rewriting points to GitHub's own guide rather than installing a tool.
