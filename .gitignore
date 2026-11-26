@@ -30,3 +30,4 @@ gtm-platform-*.tar.gz*
 .DS_Store
 .idea/
 .vscode/
+.hypothesis/

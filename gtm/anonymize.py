@@ -265,10 +265,10 @@ KNOWN_SECRET_RE = re.compile(
     r"|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
 )
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-+/=]{24,}")
-_HEX_RE = re.compile(r"^[0-9a-f]+$")
+_HEX_RE = re.compile(r"^[0-9a-f]+\Z")
 # GTM entry ids (snap-20261121T2104Z-..., dec-..., les-...) are structured, not secrets.
-_GTM_ID_RE = re.compile(r"^(?:snap|dec|win|anti|les|pat|pb|fw)-\d{8}(?:T\d{4}Z)?-[a-z0-9-]+$")
-SECRET_REF_RE = re.compile(r"^(?:op://[^\s]+|vault:[^\s]+|env:[A-Z_][A-Z0-9_]*|keychain:[A-Za-z0-9._-]+)$")
+_GTM_ID_RE = re.compile(r"^(?:snap|dec|win|anti|les|pat|pb|fw)-\d{8}(?:T\d{4}Z)?-[a-z0-9-]+\Z")
+SECRET_REF_RE = re.compile(r"^(?:op://[^\s]+|vault:[^\s]+|env:[A-Z_][A-Z0-9_]*|keychain:[A-Za-z0-9._-]+)\Z")
 
 
 def shannon_entropy(s: str) -> float:

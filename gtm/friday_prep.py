@@ -47,7 +47,7 @@ VALIDATION_ORDER = ("leading", "meetings", "pipeline", "revenue")
 ENTRY_DIRS = {"positive": "lessons", "negative": "anti-patterns"}
 ENTRY_PREFIX = {"positive": "les", "negative": "anti"}
 LIVE_STATUSES = {"candidate", "active", "seed"}
-REVIEW_LOG_NAME = r"^\d{4}-\d{2}-\d{2}\.md$"
+REVIEW_LOG_NAME = r"^\d{4}-\d{2}-\d{2}\.md\Z"
 
 
 class PrepError(ValueError):

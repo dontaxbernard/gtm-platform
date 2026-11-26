@@ -33,8 +33,8 @@ from gtm.validation import validate_repo
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATES = REPO / "templates"
-ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*\Z")
+SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)\Z")
 SHARED_VERSION_FILE = "SHARED_VERSION"
 
 
@@ -228,8 +228,8 @@ def create_client(
 
 SENDING_SERVER = "sending"
 SENDING_KEY_VAR = "GTM_SENDING_KEY"
-HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
+HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}\Z")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}\Z")
 
 
 def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> dict[str, Any]:
@@ -237,7 +237,7 @@ def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer
 
     `scheme` is the word before the key in the header (`Bearer` by default); `none` sends the key alone.
     """
-    if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$", url):
+    if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?\Z", url):
         raise BootstrapError(
             "the sending tool's MCP URL must be https://host/path with no credentials, query or fragment"
         )
@@ -271,7 +271,7 @@ def connect_sending(workspace: Path, url: str, *, header: str = "Authorization",
     return path
 
 
-TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}\Z")
 NEVER_READ_RE = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNORECASE)  # same as the guard's G10 list
 
 

@@ -78,11 +78,11 @@ from gtm.util import (
 CONTRACT = "sending/1"
 SOURCE = "sending"
 ADAPTER_PATH = Path("connectors") / "sending.json"
-PULL_REF_RE = re.compile(r"^[0-9a-f]{12,64}$")
+PULL_REF_RE = re.compile(r"^[0-9a-f]{12,64}\Z")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 STOP_ON = ("reply", "bounce", "unsubscribe", "meeting", "positive_reply")
-VARIANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
-TIME_RE = re.compile(r"^\d{2}:\d{2}$")
+VARIANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}\Z")
+TIME_RE = re.compile(r"^\d{2}:\d{2}\Z")
 TRACKING = ("opens", "links")
 CONTRACT_COUNTERS = (
     "contacted",
@@ -180,7 +180,7 @@ def _get(data: Any, path: str) -> Any:
     for part in path.split("."):
         if isinstance(cur, Mapping) and part in cur:
             cur = cur[part]
-        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+        elif isinstance(cur, list) and part.isascii() and part.isdigit() and int(part) < len(cur):
             cur = cur[int(part)]
         else:
             return _MISSING
@@ -199,7 +199,7 @@ def _num(value: Any, where: str) -> int:
         raise ConnectorError(f"{where} must be a count, got {value!r}")
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    if isinstance(value, str) and value.strip().isdigit():
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
         value = int(value.strip())
     if not isinstance(value, int) or value < 0:
         raise ConnectorError(f"{where} must be a non-negative count, got {value!r}")

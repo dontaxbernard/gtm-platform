@@ -6,6 +6,7 @@ All client names, domains, and people here are fictional (`.test` domains).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -13,10 +14,28 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, settings
 
 from gtm import entries, snapshots
 from gtm import index as gindex
 from gtm.util import parse_ts, render_frontmatter, write_json
+
+# Property tests (Hypothesis). "ci" is fixed and repeatable: the same examples every run, no saved
+# example database, no timing limits. "deep" searches much harder for a local bug hunt:
+#   HYPOTHESIS_PROFILE=deep pytest tests/test_prop_*.py
+# The autouse fixtures below only set environment variables and temp paths, so sharing them across
+# the examples of one test is safe.
+_SHARED_FIXTURES_OK = [HealthCheck.function_scoped_fixture, HealthCheck.too_slow]
+settings.register_profile(
+    "ci", max_examples=60, derandomize=True, database=None, deadline=None, suppress_health_check=_SHARED_FIXTURES_OK
+)
+settings.register_profile("deep", max_examples=2000, deadline=None, suppress_health_check=_SHARED_FIXTURES_OK)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
+
+
+def examples(n: int) -> int:
+    """Example budget for a slow property test: `n` in CI, at least 500 under the deep profile."""
+    return n if os.environ.get("HYPOTHESIS_PROFILE", "ci") == "ci" else max(n, 500)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 T0 = parse_ts("2026-11-04T17:00:00Z")

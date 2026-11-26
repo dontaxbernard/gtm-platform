@@ -45,6 +45,7 @@ Python 3.11+.
 python -m venv .venv && . .venv/bin/activate
 pip install --require-hashes --no-deps -r requirements.txt
 ruff check . && mypy gtm && pytest --cov=gtm
+HYPOTHESIS_PROFILE=deep pytest tests/test_prop_*.py   # slower, much wider bug hunt
 claude plugin validate .
 ```
 
