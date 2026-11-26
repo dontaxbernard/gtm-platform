@@ -71,7 +71,7 @@ Written by `scripts/friday_prep.py --workspace <review workspace> --out report.j
 |---|---|
 | `promote_universal` | ≥ `min_clients_universal` clients across ≥ `min_verticals_universal` verticals, same direction, each ≥ `min_confidence`, no `high` contradiction, effect ratio ≤ `max_effect_ratio`. The log flags it for a second look before merge. |
 | `promote_segment` | ≥ `min_clients_segment` clients, same direction, each ≥ `min_confidence`, no `high` contradiction (includes universal-eligible groups downgraded for heterogeneity). |
-| `candidate` | Promising but short of the bar (for example, one qualifying client plus weaker support). Written as `status: candidate`. |
+| `candidate` | Promising but short of the bar (for example, one qualifying company plus weaker support). Written as `status: candidate`. |
 | `reject` | Listed in the log only. |
 
 Reason codes: `single_client`, `below_min_confidence`, `mixed_direction`, `high_contradiction`, `guardrail_failures`, `manual_unverified`, `heterogeneous_effect` (on a downgrade from universal to segment), `banned_pattern`.

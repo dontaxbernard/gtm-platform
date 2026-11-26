@@ -20,10 +20,10 @@ What happens, in order:
 
 | Step | Effect | Where to check |
 |---|---|---|
-| Withdraw evidence | The company's `client_ref` is removed from every lesson, pattern, anti-pattern and playbook; entries that no longer meet the promotion bar are demoted or deprecated; a patch release is tagged | `~/gtm/gtm-review/shared`: `git log -1`, `git tag` |
+| Withdraw evidence | The company's `client_ref` is removed from every lesson, pattern, anti-pattern and playbook. An entry or playbook built only from this company is deleted; one that no longer meets the promotion bar is demoted. A patch release is tagged (a new tag even if a run before this one stopped halfway) | `~/gtm/gtm-review/shared`: `git log -1`, `git tag` |
 | Review-log record | `review-log/offboarding-<date>-<rand4>.md` with the `client_ref` only | shared brain |
-| Delete the key | The keychain item `gtm-sending-<id>` is deleted. For `op://`, `vault:` or `env:` references you are told to delete it there | `security find-generic-password -a gtm -s gtm-sending-<id>` should fail |
-| Delete local data | The workspace folder and the plugin's per-company session state are deleted | `ls ~/gtm/gtm-review/clients` |
+| Delete the key | The keychain item `gtm-sending-<id>` is deleted, even if the workspace is already gone. For `op://`, `vault:` or `env:` references you are told to delete it there | `security find-generic-password -a gtm -s gtm-sending-<id>` should fail |
+| Delete local data | The workspace folder, the plugin's per-company session state and audit lines, any unread sending-tool captures, and Claude Code's transcripts, file backups and settings entry for the workspace are deleted | `ls ~/gtm/gtm-review/clients`, `ls ~/.claude/projects` |
 | Deactivate | The registry entry becomes `inactive` with sharing off; its names stay on the blocklist | `~/gtm/gtm-review/registry/clients.json` |
 | Receipt | Printed and saved to `~/gtm/gtm-review/offboarding/<date>-<id>.md` | that file |
 
@@ -41,6 +41,8 @@ What happens, in order:
 - **"has no client_ref and GTM_REF_SALT is not set"**: an entry created before refs were recorded. Set `GTM_REF_SALT_REF` to where your salt is stored (default `keychain:gtm-ref-salt`) and rerun.
 - **Leak check reports mentions**: run `gtm validate ~/gtm/gtm-review`, remove the mentions in the shared brain, commit, and rerun.
 - **Workspace not deleted** because of an error: fix the cause and rerun; nothing else is repeated.
+
+Git history: the shared brain's earlier commits and tags still hold the evidence as it was (a `client_ref` and aggregate numbers, never the company's name). Releases from now on don't, and `gtm sync` moves your other workspaces to them.
 
 ## Rules
 

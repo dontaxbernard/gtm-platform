@@ -6,9 +6,9 @@ disable-model-invocation: true
 
 # /gtm:new-client
 
-`gtm onboard <client-id>` has already done the mechanics: the company's sending-tool key is in the operator's keychain, the workspace exists with `client.json` (`status: active`), the company is in the operator's registry with lesson sharing off unless they opted in, and `shared/` holds a local copy of the shared brain. It offers to open this interview at the end; the operator can also run it later from the workspace. In this platform a "client" is the company the operator works at.
+`gtm onboard <company-id>` has already done the mechanics: the company's sending-tool key is in the operator's keychain, the workspace exists with `client.json` (`status: active`), the company is in the operator's registry with lesson sharing off unless they opted in, and `shared/` holds a local copy of the shared brain. It offers to open this interview at the end; the operator can also run it later from the workspace. File and field names say "client" (`client.json`, `client_ref`) for historical reasons; in this platform a client is simply the company the operator works at.
 
-If `client.json` is missing, stop and tell the operator to run `gtm onboard <client-id>` in a terminal.
+If `client.json` is missing, stop and tell the operator to run `gtm onboard <company-id>` in a terminal.
 
 Interview one topic at a time, write as you go, and show each file before moving on. The operator can stop at any point; whatever is written stays. Context files describe segments and personas, never individual people: no names, emails or phone numbers (the guard blocks them).
 
@@ -20,7 +20,7 @@ Confirm or fill:
 - `offer_type` (kebab-case), `channels` (`email` first; `linkedin`, `phone` when connectors exist).
 - `crm` (`system`, `attribution_enabled`), `data_retention_days` (the company's retention policy, default 730), optional `min_plugin_version`.
 
-Never touch `connectors.sending.secret_ref`, and never accept a raw key. If the operator pastes one, tell them to rotate it (key-leak runbook) and to run `gtm key <client-id>` in a terminal.
+Never touch `connectors.sending.secret_ref`, and never accept a raw key. If the operator pastes one, it is now in this session's history: tell them to revoke it in the sending tool and create a new one right away, then run `gtm key <company-id>` in a terminal to store the new key. Don't repeat the key back.
 
 ## 2. Context files (`context/`)
 

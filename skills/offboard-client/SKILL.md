@@ -7,7 +7,7 @@ allowed-tools: Read Grep Glob Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/*)
 
 # /gtm:offboard-client
 
-The promise this procedure keeps: when the operator leaves a company, nothing of the company's data stays on their side. The command is `gtm offboard <client-id>`, run in a terminal. It needs no Claude session, so never run it yourself; it deletes local data after the operator types the company id. Runbook: `docs/runbooks/client-offboarding.md` in gtm-platform.
+The promise this procedure keeps: when the operator leaves a company, nothing of the company's data stays on their side. The command is `gtm offboard <company-id>`, run in a terminal. It needs no Claude session, so never run it yourself; it deletes local data after the operator types the company id. Runbook: `docs/runbooks/client-offboarding.md` in gtm-platform.
 
 ## What `gtm offboard` does
 
@@ -31,7 +31,7 @@ The promise this procedure keeps: when the operator leaves a company, nothing of
 
 ## If a step failed
 
-The command is safe to run again: it skips what is already done and re-checks the rest. Read the error with the operator, fix the cause (a missing salt is the usual one when an old registry entry has no `client_ref`: set `GTM_REF_SALT_REF`), and rerun `gtm offboard <client-id>`.
+The command is safe to run again: it skips what is already done and re-checks the rest. Read the error with the operator, fix the cause (a missing salt is the usual one when an old registry entry has no `client_ref`: set `GTM_REF_SALT_REF`), and rerun `gtm offboard <company-id>`.
 
 ## Rules
 

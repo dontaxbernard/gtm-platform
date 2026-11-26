@@ -27,14 +27,14 @@ All commands run from the company workspace root. Write each command in full, st
      --segment vertical=fintech --segment persona="VP Engineering" \
      --lesson les-20261010-trigger-event-angle-q7d1 --rationale "Audit season; prior lesson suggests trigger angles work."
    ```
-   Slugs and ids never contain client names. Show the operator the new file path and the pre-registration.
+   Slugs and ids never contain company names. Show the operator the new file path and the pre-registration.
 
 ### 2. Lock (at launch)
 Lock when the campaign actually starts sending. Locking freezes the design with `prereg_hash`; any later edit to the pre-registration fails validation.
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py lock dec-20261104-question-subjects-k2p9
 ```
-Launching the campaign itself is a sending-tool write: the guard asks the operator, and you state client, campaign and effect first (`/gtm:sending-tool`).
+Launching the campaign itself is a sending-tool write: the guard asks the operator, and you state company, campaign and effect first (`/gtm:sending-tool`).
 
 ### 3. Attach snapshots
 Pull metrics with `/gtm:sending-tool` (it stores a sealed snapshot through `scripts/sending_import.py metrics --pull <id>`), then map each arm to a snapshot arm:
