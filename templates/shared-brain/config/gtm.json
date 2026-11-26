@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "timezone": "America/Los_Angeles",
+  "review_day": "Friday",
+  "review_local_time": "13:00",
+  "thresholds": {
+    "min_delivered_per_arm": 300,
+    "min_positive_events_per_arm": 5,
+    "min_days": 7,
+    "low": {
+      "p_beat": 0.8,
+      "min_delivered_per_arm": 300
+    },
+    "medium": {
+      "p_beat": 0.9,
+      "min_delivered_per_arm": 500
+    },
+    "high": {
+      "p_beat": 0.95,
+      "min_delivered_per_arm": 1000
+    },
+    "max_bounce_rate": 0.03,
+    "max_spam_complaint_rate": 0.001,
+    "max_unsubscribe_rate": 0.01
+  },
+  "promotion": {
+    "min_clients_segment": 2,
+    "min_clients_universal": 3,
+    "min_verticals_universal": 2,
+    "min_confidence": "medium",
+    "max_effect_ratio": 5,
+    "manual_provenance_cap": "low"
+  },
+  "efficacy_min_applications": 8,
+  "lesson_review_days": 90,
+  "session_context_max_lessons": 8,
+  "allowed_mcp_servers": [
+    "sending"
+  ],
+  "webfetch_allowed_domains": [
+    "code.claude.com"
+  ]
+}

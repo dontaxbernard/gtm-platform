@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Validate, check index freshness and scan for company identifiers before every commit.
+# Installed by `gtm setup` (git config core.hooksPath .githooks).
+set -euo pipefail
+if ! command -v gtm >/dev/null 2>&1; then
+  echo "pre-commit: 'gtm' is not on PATH; install it with gtm-platform/cli/install.sh" >&2
+  exit 1
+fi
+exec gtm validate "$(git rev-parse --show-toplevel)"

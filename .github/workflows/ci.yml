@@ -37,6 +37,8 @@ jobs:
           mypy gtm
           mypy --strict hooks/*.py
       - name: Tests with coverage
+        env:
+          GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
         run: |
           if ls tests/test_*.py >/dev/null 2>&1; then
             pytest --cov=gtm --cov-report=term-missing --cov-fail-under=90

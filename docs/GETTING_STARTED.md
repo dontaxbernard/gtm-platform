@@ -1,0 +1,65 @@
+# Getting started
+
+The GTM Brain is your personal toolkit. You take it from company to company: each company's data stays with that company, and only anonymized lessons from companies that agree to it ever reach your shared brain.
+
+```
+~/gtm/gtm-review/                       your private home (registry of companies, offboarding receipts)
+~/gtm/gtm-review/shared/                your shared brain: anonymized lessons, frameworks, taxonomy
+~/gtm/gtm-review/clients/gtm-client-<id>/   one company's workspace, pushed to that company's GitHub
+```
+
+## Once, on your computer
+
+1. **Install the tools**: Python 3.11 or later, git, and Claude Code (2.1.332 or later). Optional: the GitHub CLI (`gh`) to create company repos for you, and the 1Password CLI (`op`) if you keep keys there.
+2. **Get the platform**: clone your `gtm-platform` repo, for example into `~/gtm/gtm-platform`.
+3. **Install the CLI**: run `cli/install.sh`. It links `gtm` into `~/.local/bin`; make sure that folder is on your `PATH`.
+4. **Install the plugin** in Claude Code:
+   ```
+   /plugin marketplace add ~/gtm/gtm-platform
+   /plugin install gtm@gtm-platform
+   ```
+5. **Create your home**: `gtm setup`. It creates your personal home and shared brain under `~/gtm`, and stores a random anonymization salt in your keychain. Save a copy of that salt (`gtm-ref-salt`) in your password manager.
+6. **Back up your side (recommended)**: create two private repos on your personal GitHub and push `~/gtm/gtm-review` and `~/gtm/gtm-review/shared` to them. The company workspaces are never part of either.
+
+## At each new company
+
+1. **Tell your employer** how the tool handles their data. Hand them [YOUR_DATA.md](YOUR_DATA.md), and ask whether anonymized lessons may feed your shared brain. If you aren't sure, leave sharing off.
+2. **Look up three things in the company's sending tool** (the product that sends its outbound email), usually on its developer or API docs page:
+   - an **API key**. Read access to campaigns and metrics is enough for measuring. Add write access only if you'll create or launch campaigns from Claude Code; every change still needs your approval.
+   - its **MCP address**: the `https://` web address Claude Code uses to talk to the tool (MCP is the standard way AI assistants connect to other software). The docs may call it the "MCP server" or "MCP endpoint".
+   - **how it expects the key**: most tools want the header `Authorization: Bearer <key>`, which is the default. Some want a different header name (for example `X-Api-Key`) or the key on its own, with no word such as `Bearer` before it.
+
+   If the tool has no MCP address, Claude Code can't reach it. You can still run experiments: you record each campaign's numbers by hand and Claude stores them the same way.
+3. **Run one command**:
+   ```
+   gtm onboard acme --github acme-inc
+   ```
+   It asks for the company's name, web domains, whether lesson sharing is allowed (default no), the key (typed hidden) and the MCP address. Then it saves the key in your keychain, creates the workspace, connects the sending tool with the default header, registers the company, creates the private repo `acme-inc/gtm-client-acme` and pushes it (after you confirm), and offers the 10-minute setup interview. Leave out `--github` to keep the workspace local for now.
+
+   If the tool expects the key differently, reconnect it with the header name and the word before the key (`--scheme`), or `none` for the key on its own, for example `gtm connect acme https://mcp.example.com/mcp --header X-Api-Key --scheme none`.
+4. **Work**: `gtm start acme` opens Claude Code in the workspace with the key loaded for that session only. The first time, Claude Code asks whether to trust the workspace's `sending` server.
+5. **Stop approving reads (optional).** At first, every call to the sending tool asks you, and each prompt names the tool. Once you know which tools only read (they list or report, and never change anything), add their names to `connectors.sending.read_tools` in the workspace's `client.json`, for example `"read_tools": ["fetch_campaign_report"]`. Those then run without asking. Only list a tool you're sure can't change anything: anything listed runs without your approval.
+
+Useful later:
+- `gtm key acme` replaces the key (rotation); `gtm key acme --remove` deletes it.
+- `gtm connect acme <mcp-url>` connects or reconnects the sending tool.
+- `gtm sync acme` updates the workspace's copy of your shared brain to the newest release.
+- `gtm status acme` shows open experiments and lesson warnings.
+
+## When you leave a company
+
+```
+gtm offboard acme
+```
+
+It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
+
+1. withdraws every lesson and piece of evidence that came from the company from your shared brain (unless the company opted in to sharing and you pass `--keep-lessons`);
+2. deletes the company's sending-tool key from your keychain;
+3. deletes your local copy of the company's workspace and the plugin's session state for it;
+4. marks the company inactive in your registry (its names stay on the blocklist);
+5. prints a removal receipt and saves it in `~/gtm/gtm-review/offboarding/`.
+
+The company keeps its own repository. Ask the company to revoke the sending-tool key on its side, then push your shared brain and home to your personal GitHub.
+
+Details: [runbooks/client-offboarding.md](runbooks/client-offboarding.md).

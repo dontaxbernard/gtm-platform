@@ -1,56 +1,40 @@
 ---
 name: offboard-client
-description: Offboarding procedure for when you leave a company. Hands the company workspace back, marks the company inactive in your registry, withdraws its evidence from the shared brain when your agreement requires it, removes local copies and keys, and records the offboarding in the review log without identifiers.
+description: Explains and supports leaving a company. gtm offboard does the work in one command (withdraws the company's evidence from the shared brain, deletes its key and local workspace, deactivates it, writes a receipt); this skill prepares for it, reads the receipt, and recovers if a step failed.
 disable-model-invocation: true
-allowed-tools: Read Grep Glob Write Edit Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/*)
+allowed-tools: Read Grep Glob Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/*)
 ---
 
 # /gtm:offboard-client
 
-Run by the operator in their personal `gtm-review` workspace (`gtm offboard <client-id>` opens it with `GTM_REF_SALT` resolved from `GTM_REF_SALT_REF`). Every step that changes GitHub, the password manager or Sending is done by the operator, outside this session, and confirmed back to you. Runbook: `docs/runbooks/client-offboarding.md` in gtm-platform.
+The promise this procedure keeps: when the operator leaves a company, nothing of the company's data stays on their side. The command is `gtm offboard <client-id>`, run in a terminal. It needs no Claude session, so never run it yourself; it deletes local data after the operator types the company id. Runbook: `docs/runbooks/client-offboarding.md` in gtm-platform.
 
-The promise this procedure keeps: when the operator leaves, nothing of the company's data stays on their side. Start by confirming the client id and the last working day. The company's lessons are **withdrawn** from the shared brain by default. They **stay** only when the registry entry has `"share_lessons": true` (the employer agreed) and the operator explicitly says to keep them; otherwise never offer it as the default.
+## What `gtm offboard` does
 
-## 1. Company workspace
+1. Shows the plan and warns about anything the company could lose: uncommitted changes, commits not pushed to the company's GitHub, or a workspace that was never pushed.
+2. Withdraws the company's evidence from the shared brain **by default**: removes its `client_ref` from every lesson, pattern, anti-pattern and playbook, recomputes effect ranges, demotes entries that no longer meet the promotion bar (universal → segment, `active` → `candidate`, no evidence left → `deprecated`), retires playbooks with no sources, and releases a patch version. With `--keep-lessons` the anonymized lessons stay, but only if the registry entry has `"share_lessons": true` (the company agreed).
+3. Writes `review-log/offboarding-<date>-<rand4>.md` in the shared brain with the `client_ref` only.
+4. Deletes the company's sending-tool key from the keychain (or reminds the operator to delete it in 1Password, Vault or their shell), the local workspace, and the plugin's per-company session state.
+5. Marks the company `inactive` in the registry and keeps its names there, so they stay blocked from the shared brain.
+6. Prints a removal receipt and saves it to `gtm-review/offboarding/<date>-<id>.md`.
 
-The company owns `gtm-client-<id>` on its GitHub and keeps it. The operator makes sure everything is committed and pushed, hands ownership to whoever takes over, and loses access when they leave. Never archive or delete the company's repo from here.
+## Before the operator runs it (in the company workspace)
 
-## 2. Registry
+- Check `git status` and whether the branch is pushed. Help the operator commit and push anything the company should keep. Don't push yourself.
+- Remind them that the company's own GitHub repo is the company's and stays as it is.
 
-Edit `registry/clients.json`: set the company's `"status": "inactive"` and `"share_lessons": false`. Keep the entry (names, aliases, domains): it stays in the identity denylist, so the company can never leak into the shared brain later. Validate:
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate.py . --registry registry/clients.json
-```
-Commit on a branch. Inactive companies are skipped by the local Friday review.
+## After it runs
 
-## 3. Evidence removal (default)
+- Read the receipt with the operator. A non-zero leak-check count means the company's name or domain still appears in the shared brain: find it with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/scan_leaks.py --root shared --registry registry/clients.json` from `gtm-review` and help remove it through a commit in the shared brain.
+- Remind them to push the shared brain and `gtm-review` to their personal GitHub, and to ask the company to revoke the sending-tool key on its side.
+- Other company workspaces pick up the new shared-brain release with `gtm sync <id>`.
 
-`client_ref` is an HMAC keyed by `GTM_REF_SALT`, which only this workspace has. If `GTM_REF_SALT` is not set, stop and tell the operator to set `GTM_REF_SALT_REF` and rerun `gtm offboard <id>`.
-1. Create a branch in `shared/` (the shared-brain checkout).
-2. Run, writing the summaries outside the repo:
-   ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/offboard_evidence.py --shared shared --client-id <id> \
-     --summary-json .gtm/offboard-summary.json --summary-md .gtm/offboard-summary.md
-   ```
-   It removes that `client_ref` from the `evidence` of every lesson, pattern and anti-pattern and from playbook `client_refs`, recomputes effect ranges, demotes entries that no longer meet the promotion bar (universal → segment, `active` → `candidate`, no evidence left → `deprecated`), retires playbooks with no sources left, and rebuilds `index.json`.
-3. Validate `shared/` with `validate.py shared --registry registry/clients.json` and `scan_leaks.py --root shared --registry registry/clients.json`.
-4. Commit and show the operator the summary. The operator pushes the branch and merges it on their shared-brain repo; the release workflow tags a new version.
+## If a step failed
 
-## 4. Local copies and keys
-
-- The operator deletes the local clone at `clients/gtm-client-<id>` and any exports of company data on their machines. Company data must not leave with them.
-- The operator deletes the password-manager item named by the company's `secret_ref` and asks the company to revoke the Sending API key. If the key may have been exposed, follow the key-leak runbook instead.
-
-## 5. Review-log record (no identifiers)
-
-Write `shared/review-log/offboarding-YYYY-MM-DD-<rand4>.md` on the same branch: the date, `client_ref` only (from the summary), withdraw or stay, the number of entries changed and demoted, and the branch or PR link. Never the company's name, aliases, domains or repo name.
-
-## 6. Close out
-
-Give the operator a removal receipt they can show the employer: `client_ref`, entries changed and demoted, playbooks retired, whether the local clone and the key are gone, and that `scan_leaks.py` found no company identifiers in `shared/`. List anything still pending (merge, key revocation by the company) and who owns it.
+The command is safe to run again: it skips what is already done and re-checks the rest. Read the error with the operator, fix the cause (a missing salt is the usual one when an old registry entry has no `client_ref`: set `GTM_REF_SALT_REF`), and rerun `gtm offboard <client-id>`.
 
 ## Rules
 
-- Operator-only, user-invoked. Never delete files or repos yourself.
+- Operator-only, user-invoked. Never delete files, keys or repos yourself.
 - Never remove the company from the registry; `inactive` is the terminal state.
 - Never write the company's identity into any shared-brain file or log.

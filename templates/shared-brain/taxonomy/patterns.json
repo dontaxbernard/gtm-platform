@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "families": {
+    "targeting": {
+      "description": "Who receives the message",
+      "keys": {
+        "trigger_based": "Accounts selected because of a recent observable event (funding, hiring, launch, leadership change)",
+        "technographic": "Accounts selected by the tools they use",
+        "firmographic_tight": "A narrow firmographic band (one vertical, one size band, one geo)",
+        "lookalike": "Accounts that resemble existing best customers",
+        "intent_signal": "Accounts showing third-party or first-party research intent"
+      }
+    },
+    "angle": {
+      "description": "Why the buyer should care now",
+      "keys": {
+        "trigger_event": "Opens on a recent, observable event at the account",
+        "pain_cost": "Quantifies the cost of the status quo",
+        "peer_proof": "Leads with a comparable peer's result",
+        "insight": "Leads with a non-obvious observation about the buyer's market",
+        "risk_reduction": "Frames the offer around avoiding a specific risk"
+      }
+    },
+    "offer": {
+      "description": "What the buyer gets for replying",
+      "keys": {
+        "free_audit": "A short assessment of the buyer's current setup",
+        "benchmark": "How the buyer compares with peers",
+        "trial": "Hands-on access to the product",
+        "content_asset": "A guide, template or report",
+        "intro_call": "A conversation with no deliverable attached"
+      }
+    },
+    "subject_line": {
+      "description": "Subject line form",
+      "keys": {
+        "question": "Subject phrased as a question",
+        "statement": "Subject phrased as a plain statement",
+        "personalized_company": "Subject names the recipient's company",
+        "trigger_reference": "Subject names the trigger event",
+        "short_lowercase": "Two to four lowercase words"
+      }
+    },
+    "personalization": {
+      "description": "How the message is tailored",
+      "keys": {
+        "none": "No account-specific content",
+        "company_level": "One line specific to the account",
+        "role_level": "Content specific to the persona's responsibilities",
+        "deep_research": "Several specific references from manual research"
+      }
+    },
+    "cta": {
+      "description": "What the email asks for",
+      "keys": {
+        "soft_interest": "Asks whether the topic is worth exploring",
+        "meeting_ask": "Asks directly for a meeting",
+        "resource_offer": "Offers a resource instead of a meeting",
+        "referral_ask": "Asks who owns the problem"
+      }
+    },
+    "sequence": {
+      "description": "Shape of the follow-up sequence",
+      "keys": {
+        "short_3_step": "Three touches or fewer",
+        "long_5_plus": "Five or more touches",
+        "breakup_email": "Ends with an explicit close-the-loop message",
+        "new_thread_followups": "Follow-ups start new threads instead of replying"
+      }
+    },
+    "channel_mix": {
+      "description": "Channels combined in one sequence",
+      "keys": {
+        "email_only": "Email touches only",
+        "email_linkedin": "Email plus LinkedIn touches",
+        "email_phone": "Email plus phone touches"
+      }
+    },
+    "deliverability": {
+      "description": "Sending hygiene",
+      "keys": {
+        "plain_text": "Plain-text emails without tracking",
+        "low_volume_inbox": "Low daily volume per inbox",
+        "warmed_domain": "Sends only from warmed secondary domains",
+        "no_links_first_touch": "No links in the first email"
+      }
+    },
+    "timing": {
+      "description": "When messages are sent",
+      "keys": {
+        "weekday_morning": "Weekday mornings in the recipient's timezone",
+        "weekday_afternoon": "Weekday afternoons in the recipient's timezone",
+        "tue_thu_only": "Tuesday to Thursday only"
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+.gtm/
+.env
+.env.*
+*.local.*
+exports/
+*.csv
+.DS_Store

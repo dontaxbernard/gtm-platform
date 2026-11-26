@@ -114,7 +114,7 @@ def add_snapshot(
     arms: dict[str, dict[str, int]],
     at: datetime,
     source: str = "sending",
-    campaign_ref: str = "cmp-7f3a91c2",
+    campaign_ref: str = "camp-7f3a91c2",
     channel: str = "email",
 ) -> dict[str, Any]:
     raw = {"campaign_ref": campaign_ref, "arms": [{"arm_ref": ref, **c} for ref, c in arms.items()]}
@@ -159,12 +159,12 @@ def run_experiment(repo: entries.ClientRepo) -> RunExperiment:
         entries.lock(repo, dec_id, start)
         snap = add_snapshot(
             repo.root,
-            {"step1-varA": arm_counts(*a), "step1-varB": arm_counts(*b, **(b_extra or {}))},
+            {"arm-a": arm_counts(*a), "arm-b": arm_counts(*b, **(b_extra or {}))},
             ts(days, start),
             source=source,
-            campaign_ref=f"cmp-{slug[:4]}{int(start.timestamp()) % 10000}",
+            campaign_ref=f"camp-{slug[:4]}{int(start.timestamp()) % 10000}",
         )
-        entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "step1-varA"), "B": (snap["id"], "step1-varB")})
+        entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "arm-a"), "B": (snap["id"], "arm-b")})
         d = entries.conclude(repo, dec_id, ts(days, start)) if conclude else repo.decision(dec_id)[1]
         return dec_id, d
 

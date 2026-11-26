@@ -114,7 +114,17 @@
         "properties": {
           "secret_ref": {
             "type": "string",
-            "pattern": "^(op://\\S+|vault:\\S+|env:[A-Z_][A-Z0-9_]*)$"
+            "pattern": "^(op://\\S+|vault:\\S+|env:[A-Z_][A-Z0-9_]*|keychain:[A-Za-z0-9._-]+)$",
+            "description": "Reference to the key, never the key: op:// (1Password), vault:<path>#<field>, env:VAR, or keychain:<item> (macOS Keychain or Linux Secret Service)"
+          },
+          "read_tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "uniqueItems": true,
+            "description": "Exact MCP tool names on this connector's server that only read, bare (fetch_report) or as Claude Code shows them (mcp__sending__fetch_report). The guard runs these without a prompt; every other tool asks the operator."
           }
         },
         "additionalProperties": true

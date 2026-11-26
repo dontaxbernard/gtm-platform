@@ -1,0 +1,33 @@
+# How this tool handles your company's data
+
+*A one-page summary to share with an employer.*
+
+I use a personal tool I built to run outbound more rigorously: every campaign change is planned as an A/B test before it launches, results are measured with consistent statistics, and what worked (or didn't) is written down so the team doesn't repeat mistakes. It runs inside Claude Code on my computer and uses your outbound sending tool through its API.
+
+## Where your data lives
+
+- **In a repository that belongs to you.** Your ideal customer profile, messaging, experiment plans, aggregate campaign metrics and results live in a private repository on **your** GitHub organization, named `gtm-client-<id>`. You control access to it, and it stays with you.
+- **No prospect-level data.** The tool stores segment descriptions and aggregate numbers (for example, "1,150 delivered, 31 positive replies"), never prospects' names, email addresses, phone numbers or reply text. Automated checks block personal data from being written.
+- **Your sending-tool key stays in my computer's keychain**, is loaded only into the session that needs it, and is never written to a file, log or repository. Campaign changes in your sending tool always need my explicit approval: only tools I have marked as read-only run without asking.
+
+## What I keep, and only with your permission
+
+My tool has a personal "shared brain" of general lessons, such as "question-style subject lines lift replies from technical buyers". If, and only if, you agree, anonymized lessons from our results can be added to it:
+
+- Lessons never contain your company's name, domains, products, customers, copy or any figure that identifies you. Each source is a random code, and an automated check blocks your name and domains from ever being written there.
+- A lesson becomes established only when the same result shows up independently at two or more companies.
+
+If you don't agree, nothing from your company reaches it. That is the default.
+
+## When I leave
+
+One command removes your company from my side:
+
+1. Every lesson and piece of evidence that came from your company is **withdrawn** from my shared brain. This is the default. Lessons stay only if you agreed to sharing.
+2. Your sending-tool key is deleted from my keychain. Please also revoke it in your sending tool.
+3. My local copy of your workspace is deleted. Your repository on your GitHub is untouched.
+4. The tool prints a removal receipt listing what was removed and confirming that your company's name and domains appear nowhere in my shared brain. I'm happy to share it with you.
+
+The only thing I keep is your company's name and domains in my private blocklist, because that is what stops them from ever being written into my shared brain.
+
+Questions are welcome, and I'll adjust to your policies.

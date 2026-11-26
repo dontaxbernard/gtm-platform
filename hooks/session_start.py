@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SessionStart brain loader (spec §6.1).
 
-Reads ``index.json`` files (plus ``client.json``, ``VERSION`` and the shared-brain submodule's
+Reads ``index.json`` files (plus ``client.json``, ``VERSION`` and the shared-brain copy's
 git tags) and returns ``hookSpecificOutput.additionalContext`` under 2,500 characters. It never
 walks directories for content: the stale-index check compares the indexed paths with a
 one-level listing of each indexed directory. ``scripts/build_index.py --check`` is the exact
@@ -45,13 +45,13 @@ SKILLS = (
     ("shared-brain", "search shared lessons, patterns and frameworks by pattern key and segment"),
     ("client-brain", "read this client's context before copy or strategy"),
     ("experiment", "plan, lock, attach snapshots, conclude, promote winners, log anti-patterns"),
-    ("sending", "read campaigns and pull metric snapshots; writes need operator approval"),
+    ("sending-tool", "read campaigns and pull metric snapshots; writes need operator approval"),
     ("crystallize", "turn a repeated workflow into a draft skill, with operator consent"),
     ("friday-review", "weekly cross-client review (review mode only, user-invoked)"),
     ("new-client", "admin onboarding interview (user-invoked)"),
     ("offboard-client", "admin offboarding procedure (user-invoked)"),
 )
-CLIENT_SKILLS = ("shared-brain", "client-brain", "experiment", "sending", "crystallize")
+CLIENT_SKILLS = ("shared-brain", "client-brain", "experiment", "sending-tool", "crystallize")
 REVIEW_SKILLS = ("friday-review", "shared-brain", "offboard-client")
 
 
@@ -69,7 +69,7 @@ def parse_date(value: Any) -> _dt.date | None:
 
 
 # ---------------------------------------------------------------------------
-# Shared-brain version and submodule tags (no network)
+# Shared-brain version and release tags of the shared/ copy (no network)
 # ---------------------------------------------------------------------------
 def submodule_git_dir(shared: str) -> str | None:
     dotgit = os.path.join(shared, ".git")
@@ -126,7 +126,7 @@ def pinned_version(shared: str, shared_index: Mapping[str, Any] | None) -> str |
 def version_line(shared: str, shared_index: Mapping[str, Any] | None, warnings: list[str]) -> str:
     pinned = pinned_version(shared, shared_index)
     if not pinned:
-        warnings.append("shared/ is not initialized; run `git submodule update --init`.")
+        warnings.append("shared/ is not initialized; run `gtm sync` in a terminal.")
         return "Shared brain: not initialized."
     current = common.parse_semver(pinned)
     newest = latest_tag(shared)
@@ -137,7 +137,7 @@ def version_line(shared: str, shared_index: Mapping[str, Any] | None, warnings: 
         if minor_gap > 1:
             warnings.append(
                 f"shared/ is more than one MINOR release behind (v{pinned} vs v{'.'.join(map(str, newest))}); "
-                "merge the Dependabot submodule PR."
+                "run `gtm sync` to update it."
             )
     return line + "."
 
@@ -335,6 +335,13 @@ def fit(sections: list[list[str]], lesson_section: int | None) -> str:
     return text
 
 
+def sending_read_tools(client: Mapping[str, Any]) -> list[str]:
+    connectors = client.get("connectors")
+    sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
+    tools = sending.get("read_tools") if isinstance(sending, Mapping) else None
+    return [t for t in common.as_list(tools) if isinstance(t, str) and t]
+
+
 def client_context(root: str, config: Mapping[str, Any]) -> str:
     warnings: list[str] = []
     client = common.load_client(root)
@@ -342,7 +349,7 @@ def client_context(root: str, config: Mapping[str, Any]) -> str:
         return fit(
             [
                 ["GTM Brain: client mode, but client.json is invalid or has no id."],
-                ["Sending is blocked by the guard until client.json is fixed and the session is restarted."],
+                ["The sending tool is blocked by the guard until client.json is fixed and the session is restarted."],
                 ["Paths: client.json, context/, decisions/"],
             ],
             None,
@@ -355,10 +362,17 @@ def client_context(root: str, config: Mapping[str, Any]) -> str:
     if env_client != client["id"]:
         warnings.append(
             f"GTM_CLIENT is '{env_client or 'unset'}' but this workspace is '{client['id']}' (key mismatch): "
-            f"the guard blocks Sending. Restart with `gtm start {client['id']}`."
+            f"the guard blocks the sending tool. Restart with `gtm start {client['id']}`."
         )
     if client.get("status", "active") != "active":
-        warnings.append(f"Client status is '{client.get('status')}'; Sending is blocked.")
+        warnings.append(f"Client status is '{client.get('status')}'; the sending tool is blocked.")
+    if not os.path.isfile(os.path.join(root, ".mcp.json")):
+        warnings.append(f"The sending tool isn't connected. The operator runs `gtm connect {client['id']} <mcp-url>`.")
+    elif not sending_read_tools(client):
+        warnings.append(
+            "No sending-tool reads are declared (connectors.sending.read_tools), so every sending-tool call asks the "
+            "operator."
+        )
     note = stale_note(root, client_index, "client")
     if note:
         warnings.append(note)
@@ -431,7 +445,7 @@ def review_context(root: str, config: Mapping[str, Any]) -> str:
         [
             "Paths: report.json, registry/clients.json, clients/<id>/ (read-only), shared/ (writable through "
             "Write/Edit only; identity checks apply).",
-            "Copy verdicts and numbers from report.json exactly; never recompute them. Sending and web access "
+            "Copy verdicts and numbers from report.json exactly; never recompute them. The sending tool and web access "
             "are off in review mode.",
         ],
         ["Skills:", *skills_block(REVIEW_SKILLS)],
@@ -446,7 +460,7 @@ def platform_context(root: str) -> str:
     env_client = os.environ.get("GTM_CLIENT")
     if env_client:
         lines.append(
-            f"GTM_CLIENT is '{env_client}' but this directory has no client.json, so Sending stays blocked. "
+            f"GTM_CLIENT is '{env_client}' but this directory has no client.json, so the sending tool stays blocked. "
             f"Use `gtm start {env_client}` to open the client workspace."
         )
     return "\n".join(lines)

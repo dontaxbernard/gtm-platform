@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "banned": [
+    {
+      "key": "subject_line.fake_reply_prefix",
+      "reason": "Fake RE: or FWD: prefix implying a prior conversation"
+    },
+    {
+      "key": "subject_line.deceptive",
+      "reason": "Subject that misrepresents the content of the message (CAN-SPAM)"
+    },
+    {
+      "key": "angle.false_urgency",
+      "reason": "False deadline or scarcity claim"
+    },
+    {
+      "key": "angle.false_legal_claim",
+      "reason": "False legal, compliance or regulatory claim used to pressure a reply"
+    },
+    {
+      "key": "personalization.impersonation",
+      "reason": "Impersonating a person, brand or authority"
+    },
+    {
+      "key": "deliverability.hidden_opt_out",
+      "reason": "Hidden, broken or missing opt-out"
+    },
+    {
+      "key": "deliverability.spoofed_sender",
+      "reason": "Misleading From, Reply-To or routing information"
+    },
+    {
+      "key": "targeting.purchased_consumer_list",
+      "reason": "Purchased consumer email lists"
+    }
+  ]
+}

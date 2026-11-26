@@ -1,10 +1,10 @@
 # Implementation notes
 
-Confirmed mechanics, deviations from the build spec, and open TODOs. Where the Claude Code or Sending docs disagree with the spec, the docs win and the deviation is logged here (spec §0.2).
+Confirmed mechanics, deviations from the build spec, and open TODOs. Where the Claude Code docs disagree with the spec, the docs win and the deviation is logged here (spec §0.2).
 
 ## Phase 0: confirmed mechanics
 
-Checked on 2026-11-25 against the live Claude Code docs (code.claude.com/docs/en: hooks, skills, plugins, plugins-reference, plugin-marketplaces, plugins/marketplace-reference, plugins/host-marketplace, settings-reference, managed-settings, mcp, headless, cli-reference, github-actions, tools-reference, env-vars) and the Sending MCP docs (sender.example/mcp/quickstart, /mcp/authentication, /mcp/tools).
+Checked on 2026-11-25 against the live Claude Code docs (code.claude.com/docs/en: hooks, skills, plugins, plugins-reference, plugin-marketplaces, plugins/marketplace-reference, plugins/host-marketplace, settings-reference, managed-settings, mcp, headless, cli-reference, github-actions, tools-reference, env-vars).
 
 None of the deviations below changes the architecture. D1, G-1 and G-2 were decided on 2026-11-25.
 
@@ -62,20 +62,19 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 
 ### 0.7 `.mcp.json` env expansion
 - `${VAR}` / `${VAR:-default}` expand in a remote server's `url` and `headers`. A missing var stays as literal text with a warning, so G9's key check is still needed.
-- Claude Code blanks known credential names (e.g. `ANTHROPIC_API_KEY`, `NPM_TOKEN`) in remote headers. `SENDING_API_KEY` isn't one of the listed names; confirm in Phase 6.
+- Claude Code blanks known credential names (e.g. `ANTHROPIC_API_KEY`, `NPM_TOKEN`) in remote headers. `GTM_SENDING_KEY` isn't one of the listed names, so it expands; the Phase 6 connector test confirms it.
 - A project `.mcp.json` server needs the operator to accept the workspace trust dialog once; `enabledMcpjsonServers` committed in `.claude/settings.json` is ignored until then. `-p` runs skip trust and connect project servers, so the review workspace must contain no `.mcp.json`.
 
-### 0.8 Sending MCP auth
-- Hosted server `https://sender.example/mcp`.
-- Header auth: `Authorization: <key>` (raw key, recommended), `Authorization: Bearer <key>` also accepted, or `x-sending-api-key: <key>`. A key-in-URL form (`/mcp/<key>`) exists; Sending calls it a fallback that can leak into logs. Not used.
-- Key: Sending **API v2 key** (Settings > Integrations > API Keys) with selectable scopes. Scope names aren't documented, so "analytics read-only" is unconfirmed.
-- Transport not stated. Plan `"type": "http"`, verify in Phase 6. Template:
+### 0.8 Sending-tool MCP server (vendor-neutral, D24)
+- The platform names no sending tool. A company's tool is connected as one remote MCP server named `sending` in the workspace's `.mcp.json`, with header auth only; a key in the URL is never used, because URLs end up in logs.
+- The key reaches the session as `GTM_SENDING_KEY`, loaded by `gtm start` from the company's `connectors.sending.secret_ref`. `gtm connect <id> <mcp-url> [--header NAME] [--scheme WORD|none]` (or `gtm onboard --mcp-url`) writes the workspace's `.mcp.json`; the default header is `Authorization: Bearer <key>`:
   ```json
-  { "mcpServers": { "sending": { "type": "http", "url": "https://sender.example/mcp",
-      "headers": { "Authorization": "${SENDING_API_KEY}" } } } }
+  { "mcpServers": { "sending": { "type": "http", "url": "https://<the tool's MCP address>",
+      "headers": { "Authorization": "Bearer ${GTM_SENDING_KEY}" } } } }
   ```
-- Tools: one per V2 API endpoint, named `{action}_{resource}` (e.g. `list_accounts`, `list_campaigns`, `get_campaign_analytics`, `create_lead`). Categories include Accounts, Campaigns, Subsequences, Leads, Email, Analytics, Webhooks, Enrichment, Workspace, Custom tags, Blocklist, OAuth, API keys, Background jobs. Full list only in the API reference, so Phase 6 discovery is still needed.
-- No rate limits on the MCP pages; connector keeps 429 backoff with jitter.
+  The URL must be https with no credentials, query or fragment. The assistant can't write `.mcp.json` (G5 protects it), so connecting is always the operator's command.
+- The guard never infers what a tool does from its name (D15): only tools listed in `connectors.sending.read_tools` run without a prompt.
+- The connector still uses capped, jittered 429 backoff whatever the tool documents.
 
 ### Phase 0 deviations
 | # | Spec | Docs | Plan |
@@ -93,8 +92,15 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 | D11 | Headless with minimal permissions | `--bare` disables plugin hooks | Never `--bare`; pin CLI; CI fails on `plugin_errors` |
 | D12 | Audit in `${CLAUDE_PLUGIN_DATA}/audit` | Deleted on uninstall | Keep; webhook/export is the durable record; note in SECURITY.md |
 | D13 | Guard is the only path/web control | Native: `permissions.blockReadsOutsideWorkingDirectories`, `blockWritesOutsideWorkingDirectories` (also refuses writes to settings files), `WebFetch(domain:…)` rules, Bash sandbox | Add to client template `.claude/settings.json` as a layer under the guard |
-| D14 | Sending trusted by tool name | Trust `mcp_server.source` | G9 to G12 require source `project` for `sending` |
-| D15 | G10 verb regex | Tools are `{action}_{resource}` | Match the leading action token; always deny API keys, OAuth and Webhooks tools; G11 reads = `list_`/`get_`, finalized after discovery |
+| D14 | Sending tool trusted by tool name | Trust `mcp_server.source` | G9 to G12 require source `project` for `sending` |
+| D15 | G10 verb regex; G11 allows reads | A name says nothing reliable about what a tool does (`get_or_create_contact` writes) | G11 allows only the exact tools a workspace declares in `connectors.sending.read_tools`; every other sending-tool call asks (G10); names mentioning API keys, credentials, OAuth or webhooks are always denied, even if declared |
+| D16 | Agency topology: admins, central review runner with a GitHub App, maintainer approvals | Personal use across employers (owner decision, 2026-11-25) | Personal home + shared brain; company workspaces on company GitHub; opt-in sharing; local review; offboarding withdraws by default (Phase 4 notes) |
+| D17 | `shared/` is a submodule pinned to a tag; Dependabot bumps it | A submodule links the company repo to a private personal repo it can't read | Git-ignored local clone pinned by `SHARED_VERSION`; `gtm sync` |
+| D18 | Generated repos run CI and pre-commit | Company CI can't install the private platform; pre-commit isn't an approved tool | `.githooks/pre-commit` running `gtm validate` |
+| D19 | `secret_ref` is `op://`, `vault:` or `env:` | "As simple as adding or removing an API key" (owner, 2026-11-25) | Adds `keychain:<item>`; `gtm onboard`/`gtm key` store keys without argv exposure |
+| D20 | Offboarding computes `client_ref` with the salt in the review runner | A lost salt would block a withdrawal | `client_ref` recorded in the registry at onboarding |
+| D21 | New client starts `paused` until the interview | One-command onboarding | Created `active` with required fields; interview optional |
+| D24 | §11 names one specific sending vendor for MCP, connector and skill | Owner decision (2026-11-25): the platform is built zero to one on the owner's own playbook and names no vendor | One MCP server named `sending` connected by `gtm connect`, key `GTM_SENDING_KEY` from `connectors.sending.secret_ref`, declared reads (D15), skill `sending-tool`, definitions from the shared brain's measurement standard; a test bans vendor names by digest. Proposed contract below, for owner approval |
 
 ### Phase 0 spec gaps
 - **G-1 (resolved 2026-11-25) "Same as v1" with no v1.** The owner confirmed v2 is the only spec. §3.7 and §6.3 are now defined in the addenda below.
@@ -102,7 +108,7 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
 - **G-3 WebFetch allowlist source.** G13 names no list. Proposed `gtm.json.webfetch_allowed_domains`, mirrored as `WebFetch(domain:…)` allow rules.
 - **G-4 `client.json` min plugin version.** §7.1 checks it; §3.1 example lacks it. Proposed `"min_plugin_version"`.
 - **G-5 Audit `operator`.** Source unspecified. Proposed `GTM_OPERATOR` set by `gtm start` from the GitHub handle.
-- **G-6 Sending test key.** Phase 6 discovery needs a test-workspace API v2 key; otherwise `TODO(discovery)` per spec.
+- **G-6 (superseded 2026-11-25) vendor discovery.** The platform is vendor-neutral (D24); there is no vendor-specific discovery step.
 
 ### Phase 0 spec addenda (G-1 resolved 2026-11-25: v2 is the only spec, so these replace "same as v1")
 
@@ -119,7 +125,7 @@ channel: email
 connector: sending
 connector_version: "1.0.0"
 source:                      # client: refs only. shared: client_ref list, no campaign refs
-  campaign_ref: cmp-7f3a91c2       # client scope only; removed by anonymize.py
+  campaign_ref: camp-7f3a91c2       # client scope only; removed by anonymize.py
   decision_refs: [dec-20261104-question-subjects-k2p9]
   client_refs: []                  # shared scope only (HMAC refs)
 applies_to: { verticals: [], personas: [], company_sizes: [], offer_types: [], geos: [] }
@@ -148,7 +154,7 @@ compliance:                  # required; compliance.py fails shared playbooks wi
   physical_address: true
   suppression_honored: true
   tracking: { opens: false, links: false }
-performance_refs: [snap-20261121T2104Z-sending-cmp7f3a]   # client only; shared gets effect_range from lessons
+performance_refs: [snap-20261121T2104Z-sending-camp7f3]   # client only; shared gets effect_range from lessons
 created: 2026-11-21
 updated: 2026-11-21
 ```
@@ -171,8 +177,7 @@ Rules:
       "id": "weekly-metrics-pull",
       "name": "Pull campaign metrics and snapshot them",
       "steps": [
-        { "tool": "^mcp__sending__(list|get)_campaign" },
-        { "tool": "^mcp__sending__get_campaign_analytics" },
+        { "tool": "^mcp__sending__" },
         { "tool": "^Bash$", "input_match": { "command": "scripts/snapshot\\.py" } }
       ],
       "allow_gaps": true
@@ -194,13 +199,13 @@ Tests (acceptance #10): 5 runs give exactly one suggestion; the 6th gives none; 
 
 #### A3. Other gaps closed
 - G-2: `gtm.json` gets `"allowed_mcp_servers": ["sending"]`.
-- G-3: `gtm.json` gets `"webfetch_allowed_domains": ["sender.example", "code.claude.com"]`, mirrored as `WebFetch(domain:…)` allow rules in the client template.
+- G-3: `gtm.json` gets `"webfetch_allowed_domains": ["code.claude.com"]`, mirrored as `WebFetch(domain:…)` allow rules in the client template.
 - G-4: `client.json` gets an optional `"min_plugin_version": "1.0.0"`.
 - G-5: `gtm start` exports `GTM_OPERATOR` (the GitHub handle from `gh api user` or `git config github.user`). Audit lines use it, or `"unknown"`.
 
 ### Phase 0 open TODOs
 - Phase 3: Bash path parsing for embedded `find`/`grep` (D3).
-- Phase 6: verify transport, header form, `SENDING_API_KEY` expansion, scope names, full tool list.
+- Phase 6: the vendor-neutral sending connector, built on the contract the owner approves (D24).
 - Phase 9: paste `system/init` evidence for acceptance test 15.
 
 ## Phase 1: skeleton
@@ -257,15 +262,15 @@ Verified on Python 3.11, 3.12 and 3.13: all tests pass, ruff and `mypy --strict 
 Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start.py`, `workflow_counter.py` (A2), `review_nudge.py`, the full `hooks/hooks.json` registration, `cli/gtm` (`start`, `status`, `validate`), recorded hook-input fixtures in `tests/fixtures/hooks/`, and `tests/test_hooks.py` + `tests/test_cli.py`. `claude plugin validate . --strict` (2.1.332) accepts the exec-form registration (`command` + `args`) and `onFailure: "block"` on the guard. Hooks stay stdlib-only and `mypy --strict` clean; CI now type-checks `hooks/` too.
 
 ### Guard behavior
-- **Decisions.** Rules run in order; the first `deny` wins, then the first `ask`. The guard returns an explicit `allow` only for G11 (Sending reads); otherwise it prints `{}` and Claude Code's own permissions decide. Returning `allow` everywhere would skip the operator's permission prompts.
+- **Decisions.** Rules run in order; the first `deny` wins, then the first `ask`. The guard returns an explicit `allow` only for G11 (sending-tool reads); otherwise it prints `{}` and Claude Code's own permissions decide. Returning `allow` everywhere would skip the operator's permission prompts.
 - **Fail closed.** Malformed stdin, a missing `tool_name`, a non-object `tool_input` or any exception prints a `deny`; `onFailure: "block"` covers crashes and timeouts (D2). Every decision, pass-through included, writes one audit line with the spec's seven fields and no tool content.
-- **Platform mode** passes everything through except Sending, which is denied (G9) because there is no client.
+- **Platform mode** passes everything through except the sending tool, which is denied (G9) because there is no client.
 - **G4** compares the `results:` block and `prereg_hash` before and after the write (Edit/MultiEdit are applied in memory), so Claude can edit notes and rationale in a decision but cannot add, change or remove computed fields. If an Edit cannot be simulated and touches those keys, it is denied.
-- **G6** applies to file writes and Bash commands, using the same patterns as `gtm/anonymize.py` (a test keeps them identical) plus `noreply@…` addresses so commit trailers pass. It does not inspect MCP inputs: Sending writes are already behind G10's ask, and reading lead data is Sending's job.
+- **G6** applies to file writes and Bash commands, using the same patterns as `gtm/anonymize.py` (a test keeps them identical) plus `noreply@…` addresses so commit trailers pass. It does not inspect MCP inputs: sending-tool writes are already behind G10's ask, and reading contact data is the sending tool's job.
 - **G7** builds its denylist from `registry/clients.json`, every `clients/*/client.json` and `CLIENT_DENYLIST`, ignoring terms shorter than 3 characters. Hyphenated ids also match with spaces or no separator.
 - **G8** (heuristic, see SECURITY.md) splits compound commands (`;`, `&&`, `||`, `|`, newlines, `$(…)`, backticks, process substitution), follows `cd` within a line, expands `$VAR` from the hook environment, recurses into `bash|sh -c` and `eval`, and checks every path-like argument, redirect target and attached option value (`-C../x`, `--out=/x`). Writes into `shared/` (client), `clients/` (review), `snapshots/`, `index.json`, `.claude/`, `.github/`, `.git/`, `.mcp.json` and `CODEOWNERS` are denied. In review mode, shell writes into `shared/` are also denied so all shared-brain writes go through G7. Unparseable commands and unresolved variables in paths are `ask` in client mode and `deny` in review mode. Network tools may reach only `webfetch_allowed_domains`, never with a request body or write method.
-- **G9** requires a client workspace, `status: active`, `GTM_CLIENT == client.json.id`, a non-empty `SENDING_API_KEY`, and `mcp_server.source == "project"` on MCP calls (D14; a missing `mcp_server` field is denied).
-- **G10/G11** use the leading action token (D15). Tools whose names contain `api_key`, `oauth` or `webhook` are always denied. Unknown verbs are treated as writes (`ask`). Read verbs are `list`, `get`, `count`, `search`, pending Phase 6 discovery.
+- **G9** requires a client workspace, `status: active`, `GTM_CLIENT == client.json.id`, a non-empty `GTM_SENDING_KEY`, and `mcp_server.source == "project"` on MCP calls (D14; a missing `mcp_server` field is denied).
+- **G10/G11** (D15): only tools in the workspace's `connectors.sending.read_tools` and MCP resource reads are allowed without a prompt; every other sending-tool call asks, with the target id (`id` or any `*_id` input) in the prompt. Names mentioning API keys, credentials, OAuth or webhooks are always denied, even when declared.
 - **G12** asks for any server not on `allowed_mcp_servers` (client) and denies in review. MCP resource tools count as MCP calls (D5).
 - **G13**: `WebFetch` to a non-allowlisted domain asks (client) or denies (review). `WebSearch` passes in client mode and is denied in review mode.
 - **PowerShell** is not parsed: `ask` in client mode, `deny` in review mode. `Monitor` commands go through G8.
@@ -281,10 +286,10 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 - The review nudge is per client and per ISO week in the configured timezone, and fires only when at least one experiment is running.
 
 ### `client_ref` on operator machines
-- Operators never hold `GTM_REF_SALT` (§3.6), but audit lines and workflow state need a stable per-client key. Without the salt, hooks use a random per-install salt stored at `${CLAUDE_PLUGIN_DATA}/ref-salt` (mode 0600). Those refs never leave the machine except through the optional audit webhook, and they cannot be matched to the shared brain's refs. The review runner, which has the salt, produces the shared-brain refs.
+- Operators never hold `GTM_REF_SALT` (§3.6), but audit lines and workflow state need a stable per-client key. Without the salt, hooks use a random per-install salt stored at `${CLAUDE_PLUGIN_DATA}/ref-salt` (mode 0600). Those refs never leave the machine except through the optional audit webhook, and they cannot be matched to the shared brain's refs. The review runner, which has the salt, produces the shared-brain refs. (Under D16/D20 the operator holds the real salt in their keychain, but `gtm start` unsets `GTM_REF_SALT`, so hooks still use the per-install salt and session state can't be linked to shared-brain refs.)
 
 ### CLI
-- `gtm start` checks the id, `status: active`, `min_plugin_version` (G-4), the submodule, index freshness and a dirty tree, resolves `secret_ref` (`op read`, `vault kv get -field=…` from `vault:<path>#<field>`, or `env:VAR`), then `exec`s Claude Code with `SENDING_API_KEY`, `GTM_CLIENT` and `GTM_OPERATOR` (G-5) set only in that process. `GTM_MODE` is cleared. The key is never echoed or written.
+- `gtm start` checks the id, `status: active`, `min_plugin_version` (G-4), the submodule, index freshness and a dirty tree, resolves `secret_ref` (`op read`, `vault kv get -field=…` from `vault:<path>#<field>`, or `env:VAR`), then `exec`s Claude Code with `GTM_SENDING_KEY`, `GTM_CLIENT` and `GTM_OPERATOR` (G-5) set only in that process. `GTM_MODE` is cleared. The key is never echoed or written.
 - `gtm new` arrives with `bootstrap.py` in Phase 5, `gtm offboard` with the skill in Phase 4, and `gtm review --local` with `friday_prep.py` in Phase 7. Commands appear in `gtm help` only once they work.
 - Bash 3.2 compatible (macOS default shell).
 
@@ -300,15 +305,63 @@ The spec assumes an agency: platform admins, a central `gtm-review` runner with 
 - Lesson sharing is opt-in per company: registry entries gained `share_lessons` (boolean, default `false`). `friday_prep.py` will skip companies without it and report only a count (`skipped_clients`).
 - Offboarding withdraws the company's evidence from the shared brain **by default**, so the operator can tell an employer that nothing of theirs stays behind. Lessons stay only with `share_lessons: true` and an explicit request. The skill ends with a removal receipt.
 - Two-maintainer approval for universal promotions is replaced by a flag in the review log, since a solo operator can't require it.
-- Single-command onboarding and offboarding (`gtm onboard`, `gtm offboard` with key storage and cleanup) are built in Phase 5.
+- Single-command onboarding and offboarding (`gtm onboard`, `gtm offboard` with key storage and cleanup) are built in Phase 5 (below).
 
 ### Skills
 - Eight skills with spec frontmatter. `friday-review`, `new-client` and `offboard-client` set `disable-model-invocation: true`; the model-invoked five carry `when_to_use`. `tests/test_skills.py` checks names, the 1,536-character listing limit, the 200-line limit, relative links and referenced scripts.
 - `shared-brain/query.py` searches `index.json` only (standard library, read-only) and ranks results like the SessionStart loader, marking out-of-segment entries as hypotheses.
 - `friday-review` depends on `scripts/friday_prep.py` (Phase 7). Its `report.json` contract is fixed now in `skills/friday-review/report-format.md` so Phase 7 implements against it.
-- `sending` keeps a `TODO(discovery)` tool-class table until the Phase 6 discovery run with a test key.
+- `sending-tool` documents the guard's tool classes for whichever tool the company connects.
 
 ### Offboarding core
 - `gtm/promotion.py` holds the promotion bars as pure functions (`scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`), shared by offboarding now and `friday_prep.py` later.
 - `gtm/offboard.py` (`scripts/offboard_evidence.py`) removes one `client_ref` from every lesson, pattern, anti-pattern and playbook, recomputes effect ranges and confidence, demotes (universal → segment, active → candidate, no evidence → deprecated with `deprecation_reason`), retires playbooks with no sources left and rebuilds the index. The lesson schema has no field for a demotion note, so it goes in the body. The summary carries `client_ref` only.
-- `gtm offboard <id>` opens `/gtm:offboard-client` in `$GTM_REVIEW_DIR` (default `~/gtm/gtm-review`) in review mode, with `GTM_REF_SALT` resolved from `GTM_REF_SALT_REF` and no company key in the environment.
+- Phase 5 replaced the interim `gtm offboard` (which opened the skill) with the one-command flow below.
+
+## Phase 5: templates, bootstrap and the company lifecycle
+
+### Layout (D16, continued)
+Everything local lives under `$GTM_HOME` (default `~/gtm`): `gtm-review/` is the operator's private home (registry, offboarding receipts), `gtm-review/shared/` is the shared-brain repo, and `gtm-review/clients/gtm-client-<id>/` are company workspaces. `shared/` and `clients/` are separate git repos, git-ignored by `gtm-review`, so nothing of a company or of the brain is ever committed to the home repo. GitHub is optional backup: the operator's own repos for the home and brain, the company's org for each workspace. No GitHub Actions or App are needed.
+
+### Deviations from the spec's repository design
+- **D17: `shared/` in a company workspace is a git-ignored local clone, not a submodule.** A submodule would put a link to the operator's private brain into the company's repo, company CI and Dependabot couldn't read it anyway, and the brain's content would be tied to a repo the operator loses access to. The clone is pinned to a release tag recorded in the tracked `SHARED_VERSION` file (reproducibility of `lessons_applied`); `gtm sync` moves it; `gtm start` fetches tags locally so SessionStart reports the version gap. SessionStart and guard messages now say `gtm sync` instead of `git submodule update` and Dependabot.
+- **D18: local git hooks instead of CI and pre-commit in generated repos.** Company repos can't install the operator's private platform in their CI, and the pre-commit framework isn't an approved tool. Every generated repo gets `.githooks/pre-commit` (runs `gtm validate`), enabled with `core.hooksPath`. Bootstrap commits use `--no-verify` because bootstrap validates the content itself first.
+- **D19: secrets in the OS keychain.** `secret_ref` gains `keychain:<item>` (macOS Keychain through `security`, Linux Secret Service through `secret-tool`). The CLI never passes a key as a command-line argument: `security -i` reads the command from stdin and `secret-tool store` reads the secret from stdin. Keys are limited to `[A-Za-z0-9._~+/=:-]`. `op://`, `vault:` and `env:` still work with `--secret-ref`.
+- **D20: `client_ref` is recorded in the registry at onboarding.** Offboarding then needs no salt, so a lost salt can never block a withdrawal. The salt (`GTM_REF_SALT_REF`, default `keychain:gtm-ref-salt`) is generated by `gtm setup` and is needed only to compute new refs. `repo_kind` treats a directory with `registry/clients.json` as a review workspace, so a fresh clone of the home validates.
+- **D21: company workspaces are created `active`.** `gtm onboard` fills the required fields (name, at least one domain, owner, key reference), so the workspace is usable immediately; `/gtm:new-client` is an optional interview for the segment and context files.
+- **Templates without CI workflows, Dependabot, CODEOWNERS or `.mcp.json`.** CI and Dependabot don't apply (D17, D18), CODEOWNERS has no meaning for a solo operator, and `.mcp.json` arrives with the vendor-neutral sending-tool connector in Phase 6.
+
+### Commands
+- `gtm setup` (idempotent): home, brain (`v1.0.0` tag), salt.
+- `gtm onboard <id>` (alias `gtm new`): prompts for name, domains, sharing opt-in (default no) and the key (hidden); `--yes` plus flags runs it unattended. Creates and commits the workspace, registers the company, commits the registry, optionally runs `gh repo create --private --push` after a confirmation, and offers the interview. If any step fails, the workspace and any stored key are removed.
+- `gtm key <id> [--remove]`: add, rotate or delete the keychain item.
+- `gtm sync [id]`: move `shared/` to the brain's latest release.
+- `gtm offboard <id> [--keep-lessons] [--yes]`: plan with warnings (uncommitted, unpushed, never pushed), typed confirmation, key deletion, then `scripts/offboard_company.py run`: withdraw evidence (default) and tag a patch release, review-log entry (`client_ref` only), leak scan of the brain for the company's names, workspace and plugin-state deletion (`workflow/` and `nudge/` files for both the per-install and real refs), registry `inactive` with sharing off, receipt in `gtm-review/offboarding/`, commits. Safe to rerun.
+- `gtm validate` uses the home registry as the denylist for workspaces and the brain, and scans only `shared/` when validating the home (the registry legitimately names companies).
+
+### Seed content
+- `config/gtm.json` is spec §5 plus `allowed_mcp_servers` and `webfetch_allowed_domains`. The taxonomy has all ten families with three to eight keys each; `banned.json` covers the spec's tactics plus deceptive subjects, false legal claims and spoofed senders. Frameworks: ICP rubric, offer and messaging matrix, measurement standard, outbound compliance (labeled "not legal advice").
+- `docs/GETTING_STARTED.md` (setup and the company lifecycle) and `docs/YOUR_DATA.md` (a one-page summary for employers) are written now because onboarding depends on them; the client-offboarding runbook is complete. The other guides remain Phase 8.
+
+### Requirements on Phase 7
+- `friday_prep.py` must read only companies whose registry entry is `active` with `share_lessons: true`, and `gtm review --local` must build a temporary review workspace containing only those workspaces, so a review session can't even read an opted-out company's files.
+- `gtm release` reuses `gtm/release.py`.
+
+## Vendor neutrality (D24)
+
+### What changed
+- One sending-tool connection per company: an MCP server named `sending` in the workspace's `.mcp.json`, written by `gtm connect` (or `gtm onboard --mcp-url`) with a configurable header and scheme. The key is `GTM_SENDING_KEY`, stored as `gtm-sending-<id>` and referenced by `connectors.sending.secret_ref`.
+- The guard no longer guesses from tool names (D15). A workspace declares its read-only tools in `connectors.sending.read_tools`; only those run without a prompt. SessionStart warns when the tool isn't connected or no reads are declared.
+- The workflow counter's metrics-pull signature is any sending-tool call followed by `scripts/snapshot.py`, so it doesn't depend on any product's tool names.
+- Positive replies and meetings follow the shared brain's measurement standard; the skill asks for the label mapping to be recorded in the decision when a tool's labels differ.
+- `tests/test_neutrality.py` fails the build if a banned vendor name appears in any tracked path or file, including inside domains and identifiers. Names are stored as SHA-256 digests, so the test never spells them.
+- No migration is needed: no release shipped the previous names, and no workspace was created with them outside tests.
+
+### Proposed sending-tool contract (for owner approval, not built)
+The brain asks four things of any sending tool. The owner names the nouns; these are placeholders until approved.
+1. **List experiments' campaigns**: id, name, status. Read.
+2. **Report per-arm counts**: for each arm of a campaign, the measurement standard's counters (contacted, delivered, replies, positive replies, meetings, bounces, spam complaints, unsubscribes). Read.
+3. **Describe a sequence**: steps, delays, send window, variants and their copy, for playbook capture. Read.
+4. **Change a campaign**: create, start, pause, enroll contacts. Always operator-approved.
+A Phase 6 adapter per tool maps these four onto its tools and fields in a versioned file that the snapshot script validates, so the label mapping is declared once rather than decided in conversation.
+

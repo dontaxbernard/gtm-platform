@@ -4,9 +4,9 @@
   "cwd": "/workspace",
   "permission_mode": "default",
   "hook_event_name": "PreToolUse",
-  "tool_name": "mcp__sending__activate_campaign",
+  "tool_name": "mcp__sending__start_sequence",
   "tool_input": {
-    "campaign_id": "cmp-7f3a91c2"
+    "campaign_id": "camp-7f3a91c2"
   },
   "tool_use_id": "toolu_02",
   "mcp_server": {

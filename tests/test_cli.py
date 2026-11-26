@@ -14,6 +14,7 @@ from conftest import build_client, build_shared
 from hook_helpers import REPO, reindex
 
 CLI = REPO / "cli" / "gtm"
+FAKE_SECURITY = Path(__file__).resolve().parent / "fixtures" / "fake-security"
 SECRET = "inst-test-key-0000-not-real"
 
 
@@ -32,7 +33,7 @@ def env(tmp_path: Path) -> dict[str, str]:
         bindir / "claude",
         f"""python3 - "$@" <<'PY'
 import hashlib, json, os, sys
-key = os.environ.get("SENDING_API_KEY", "")
+key = os.environ.get("GTM_SENDING_KEY", "")
 json.dump({{"cwd": os.getcwd(), "client": os.environ.get("GTM_CLIENT"), "operator": os.environ.get("GTM_OPERATOR"),
            "key_sha": hashlib.sha256(key.encode()).hexdigest() if key else None, "mode": os.environ.get("GTM_MODE"),
            "args": sys.argv[1:], "salt": bool(os.environ.get("GTM_REF_SALT"))}},
@@ -41,13 +42,23 @@ PY
 """,
     )
     _exe(bindir / "op", f'[[ "$1" == read ]] && printf %s {SECRET!r}\n')
+    shutil.copy(FAKE_SECURITY, bindir / "security")
     _exe(bindir / "vault", f'[[ "$1 $2" == "kv get" ]] && printf %s {SECRET!r}\n')
-    e = {k: v for k, v in os.environ.items() if not k.startswith(("GTM_", "SENDING_", "CLAUDE_"))}
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("GTM_", "CLAUDE_"))}
     e.update(
         {
             "PATH": f"{bindir}:{e['PATH']}",
             "HOME": str(tmp_path / "home"),
             "GTM_CLIENTS_DIR": str(tmp_path / "clients"),
+            "GTM_REVIEW_DIR": str(tmp_path / "home" / "gtm" / "gtm-review"),
+            "GTM_KEYCHAIN_BACKEND": "macos",
+            "FAKE_KEYCHAIN": str(tmp_path / "keychain"),
+            "CLAUDE_PLUGIN_DATA": str(tmp_path / "plugin-data"),
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@noreply.test",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@noreply.test",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
             "GTM_OPERATOR": "@alex-operator",
             "GTM_MODE": "review",
         }
@@ -62,9 +73,16 @@ def workspace(tmp_path: Path) -> Path:
     return build_client(tmp_path / "clients" / "gtm-client-northwind-pay", "northwind-pay", shared)
 
 
-def gtm(env: dict[str, str], *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def gtm(env: dict[str, str], *args: str, cwd: Path | None = None, stdin: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(CLI), *args], env=env, cwd=cwd, capture_output=True, text=True, timeout=120, check=False
+        ["bash", str(CLI), *args],
+        env=env,
+        cwd=cwd,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
 
 
@@ -78,7 +96,16 @@ def test_version_and_help(env: dict[str, str]) -> None:
     version = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text())["version"]
     assert gtm(env, "version").stdout.strip() == f"gtm {version}"
     out = gtm(env, "help").stdout
-    for cmd in ("start <client-id>", "status", "validate", "offboard <client-id>"):
+    for cmd in (
+        "onboard <company-id>",
+        "start <company-id>",
+        "key <company-id>",
+        "offboard <company-id>",
+        "sync",
+        "status",
+        "validate",
+        "setup",
+    ):
         assert cmd in out
     bad = gtm(env, "frobnicate")
     assert bad.returncode == 2 and "unknown command" in bad.stderr
@@ -99,11 +126,11 @@ def test_start_resolves_op_secret_and_execs_claude(env: dict[str, str], workspac
 
 def test_start_env_and_vault_refs(env: dict[str, str], workspace: Path) -> None:
     data = json.loads((workspace / "client.json").read_text())
-    data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING"
+    data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING_KEY"
     (workspace / "client.json").write_text(json.dumps(data))
     reindex(workspace)
     assert "not set" in gtm(env, "start", "northwind-pay").stderr
-    assert gtm({**env, "NW_SENDING": SECRET}, "start", "northwind-pay").returncode == 0
+    assert gtm({**env, "NW_SENDING_KEY": SECRET}, "start", "northwind-pay").returncode == 0
     data["connectors"]["sending"]["secret_ref"] = "vault:secret/gtm/nw#api_key"
     (workspace / "client.json").write_text(json.dumps(data))
     reindex(workspace)
@@ -140,7 +167,7 @@ def test_start_requires_fresh_index_and_submodule(env: dict[str, str], workspace
     assert "index.json is stale" in gtm(env, "start", "northwind-pay").stderr
     reindex(workspace)
     shutil.rmtree(workspace / "shared")
-    assert "submodule is not initialized" in gtm(env, "start", "northwind-pay").stderr
+    assert "no copy of your shared brain" in gtm(env, "start", "northwind-pay").stderr
 
 
 def test_start_warns_on_dirty_tree(env: dict[str, str], workspace: Path) -> None:
@@ -150,7 +177,7 @@ def test_start_warns_on_dirty_tree(env: dict[str, str], workspace: Path) -> None
 
 
 def test_start_rejects_bad_ids_and_missing_workspace(env: dict[str, str]) -> None:
-    assert "invalid client id" in gtm(env, "start", "../etc").stderr
+    assert "invalid company id" in gtm(env, "start", "../etc").stderr
     assert "no workspace" in gtm(env, "start", "ledgerly").stderr
     assert "usage" in gtm(env, "start").stderr
 
@@ -170,46 +197,230 @@ def test_validate_client_repo(env: dict[str, str], workspace: Path) -> None:
     assert proc.returncode != 0 and "some checks failed" in proc.stderr
 
 
-@pytest.fixture
-def review_ws(tmp_path: Path) -> Path:
-    ws = tmp_path / "home" / "gtm" / "gtm-review"
-    build_shared(ws / "shared")
-    (ws / "registry").mkdir(parents=True)
-    entry = {
-        "id": "northwind-pay",
-        "display_name": "Northwind Pay",
-        "domains": ["northwind-pay.test"],
-        "repo": "northwind/gtm-client-northwind-pay",
-        "owners": ["@alex-operator"],
-        "status": "active",
-    }
-    (ws / "registry" / "clients.json").write_text(json.dumps({"schema_version": 1, "clients": [entry]}))
-    return ws
+# --------------------------------------------------------------------------- #
+# setup / onboard / key / sync / offboard (one-command lifecycle, D16)
+# --------------------------------------------------------------------------- #
+INST_KEY = "inst-test-key-1111-not-real"
 
 
-def test_offboard_opens_review_session_with_salt(env: dict[str, str], review_ws: Path) -> None:
+def review_dir(env: dict[str, str]) -> Path:
+    return Path(env["GTM_REVIEW_DIR"])
+
+
+def keychain(env: dict[str, str]) -> dict[str, str]:
+    store = Path(env["FAKE_KEYCHAIN"])
+    return {p.name: p.read_text() for p in store.iterdir()} if store.is_dir() else {}
+
+
+def registry_entry(env: dict[str, str], cid: str) -> dict[str, object]:
+    data = json.loads((review_dir(env) / "registry" / "clients.json").read_text())
+    entry: dict[str, object] = next(c for c in data["clients"] if c["id"] == cid)
+    return entry
+
+
+def git_out(path: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_setup_is_idempotent(env: dict[str, str]) -> None:
+    first = gtm(env, "setup")
+    assert first.returncode == 0, first.stderr
+    assert "stored a new anonymization salt" in first.stderr and set(keychain(env)) == {"gtm-ref-salt"}
+    salt = keychain(env)["gtm-ref-salt"]
+    second = gtm(env, "setup")
+    assert second.returncode == 0 and "created" not in second.stderr and keychain(env)["gtm-ref-salt"] == salt
+    assert (review_dir(env) / "shared" / "VERSION").is_file() and gtm(env, "setup", "extra").returncode != 0
+    assert gtm(env, "validate", str(review_dir(env))).returncode == 0
+
+
+def test_onboard_interactive(env: dict[str, str], tmp_path: Path) -> None:
+    # name, domains, share lessons?, hidden key, run interview?
+    proc = gtm(env, "onboard", "acme-health", stdin=f"Acme Health\nacmehealth.test, acme.test\nn\n{INST_KEY}\n\nn\n")
+    assert proc.returncode == 0, proc.stderr
+    assert INST_KEY not in proc.stdout + proc.stderr
+    assert keychain(env)["gtm-sending-acme-health"] == INST_KEY
+    ws = tmp_path / "clients" / "gtm-client-acme-health"
+    doc = json.loads((ws / "client.json").read_text())
+    assert doc["display_name"] == "Acme Health" and doc["domains"] == ["acme.test", "acmehealth.test"]
+    assert doc["connectors"]["sending"]["secret_ref"] == "keychain:gtm-sending-acme-health"
+    assert doc["owners"] == ["@alex-operator"] and doc["status"] == "active"
+    entry = registry_entry(env, "acme-health")
+    assert entry["share_lessons"] is False and str(entry["client_ref"]).startswith("c-")
+    assert entry["repo"] == "local/gtm-client-acme-health"
+    assert git_out(review_dir(env), "log", "-1", "--format=%s") == "onboard: acme-health"
+    assert git_out(ws, "log", "-1", "--format=%s") == "chore: set up GTM workspace"
+    assert "gtm connect acme-health <mcp-url>" in proc.stderr and not (ws / ".mcp.json").exists()
+    assert "next: gtm start acme-health" in proc.stderr and not (Path(env["HOME"]).parent / "claude-env.json").exists()
+
+    started = gtm(env, "start", "acme-health")
+    assert started.returncode == 0, started.stderr
+    import hashlib
+
+    assert recorded(env)["key_sha"] == hashlib.sha256(INST_KEY.encode()).hexdigest()
+    assert gtm(env, "onboard", "acme-health", "--yes").returncode != 0  # workspace exists
+
+
+def test_onboard_with_flags_interview_and_github(env: dict[str, str], tmp_path: Path) -> None:
+    bindir = Path(env["PATH"].split(":")[0])
+    _exe(bindir / "gh", f'echo "$@" > {str(tmp_path / "gh-args")!r}\n')
     proc = gtm(
-        {**env, "GTM_REF_SALT_REF": "op://Personal/gtm-ref-salt/password", "SENDING_API_KEY": SECRET},
-        "offboard",
-        "northwind-pay",
+        env,
+        "onboard",
+        "ledgerly",
+        "--name",
+        "Ledgerly",
+        "--domain",
+        "ledgerly.test",
+        "--alias",
+        "LDG",
+        "--share-lessons",
+        "--github",
+        "ledgerly-hq",
+        "--mcp-url",
+        "https://mcp.sender.example/mcp",
+        stdin=f"{INST_KEY}\ny\ny\n",
     )
     assert proc.returncode == 0, proc.stderr
-    assert SECRET not in proc.stdout + proc.stderr
-    rec = recorded(env)
-    assert rec["args"] == ["/gtm:offboard-client northwind-pay"] and rec["mode"] == "review" and rec["salt"]
-    assert rec["key_sha"] is None and rec["client"] is None  # no company key in the review session
-    assert Path(str(rec["cwd"])).resolve() == review_ws.resolve()
+    server = json.loads((tmp_path / "clients" / "gtm-client-ledgerly" / ".mcp.json").read_text())["mcpServers"]
+    assert server == {
+        "sending": {
+            "type": "http",
+            "url": "https://mcp.sender.example/mcp",
+            "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"},
+        }
+    }
+    assert (tmp_path / "gh-args").read_text().split()[:4] == [
+        "repo",
+        "create",
+        "ledgerly-hq/gtm-client-ledgerly",
+        "--private",
+    ]
+    entry = registry_entry(env, "ledgerly")
+    assert entry["share_lessons"] is True and entry["aliases"] == ["LDG"]
+    assert entry["repo"] == "ledgerly-hq/gtm-client-ledgerly"
+    assert recorded(env)["args"] == ["/gtm:new-client"] and recorded(env)["client"] == "ledgerly"
 
 
-def test_offboard_failures(env: dict[str, str], review_ws: Path, tmp_path: Path) -> None:
-    proc = gtm(env, "offboard", "northwind-pay")
-    assert proc.returncode == 0 and "evidence removal (step 3) will be unavailable" in proc.stderr
-    assert not recorded(env)["salt"]
-    assert "not in" in gtm(env, "offboard", "ledgerly").stderr
-    assert "invalid client id" in gtm(env, "offboard", "Bad_Id").stderr
-    assert "usage" in gtm(env, "offboard").stderr
-    assert "no review workspace" in gtm({**env, "GTM_REVIEW_DIR": str(tmp_path / "nope")}, "offboard", "x1").stderr
-    shutil.rmtree(review_ws / "shared")
-    assert "no shared/" in gtm(env, "offboard", "northwind-pay").stderr
-    (review_ws / "registry" / "clients.json").unlink()
-    assert "no registry" in gtm(env, "offboard", "northwind-pay").stderr
+def test_onboard_without_key_and_failures(env: dict[str, str], tmp_path: Path) -> None:
+    proc = gtm(env, "onboard", "carewell", "--yes", "--domain", "carewell.test")
+    assert proc.returncode == 0, proc.stderr
+    assert "gtm key carewell" in proc.stderr and "gtm-sending-carewell" not in keychain(env)
+    assert "no keychain item" in gtm(env, "start", "carewell").stderr
+    assert "already exists" in gtm(env, "onboard", "carewell", "--yes", "--domain", "carewell.test").stderr
+    assert "domain is required" in gtm(env, "onboard", "theta", "--yes").stderr
+    assert "invalid company id" in gtm(env, "onboard", "Bad_Id").stderr
+    assert "unknown option" in gtm(env, "onboard", "x1", "--frob").stderr
+    assert "usage" in gtm(env, "onboard").stderr
+    assert "invalid GitHub organization" in gtm(env, "onboard", "x2", "--github", "a b").stderr
+    # A bad secret_ref stops onboarding and leaves nothing behind.
+    bad = gtm(env, "onboard", "zeta", "--yes", "--domain", "zeta.test", "--secret-ref", "plain-key-value")
+    assert bad.returncode != 0 and "nothing was kept" in bad.stderr
+    assert not (tmp_path / "clients" / "gtm-client-zeta").exists()
+    # A key with unexpected characters is refused before anything is written.
+    odd = gtm(env, "onboard", "eta", "--name", "Eta", "--domain", "eta.test", stdin='n\nkey"with;quote\n')
+    assert odd.returncode != 0 and "unexpected characters" in odd.stderr
+
+
+def test_onboard_with_external_secret_ref(env: dict[str, str]) -> None:
+    proc = gtm(
+        env,
+        "onboard",
+        "omega",
+        "--yes",
+        "--domain",
+        "omega.test",
+        "--secret-ref",
+        "op://Work/omega-sending/credential",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert gtm(env, "start", "omega").returncode == 0
+    assert "change it there" in gtm(env, "key", "omega").stderr
+
+
+def test_key_add_replace_remove(env: dict[str, str]) -> None:
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test").returncode == 0
+    assert gtm(env, "key", "acme", stdin=f"{INST_KEY}\n").returncode == 0
+    assert keychain(env)["gtm-sending-acme"] == INST_KEY
+    assert gtm(env, "key", "acme", stdin="replacement-key-2222\n").returncode == 0
+    assert keychain(env)["gtm-sending-acme"] == "replacement-key-2222"
+    assert "no key entered" in gtm(env, "key", "acme", stdin="\n").stderr
+    assert "deleted gtm-sending-acme" in gtm(env, "key", "acme", "--remove").stderr
+    assert "no keychain item" in gtm(env, "key", "acme", "--remove").stderr
+    assert "no workspace" in gtm(env, "key", "ghost").stderr
+    assert "usage" in gtm(env, "key").stderr and "unknown option" in gtm(env, "key", "acme", "--x").stderr
+
+
+def test_sync(env: dict[str, str], tmp_path: Path) -> None:
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test").returncode == 0
+    shared = review_dir(env) / "shared"
+    (shared / "VERSION").write_text("1.1.0\n")
+    reindex(shared)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-am", "bump"], cwd=shared, env=env, check=True)
+    subprocess.run(["git", "tag", "v1.1.0"], cwd=shared, env=env, check=True)
+    proc = gtm(env, "sync", "acme")
+    assert proc.returncode == 0 and "now v1.1.0" in proc.stderr
+    ws = tmp_path / "clients" / "gtm-client-acme"
+    assert (ws / "SHARED_VERSION").read_text().strip() == "1.1.0"
+    assert gtm(env, "sync", cwd=ws).returncode == 0
+    assert "usage" in gtm(env, "sync", cwd=tmp_path).stderr
+
+
+def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", stdin=f"{INST_KEY}\n").returncode == 0
+    ws = tmp_path / "clients" / "gtm-client-acme"
+    aborted = gtm(env, "offboard", "acme", stdin="nope\n")
+    assert aborted.returncode != 0 and "nothing was changed" in aborted.stderr and ws.exists()
+    assert "withdraw every lesson" in aborted.stderr and "no upstream" in aborted.stderr
+    assert "never opted in" in gtm(env, "offboard", "acme", "--keep-lessons", "--yes").stderr
+
+    proc = gtm(env, "offboard", "acme", stdin="acme\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "# Offboarding receipt: Acme" in proc.stdout and "deleted from your keychain" in proc.stdout
+    assert "none of the company's names or domains appear" in proc.stdout
+    assert not ws.exists() and "gtm-sending-acme" not in keychain(env)
+    assert registry_entry(env, "acme")["status"] == "inactive"
+    assert (review_dir(env) / "offboarding").glob("*-acme.md")
+    again = gtm(env, "offboard", "acme", "--yes")
+    assert again.returncode == 0 and "already offboarded" in again.stderr
+    assert "no keychain item" not in again.stdout
+    # A new company with the same id can be onboarded again later.
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test").returncode == 0
+
+
+def test_offboard_failures(env: dict[str, str], tmp_path: Path) -> None:
+    assert "no registry" in gtm(env, "offboard", "acme").stderr
+    assert gtm(env, "setup").returncode == 0
+    assert "not in" in gtm(env, "offboard", "ghost", "--yes").stderr
+    assert "invalid company id" in gtm(env, "offboard", "Bad_Id").stderr
+    assert "usage" in gtm(env, "offboard").stderr and "unknown option" in gtm(env, "offboard", "a", "--x").stderr
+    assert (
+        gtm(env, "onboard", "omega", "--yes", "--domain", "omega.test", "--secret-ref", "env:OMEGA_KEY").returncode == 0
+    )
+    proc = gtm(env, "offboard", "omega", "--yes")
+    assert proc.returncode == 0 and "env:OMEGA_KEY" in proc.stderr and "password manager" in proc.stdout
+
+
+def test_connect(env: dict[str, str], tmp_path: Path) -> None:
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", stdin=f"{INST_KEY}\n").returncode == 0
+    ws = tmp_path / "clients" / "gtm-client-acme"
+    proc = gtm(env, "connect", "acme", "https://mcp.sender.example/v1/mcp", "--header", "X-Api-Key", "--scheme", "none")
+    assert proc.returncode == 0, proc.stderr
+    assert "X-Api-Key: <key>" in proc.stderr and INST_KEY not in proc.stdout + proc.stderr
+    server = json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]
+    assert server["headers"] == {"X-Api-Key": "${GTM_SENDING_KEY}"}
+    assert git_out(ws, "log", "-1", "--format=%s") == "chore: connect the sending tool"
+    assert gtm(env, "connect", "acme", "https://mcp.sender.example/v1/mcp").returncode == 0
+    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["headers"] == {
+        "Authorization": "Bearer ${GTM_SENDING_KEY}"
+    }
+    for bad in (
+        ("connect", "acme", "http://mcp.sender.example/mcp"),
+        ("connect", "acme", "https://mcp.sender.example/mcp?key=x"),
+        ("connect", "acme", "https://user:pw@mcp.sender.example/mcp"),
+        ("connect", "acme", "https://mcp.sender.example/mcp", "--header", "Bad Header"),
+        ("connect", "acme", "https://mcp.sender.example/mcp", "--scheme", "two words"),
+    ):
+        assert gtm(env, *bad).returncode != 0, bad
+    for usage in (("connect",), ("connect", "acme"), ("connect", "acme", "u", "extra"), ("connect", "acme", "--x")):
+        assert gtm(env, *usage).returncode != 0
+    assert "no workspace" in gtm(env, "connect", "nobody", "https://mcp.sender.example/mcp").stderr

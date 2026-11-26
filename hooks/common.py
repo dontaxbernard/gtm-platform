@@ -58,7 +58,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "lesson_review_days": 90,
     "session_context_max_lessons": 8,
     "allowed_mcp_servers": ["sending"],
-    "webfetch_allowed_domains": ["sender.example", "code.claude.com"],
+    "webfetch_allowed_domains": ["code.claude.com"],
 }
 
 # ---------------------------------------------------------------------------

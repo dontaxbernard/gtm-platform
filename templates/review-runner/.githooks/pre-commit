@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Validate the registry before every commit. Installed by `gtm setup`.
+set -euo pipefail
+if ! command -v gtm >/dev/null 2>&1; then
+  echo "pre-commit: 'gtm' is not on PATH; install it with gtm-platform/cli/install.sh" >&2
+  exit 1
+fi
+exec gtm validate "$(git rev-parse --show-toplevel)"

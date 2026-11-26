@@ -71,6 +71,11 @@
             "type": "boolean",
             "default": false,
             "description": "Opt-in: only companies with true contribute anonymized lessons to the shared brain. Check the employment agreement before enabling."
+          },
+          "client_ref": {
+            "type": "string",
+            "pattern": "^c-[0-9a-f]{8}$",
+            "description": "Recorded at onboarding so offboarding can withdraw evidence without the salt."
           }
         }
       }

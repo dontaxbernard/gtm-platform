@@ -310,7 +310,7 @@ def _playbook(scope: str = "client", **over: Any) -> dict[str, Any]:
         "channel": "email",
         "connector": "sending",
         "connector_version": "1.0.0",
-        "source": {"campaign_ref": "cmp-7f3a91c2", "decision_refs": [], "client_refs": []},
+        "source": {"campaign_ref": "camp-7f3a91c2", "decision_refs": [], "client_refs": []},
         "applies_to": {"verticals": ["fintech"]},
         "pattern_keys": ["angle.trigger_event", "subject_line.question"],
         "sequence": [

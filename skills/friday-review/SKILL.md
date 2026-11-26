@@ -68,6 +68,6 @@ Print the same summary as the log's top section. The operator uses the log as th
 
 ## Rules
 
-- Never contact Sending or the web (the guard denies both in review mode). Use committed data only.
+- Never contact the sending tool or the web (the guard denies both in review mode). Use committed data only.
 - Never write under `clients/` (read-only, G3) or edit computed files (`index.json`, G4).
 - Never push, tag or open PRs; the operator does that after validation.

@@ -1,20 +1,48 @@
-# Runbook: client offboarding
+# Runbook: leaving a company (offboarding)
 
-> Status: stub. Written in Phase 8 of the build spec.
+**Goal:** when you leave, nothing of the company's data stays on your side, and you can show it.
 
-## Revoke access
+## Before your last day
 
-TODO
+1. In the company workspace, commit and push everything the company should keep: `git status`, then `git push`. `gtm offboard` warns you if anything isn't pushed, but it can't push for you.
+2. If someone takes over, give them access to the company's `gtm-client-<id>` repo on the company's GitHub. It belongs to the company.
+3. Decide about lessons. The default is to **withdraw** them. Keep them (`--keep-lessons`) only if the company agreed in writing to share anonymized lessons and the registry entry says `"share_lessons": true`.
 
-## Archive repo
+## Run it
 
-TODO
+```
+gtm offboard <company-id>
+```
 
-## Remove from registry
+Read the plan, then type the company id to confirm. Add `--yes` to skip the prompt in scripts.
 
-TODO
+What happens, in order:
 
-## Record
+| Step | Effect | Where to check |
+|---|---|---|
+| Withdraw evidence | The company's `client_ref` is removed from every lesson, pattern, anti-pattern and playbook; entries that no longer meet the promotion bar are demoted or deprecated; a patch release is tagged | `~/gtm/gtm-review/shared`: `git log -1`, `git tag` |
+| Review-log record | `review-log/offboarding-<date>-<rand4>.md` with the `client_ref` only | shared brain |
+| Delete the key | The keychain item `gtm-sending-<id>` is deleted. For `op://`, `vault:` or `env:` references you are told to delete it there | `security find-generic-password -a gtm -s gtm-sending-<id>` should fail |
+| Delete local data | The workspace folder and the plugin's per-company session state are deleted | `ls ~/gtm/gtm-review/clients` |
+| Deactivate | The registry entry becomes `inactive` with sharing off; its names stay on the blocklist | `~/gtm/gtm-review/registry/clients.json` |
+| Receipt | Printed and saved to `~/gtm/gtm-review/offboarding/<date>-<id>.md` | that file |
 
-TODO
+## After
 
+1. Ask the company to revoke the sending-tool API key on its side.
+2. Push your shared brain and `gtm-review` to your personal GitHub.
+3. Run `gtm sync <id>` in your other company workspaces to pick up the new shared-brain release.
+4. Share the receipt with your employer if they ask for it.
+
+## If something fails
+
+`gtm offboard` is safe to run again: finished steps are skipped and the rest is re-checked.
+
+- **"has no client_ref and GTM_REF_SALT is not set"**: an entry created before refs were recorded. Set `GTM_REF_SALT_REF` to where your salt is stored (default `keychain:gtm-ref-salt`) and rerun.
+- **Leak check reports mentions**: run `gtm validate ~/gtm/gtm-review`, remove the mentions in the shared brain, commit, and rerun.
+- **Workspace not deleted** because of an error: fix the cause and rerun; nothing else is repeated.
+
+## Rules
+
+- Never delete a registry entry; `inactive` is the terminal state, and it keeps the company's names blocked.
+- Never write the company's name, aliases, domains or repo name into the shared brain or its review log.

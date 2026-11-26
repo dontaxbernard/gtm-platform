@@ -38,7 +38,7 @@ def repo_kind(root: Path) -> str:
         return "client"
     if (root / "config" / "gtm.json").is_file():
         return "shared"
-    if (root / "clients").is_dir() and (root / "shared").is_dir():
+    if (root / "registry" / "clients.json").is_file() or ((root / "clients").is_dir() and (root / "shared").is_dir()):
         return "review"
     return "platform"
 

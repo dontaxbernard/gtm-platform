@@ -7,8 +7,7 @@
       "id": "weekly-metrics-pull",
       "name": "Pull campaign metrics and snapshot them",
       "steps": [
-        { "tool": "^mcp__sending__(list|get)_campaign" },
-        { "tool": "^mcp__sending__get_campaign_analytics" },
+        { "tool": "^mcp__sending__" },
         { "tool": "^Bash$", "input_match": { "command": "scripts/snapshot\\.py" } }
       ],
       "allow_gaps": true
