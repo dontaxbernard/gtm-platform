@@ -65,14 +65,43 @@ def tag_exists(shared: Path, tag: str) -> bool:
     return bool(git(shared, "tag", "--list", tag))
 
 
-def release(shared: Path, part: str, notes: list[str], today: date, *, commit_message: str | None = None) -> str:
-    """Bump, rebuild the index, and (in a git repo) commit everything and tag `v<new>`."""
+def unreleased(shared: Path) -> list[str]:
+    """Ids of live lessons, patterns and anti-patterns that no release has published yet."""
+    out = []
+    for top in ("lessons", "patterns", "anti-patterns"):
+        for path in sorted((shared / top).glob("*.md")) if (shared / top).is_dir() else []:
+            data, _ = read_frontmatter(path)
+            if data.get("status") in {"active", "candidate"} and not data.get("released_in"):
+                out.append(str(data.get("id")))
+    return out
+
+
+def auto_part(shared: Path) -> str:
+    """`minor` when the release would publish new entries, otherwise `patch`."""
+    return "minor" if unreleased(shared) else "patch"
+
+
+def release(
+    shared: Path,
+    part: str,
+    notes: list[str],
+    today: date,
+    *,
+    commit_message: str | None = None,
+    mark: bool = True,
+) -> str:
+    """Bump, rebuild the index, and (in a git repo) commit everything and tag `v<new>`.
+
+    `mark=False` (the automated loop and `gtm undo`) never publishes an entry for the first time: those
+    callers refuse to run while anything is waiting for a signed-off `gtm release`.
+    """
     new = next_version(current_version(shared), part)
     while is_repo(shared) and tag_exists(shared, f"v{new}"):
         new = next_version(new, "patch")  # never reuse a tag: it would still point at the old content
     (shared / "VERSION").write_text(new + "\n", encoding="utf-8")
     add_changelog_entry(shared, new, today, notes)
-    mark_released(shared, new)
+    if mark:
+        mark_released(shared, new)
     gindex.write_index(shared)
     if is_repo(shared):
         commit_all(shared, commit_message or f"release: shared brain {new}")
@@ -91,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     from gtm.validation import validate_repo
 
     ap = argparse.ArgumentParser(prog="release_shared.py", description=main.__doc__)
-    ap.add_argument("part", nargs="?", choices=PARTS, default="patch")
+    ap.add_argument("part", nargs="?", choices=(*PARTS, "auto"), default="auto",
+                    help="auto (default): minor if new entries are published, otherwise patch")  # fmt: skip
     ap.add_argument("--shared", type=Path, required=True)
     ap.add_argument("--registry", type=Path, help="registry/clients.json, the identity blocklist")
     ap.add_argument("--note", action="append", default=[], help="a changelog line (repeatable)")
@@ -112,9 +142,16 @@ def main(argv: list[str] | None = None) -> int:
             raise ReleaseError(
                 "the shared brain does not validate:\n" + "\n".join(f"  {i.path}: {i.message}" for i in issues)
             )
-        version = release(args.shared, args.part, args.note or [f"{args.part.capitalize()} release."], today)
+        part = auto_part(args.shared) if args.part == "auto" else args.part
+        if part == "patch" and unreleased(args.shared):
+            raise ReleaseError(
+                "this release publishes new entries ("
+                + ", ".join(unreleased(args.shared))
+                + "); use gtm release minor (or leave the part out)"
+            )
+        version = release(args.shared, part, args.note or [f"{part.capitalize()} release."], today)
     except (ReleaseError, BootstrapError, ValueError, OSError) as exc:
         print(f"release: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps({"version": version, "tag": f"v{version}"}))
+    print(json.dumps({"version": version, "tag": f"v{version}", "part": part}))
     return 0

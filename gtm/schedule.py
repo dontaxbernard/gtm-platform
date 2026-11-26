@@ -2,7 +2,8 @@
 
 macOS uses a per-user launchd agent (`~/Library/LaunchAgents/com.gtm.weekly.plist`); Linux and other
 systems use the user's crontab, between marker lines so nothing else in it is touched. The job runs
-at the shared brain's `review_day` and `review_local_time` in the computer's own time zone, and
+an hour before the shared brain's `review_day` and `review_local_time`, on the computer's own clock
+(launchd runs a missed job when the computer wakes; cron skips it until the next week), and
 writes its one-line-per-repository summary (no company names) to `$GTM_HOME/logs/loop.log`.
 """
 
@@ -51,6 +52,19 @@ def when(shared: Path) -> tuple[int, int, int]:
     return day, hour, minute
 
 
+def job_time(shared: Path) -> tuple[int, int, int]:
+    """The loop runs an hour before the review, so the review starts from fresh efficacy numbers and
+    the two never touch the shared brain at the same time."""
+    day, hour, minute = when(shared)
+    if hour == 0:
+        return (day - 1) % 7, 23, minute
+    return day, hour - 1, minute
+
+
+def _cron_escape(text: str) -> str:
+    return text.replace("%", "\\%")  # cron turns a bare % into a newline
+
+
 def plist_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
@@ -82,7 +96,7 @@ def _crontab_without_ours() -> list[str]:
 
 
 def install(gtm: Path, gtm_home: Path, shared: Path) -> dict[str, Any]:
-    day, hour, minute = when(shared)
+    day, hour, minute = job_time(shared)
     log = gtm_home / "logs" / "loop.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     kind = backend()
@@ -107,7 +121,9 @@ def install(gtm: Path, gtm_home: Path, shared: Path) -> dict[str, Any]:
         where = str(path)
     else:
         env = " ".join(f"{k}={shlex.quote(v)}" for k, v in _env(gtm_home).items())
-        line = f"{minute} {hour} * * {day} {env} {shlex.quote(str(gtm))} loop >> {shlex.quote(str(log))} 2>&1"
+        line = _cron_escape(
+            f"{minute} {hour} * * {day} {env} {shlex.quote(str(gtm))} loop >> {shlex.quote(str(log))} 2>&1"
+        )
         lines = [*_crontab_without_ours(), MARK_BEGIN, line, MARK_END]
         written = _run(["crontab", "-"], "\n".join(lines) + "\n")
         if written.returncode != 0:

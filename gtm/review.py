@@ -69,12 +69,26 @@ def _copy_company(src: Path, dest: Path) -> None:
     _read_only(dest)
 
 
-def prepare(review: Path, dest: Path, today: date, *, clients: Path | None = None) -> dict[str, Any]:
+def prepare(
+    review: Path, dest: Path, today: date, *, clients: Path | None = None, fresh: bool = False
+) -> dict[str, Any]:
     shared = review / "shared"
     if not is_repo(shared):
         raise ReviewError(f"{shared} is not a git repository; run gtm setup")
     if git(shared, "status", "--porcelain"):
         raise ReviewError(f"{shared} has uncommitted changes; commit or discard them first")
+    if not fresh:
+        if (dest / "shared").exists():
+            raise ReviewError(
+                f"an unfinished review is in {dest}; continue it with gtm review --resume "
+                "(or start over with gtm review --fresh, which throws it away)"
+            )
+        waiting = [b.strip().lstrip("* ") for b in git(shared, "branch", "--list", f"{BRANCH_PREFIX}*").splitlines()]
+        if waiting:
+            raise ReviewError(
+                f"the review on {waiting[-1]} hasn't been accepted yet; accept it with gtm review --accept "
+                "(or start over with gtm review --fresh)"
+            )
     registry_path = review / "registry" / "clients.json"
     if not registry_path.is_file():
         raise ReviewError(f"no registry at {registry_path}")
@@ -131,6 +145,33 @@ def collect(review: Path, dest: Path, today: date) -> dict[str, Any]:
     }
 
 
+GENERATED = ("VERSION", "CHANGELOG.md", "index.json")
+
+
+def _merge(shared: Path, branch: str) -> None:
+    """Merge a review branch. Conflicts in generated files (an automated loop release landed meanwhile)
+    are settled by keeping the main line's VERSION and CHANGELOG and rebuilding the index; any other
+    conflict aborts the merge and leaves the shared brain as it was."""
+    try:
+        git(shared, "merge", "-q", "--no-commit", "--no-ff", branch)
+    except BootstrapError:
+        unmerged = set(git(shared, "diff", "--name-only", "--diff-filter=U").splitlines())
+        if not unmerged or not unmerged <= set(GENERATED):
+            git(shared, "merge", "--abort")
+            raise ReviewError(
+                f"{branch} conflicts with your shared brain in {', '.join(sorted(unmerged - set(GENERATED)))}; "
+                "nothing was merged. Run gtm review --fresh to redo the review on the current brain."
+            ) from None
+        if keep := sorted(unmerged & {"VERSION", "CHANGELOG.md"}):
+            git(shared, "checkout", "-q", "--ours", "--", *keep)
+    from gtm import index as gindex
+
+    gindex.write_index(shared)
+    git(shared, "add", "-A")
+    if git(shared, "diff", "--cached", "--name-only") or (shared / ".git" / "MERGE_HEAD").exists():
+        git(shared, "commit", "-q", "--no-verify", "-m", f"accept weekly review {branch.removeprefix(BRANCH_PREFIX)}")
+
+
 def accept(review: Path, today: date | None = None) -> dict[str, Any]:
     """Merge a reviewed branch into the shared brain's current branch (fast-forward when possible)."""
     shared = review / "shared"
@@ -145,7 +186,7 @@ def accept(review: Path, today: date | None = None) -> dict[str, Any]:
     current = git(shared, "rev-parse", "--abbrev-ref", "HEAD")
     if current.startswith(BRANCH_PREFIX):
         raise ReviewError(f"{shared} is on {current}; switch back to your main branch first")
-    git(shared, "merge", "-q", "--no-edit", branch)
+    _merge(shared, branch)
     issues = validate_repo(shared, anonymize.denylist_from_registry(read_json(review / "registry" / "clients.json")))
     if issues:
         git(shared, "reset", "-q", "--hard", "ORIG_HEAD")
@@ -163,15 +204,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--review", type=Path, required=True, help="your gtm-review home")
     ap.add_argument("--dest", type=Path, help="the review workspace to build or collect")
     ap.add_argument("--clients", type=Path, help="where company workspaces live, if not under the home")
+    ap.add_argument("--fresh", action="store_true", help="prepare: throw away an unfinished review and start over")
     ap.add_argument("--date", help="the review's date (prepare prints it; accept defaults to the latest branch)")
     ap.add_argument("--now", help=NOW_HELP)
     args = ap.parse_args(argv)
-    today = (override_clock(args.now) or utcnow()).date()
+    from gtm.loop import local_today
+
+    today = local_today(args.review, override_clock(args.now) or utcnow())
     try:
         if args.action in {"prepare", "collect", "clean"} and args.dest is None:
             raise ReviewError("--dest is required")
         if args.action == "prepare":
-            out = prepare(args.review, args.dest, today, clients=args.clients)
+            out = prepare(args.review, args.dest, today, clients=args.clients, fresh=args.fresh)
         elif args.action == "collect":
             out = collect(args.review, args.dest, date.fromisoformat(args.date) if args.date else today)
         elif args.action == "clean":

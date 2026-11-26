@@ -67,6 +67,10 @@ def test_review_release_loop_and_undo(env: dict[str, str], tmp_path: Path) -> No
     )
     proc = gtm(env, "review")
     assert proc.returncode == 1 and "isn't finished" in proc.stderr and "TODO(review)" in proc.stderr
+    # Typing plain gtm review again keeps the unfinished work; --fresh asks first.
+    again = gtm(env, "review")
+    assert again.returncode == 1 and "gtm review --resume" in again.stderr
+    assert "nothing was changed" in gtm(env, "review", "--fresh", stdin="n\n").stderr
     entry = next((session / "shared" / "lessons").glob("les-*.md"))
     finish(entry)
     _exe(Path(env["PATH"].split(":")[0]) / "claude", "exit 0\n")
@@ -120,8 +124,8 @@ def test_schedule_with_cron(env: dict[str, str], tmp_path: Path) -> None:  # noq
     proc = gtm(e, "schedule", "--yes")
     assert proc.returncode == 0, proc.stderr
     text = tab.read_text()
-    assert "15 3 * * * /usr/bin/backup" in text and "0 13 * * 5 " in text and " loop >> " in text
-    assert json.loads(gtm(e, "schedule", "--show").stdout)["when"] == "Fridays at 13:00"
+    assert "15 3 * * * /usr/bin/backup" in text and "0 12 * * 5 " in text and " loop >> " in text
+    assert json.loads(gtm(e, "schedule", "--show").stdout)["when"] == "Fridays at 12:00"
     assert gtm(e, "schedule", "--yes").returncode == 0 and tab.read_text().count("gtm weekly jobs (managed") == 1
     assert json.loads(gtm(e, "schedule", "--remove").stdout)["removed"] is True
     assert tab.read_text() == "15 3 * * * /usr/bin/backup  # keep me\n"
@@ -139,9 +143,9 @@ def test_schedule_with_launchd(env: dict[str, str], tmp_path: Path) -> None:  # 
     import plistlib
 
     data = plistlib.loads(plist.read_bytes())
-    assert data["StartCalendarInterval"] == {"Weekday": 5, "Hour": 13, "Minute": 0}
+    assert data["StartCalendarInterval"] == {"Weekday": 5, "Hour": 12, "Minute": 0}
     assert data["ProgramArguments"][-1] == "loop" and "bootstrap" in calls.read_text()
-    assert json.loads(gtm(e, "schedule", "--show").stdout)["when"] == "Fridays at 13:00"
+    assert json.loads(gtm(e, "schedule", "--show").stdout)["when"] == "Fridays at 12:00"
     assert json.loads(gtm(e, "schedule", "--remove").stdout)["removed"] is True and not plist.exists()
     assert json.loads(gtm(e, "schedule", "--show").stdout)["scheduled"] is False
     _exe(bindir / "launchctl", 'echo "no" >&2; exit 5\n')

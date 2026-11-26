@@ -170,12 +170,12 @@ def test_schedule_module(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("GTM_SCHEDULE_BACKEND", "cron")
     shared = home / "shared"
     out = schedule.install(Path("/opt/gtm/cli/gtm"), tmp_path / "gtm", shared)
-    assert out["when"] == "Fridays at 13:00" and "/opt/gtm/cli/gtm loop" in tab["text"]
+    assert out["when"] == "Fridays at 12:00" and "/opt/gtm/cli/gtm loop" in tab["text"]
     assert schedule.show()["scheduled"] and schedule.remove()["removed"] and tab["text"] == ""
     assert schedule.remove()["removed"] is False
     monkeypatch.setenv("GTM_SCHEDULE_BACKEND", "launchd")
     assert schedule.install(Path("/opt/gtm/cli/gtm"), tmp_path / "gtm", shared)["backend"] == "launchd"
-    assert schedule.show()["when"] == "Fridays at 13:00" and schedule.remove()["removed"]
+    assert schedule.show()["when"] == "Fridays at 12:00" and schedule.remove()["removed"]
     assert schedule.main(["show"]) == 0 and json.loads(capsys.readouterr().out)["scheduled"] is False
     assert schedule.main(["install"]) == 1
     config = read_json(shared / "config" / "gtm.json")

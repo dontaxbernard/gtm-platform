@@ -62,7 +62,7 @@ Fix every failure in the files you wrote. Then write `shared/review-log/YYYY-MM-
 
 ## 9. Print the summary
 
-Print the same summary as the log's top section. When the session ends, `gtm review` validates the branch and brings it back to the operator's shared brain; the operator reads the diff, then runs `gtm review --accept` and `gtm release`. Nothing is released before that.
+Print the same summary as the log's top section. When the session ends, `gtm review` validates the branch and brings it back to the operator's shared brain; the operator reads the diff, then runs `gtm review --accept` and `gtm release` (which picks a minor release when new entries are published). Nothing is released before that: the automated learning loop refuses to run while accepted entries wait for a release.
 
 ## Rules
 

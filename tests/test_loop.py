@@ -14,7 +14,7 @@ import pytest
 from test_bootstrap import COMPANIES, SALT, doc
 from test_friday_prep import HIGH_LOSS, MEDIUM_WIN, experiment, finish
 
-from gtm import bootstrap, friday_prep, loop, registry, review
+from gtm import bootstrap, friday_prep, loop, registry, release, review
 from gtm.util import parse_ts, read_frontmatter, render_frontmatter
 
 NOW = parse_ts("2026-12-04T21:00:00Z")
@@ -71,6 +71,7 @@ def seed_active_lesson(home: Path) -> str:
     path = home / rep["groups"][0]["entry_path"]
     finish(path)
     commit(home / "shared", "weekly review")
+    release.release(home / "shared", "minor", ["weekly review"], NOW.date())  # the operator's gtm release
     return path.stem
 
 
@@ -88,7 +89,7 @@ def test_loop_deprecates_a_contradicted_lesson_releases_and_undo_reverts(home: P
 
     result = loop.run(home, NOW, digest=False)
     assert result.skipped == [] and result.shared["deprecated"] == [lesson_id]
-    assert result.shared["version"] == "1.0.1" and "v1.0.1" in git(shared, "tag").splitlines()
+    assert result.shared["version"] == "1.1.1" and "v1.1.1" in git(shared, "tag").splitlines()
     assert git(shared, "rev-list", "--count", f"{before}..HEAD") == "1"  # one commit
     assert f"{loop.RUN_TRAILER}: {result.run_id}" in git(shared, "log", "-1", "--format=%B")
     lesson = read_frontmatter(next(shared.glob(f"*/{lesson_id}.md")))[0]
@@ -96,14 +97,24 @@ def test_loop_deprecates_a_contradicted_lesson_releases_and_undo_reverts(home: P
     logs = list((shared / "review-log").glob("loop-2026-12-04-*.md"))
     assert len(logs) == 1 and lesson_id in logs[0].read_text()
     assert "Northwind" not in logs[0].read_text() and git(shared, "status", "--porcelain") == ""
-    assert "1 deprecated" in loop.summary(result) and "released v1.0.1" in loop.summary(result)
+    assert "1 deprecated" in loop.summary(result) and "released v1.1.1" in loop.summary(result)
+    assert f"gtm undo {result.run_id}" in loop.summary(result)
 
     # Running it again changes nothing.
     again = loop.run(home, parse_ts("2026-12-04T22:00:00Z"), digest=False)
-    assert again.shared["version"] is None and git(shared, "describe", "--tags") == "v1.0.1"
+    assert again.shared["version"] is None and git(shared, "describe", "--tags") == "v1.1.1"
 
+    # Undo refuses while the operator has an untracked file there, instead of committing it.
+    (shared / "lessons" / "draft.md").write_text("my draft\n")
+    with pytest.raises(loop.LoopError, match="uncommitted changes"):
+        loop.undo(home, NOW.date())
+    (shared / "lessons" / "draft.md").unlink()
+
+    # A later release (VERSION, CHANGELOG and the index change again) doesn't stop the undo.
+    release.release(shared, "patch", ["by hand"], NOW.date())
     undone = loop.undo(home, NOW.date())
-    assert undone["run_id"] == result.run_id and undone["reverted"][0]["version"] == "1.0.2"
+    assert undone["run_id"] == result.run_id and undone["reverted"][0]["version"] == "1.1.3"
+    assert git(shared, "status", "--porcelain") == "" and (shared / "VERSION").read_text().strip() == "1.1.3"
     assert read_frontmatter(next(shared.glob(f"*/{lesson_id}.md")))[0]["status"] == "active"
     assert f"{loop.UNDO_TRAILER}: {result.run_id}" in git(shared, "log", "-1", "--format=%B")
     with pytest.raises(loop.LoopError, match="no automated run"):
@@ -250,7 +261,7 @@ def test_review_session_holds_only_opted_in_companies_read_only(home: Path, tmp_
 def _accept_unfinished(home: Path, tmp_path: Path) -> None:
     """A second session whose text was never written can't be accepted."""
     dest = tmp_path / "second"
-    review.prepare(home, dest, date(2026, 12, 5))
+    review.prepare(home, dest, date(2026, 12, 5), fresh=True)
     friday_prep.apply(dest, json.loads((dest / "report.json").read_text()), date(2026, 12, 5))
     review.collect(home, dest, date(2026, 12, 5))
     review.accept(home, date(2026, 12, 5))
@@ -309,3 +320,111 @@ def test_offboarding_clears_the_review_workspace(home: Path, tmp_path: Path, mon
     )
     assert not other["review_copy_removed"] and other["review_sessions_removed"] == 0 and folder.exists()
     assert "held no copy of the company" in offboard.render_receipt(other)
+
+
+# --------------------------------------------------------------------------- #
+# Council fixes: sign-off, undo safety, review reruns, cross-flow
+# --------------------------------------------------------------------------- #
+
+
+def test_loop_never_publishes_entries_waiting_for_a_signed_off_release(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = friday_prep.build_report(home, NOW.date())
+    friday_prep.apply(home, rep, NOW.date())
+    finish(home / rep["groups"][0]["entry_path"])
+    commit(home / "shared", "accepted review, not released yet")
+    head = git(home / "shared", "rev-parse", "HEAD")
+    result = loop.run(home, NOW, digest=False)
+    assert result.shared == {} and "waiting for gtm release" in result.skipped[0]
+    assert git(home / "shared", "rev-parse", "HEAD") == head
+    # gtm release picks minor by itself and refuses a patch that would publish new entries.
+    shared = str(home / "shared")
+    assert release.main(["patch", "--shared", shared, "--now", "2026-12-04T21:00:00Z"]) == 1
+    assert release.main(["--shared", shared, "--now", "2026-12-04T21:00:00Z"]) == 0
+    assert (home / "shared" / "VERSION").read_text().strip() == "1.1.0"
+
+
+def test_loop_releases_nothing_that_does_not_validate(home: Path, monkeypatch: Any) -> None:
+    shared = home / "shared"
+    seed_active_lesson(home)
+    experiment(home, "ledgerly", HIGH_LOSS, slug="question-again", start=parse_ts("2026-11-20T17:00:00Z"))
+    head = git(shared, "rev-parse", "HEAD")
+    monkeypatch.setattr(loop, "_validate", lambda *_: ["lessons/x.md: names a registered company"])
+    result = loop.run(home, NOW, digest=False)
+    assert "do not validate" in result.skipped[0] and result.shared == {}
+    assert git(shared, "rev-parse", "HEAD") == head and git(shared, "status", "--porcelain") == ""
+
+
+def test_loop_waits_for_an_open_review_and_one_run_at_a_time(home: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    result = loop.run(home, NOW, digest=False, session=dest)
+    assert "weekly review is open" in result.skipped[0]
+    review.collect(home, dest, NOW.date())
+    review.remove_session(dest)
+    assert "waiting for gtm review --accept" in loop.run(home, NOW, digest=False, session=dest).skipped[0]
+    with loop.locked(home), pytest.raises(loop.LoopError, match="another gtm loop"):
+        loop.run(home, NOW, digest=False)
+
+
+def test_rerunning_review_keeps_unfinished_work_and_accept_survives_a_release(home: Path, tmp_path: Path) -> None:
+    shared = home / "shared"
+    seed_active_lesson(home)
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "review-log" / "2026-12-04.md").write_text("# Weekly review\n\nHalf done.\n")
+    with pytest.raises(review.ReviewError, match="--resume"):
+        review.prepare(home, dest, NOW.date())
+    assert (dest / "shared" / "review-log" / "2026-12-04.md").exists()  # nothing was thrown away
+    review.collect(home, dest, NOW.date())
+    review.remove_session(dest)
+    with pytest.raises(review.ReviewError, match="hasn't been accepted"):
+        review.prepare(home, dest, NOW.date())
+    # A release lands on the main line meanwhile: VERSION, CHANGELOG and the index conflict, and are settled.
+    release.release(shared, "patch", ["by hand"], NOW.date())
+    merged = review.accept(home, NOW.date())
+    assert merged["merged"] == "friday-review/2026-12-04" and git(shared, "status", "--porcelain") == ""
+    assert (shared / "VERSION").read_text().strip() == "1.1.1" and (shared / "review-log" / "2026-12-04.md").exists()
+
+
+def test_accept_aborts_on_a_real_conflict(home: Path, tmp_path: Path) -> None:
+    shared = home / "shared"
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "README.md").write_text("review edit\n")
+    review.collect(home, dest, NOW.date())
+    (shared / "README.md").write_text("main-line edit\n")
+    commit(shared, "edit readme")
+    head = git(shared, "rev-parse", "HEAD")
+    with pytest.raises(review.ReviewError, match=r"conflicts with your shared brain in README\.md"):
+        review.accept(home, NOW.date())
+    assert git(shared, "rev-parse", "HEAD") == head and git(shared, "status", "--porcelain") == ""
+
+
+def test_undo_stops_cleanly_when_later_work_touches_the_same_file(home: Path) -> None:
+    result = loop.run(home, NOW, loop=False)
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    (ws / "digests" / "2026-12-04.md").write_text("edited by hand\n")
+    commit(ws, "edit digest")
+    head = git(ws, "rev-parse", "HEAD")
+    with pytest.raises(loop.LoopError, match="can't be undone automatically"):
+        loop.undo(home, NOW.date(), run_id=result.run_id)
+    assert git(ws, "rev-parse", "HEAD") == head and git(ws, "status", "--porcelain") == ""
+
+
+def test_digest_window_and_same_day_rerun(home: Path) -> None:
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    loop.run(home, NOW, loop=False)
+    # Concluded later on digest day: next week's digest lists it.
+    late = experiment(home, "northwind-pay", MEDIUM_WIN, slug="late-test", start=parse_ts("2026-11-26T21:00:00Z"))
+    commit(ws)
+    rerun = loop.digest_text(ws, home, NOW)[0]  # rewriting today's digest doesn't count itself as "last"
+    assert late in rerun and "Concluded so far" in rerun
+    later = loop.digest_text(ws, home, parse_ts("2026-12-11T21:00:00Z"))[0]
+    assert "## Concluded since 2026-12-04 (1)" in later and late in later
+
+
+def test_local_today_uses_the_brain_time_zone(home: Path) -> None:
+    # 03:00 UTC on Saturday is still Friday evening in Los Angeles.
+    assert loop.local_today(home, parse_ts("2026-12-05T03:00:00Z")) == date(2026, 12, 4)

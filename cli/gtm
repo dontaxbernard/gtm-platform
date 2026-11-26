@@ -592,14 +592,15 @@ REVIEW_SESSION="$GTM_HOME/review-session"
 json_get() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v in (None, False) else ("true" if v is True else v))' "$1"; }
 
 cmd_review() {
-  local accept="" date="" resume="" keep=""
+  local accept="" date="" resume="" keep="" fresh=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --accept) accept=1; shift ;;
       --date) date="${2:?--date needs YYYY-MM-DD}"; shift 2 ;;
       --resume) resume=1; shift ;;
       --keep) keep=1; shift ;;
-      *) die "usage: gtm review [--accept [--date YYYY-MM-DD]] [--resume] [--keep]" ;;
+      --fresh) fresh=1; shift ;;
+      *) die "usage: gtm review [--accept [--date YYYY-MM-DD]] [--resume | --fresh] [--keep]" ;;
     esac
   done
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (run gtm setup)"
@@ -607,7 +608,7 @@ cmd_review() {
     local -a acc=(accept --review "$REVIEW_DIR")
     [[ -z "$date" ]] || acc+=(--date "$date")
     python3 "$SCRIPTS/review_session.py" "${acc[@]}" >/dev/null || exit 1
-    info "merged into your shared brain; release it with: gtm release minor (new lessons) or gtm release patch"
+    info "merged into your shared brain; publish it with: gtm release"
     return 0
   fi
   local out noop branch
@@ -615,7 +616,12 @@ cmd_review() {
     [[ -d "$REVIEW_SESSION/shared" ]] || die "no unfinished review at $REVIEW_SESSION; run gtm review"
     branch="$(git -C "$REVIEW_SESSION/shared" rev-parse --abbrev-ref HEAD)"; noop=""
   else
-    out="$(python3 "$SCRIPTS/review_session.py" prepare --review "$REVIEW_DIR" --dest "$REVIEW_SESSION" --clients "$CLIENTS_DIR")" || exit 1
+    local -a prep=(prepare --review "$REVIEW_DIR" --dest "$REVIEW_SESSION" --clients "$CLIENTS_DIR")
+    if [[ -n "$fresh" ]]; then
+      confirm "Throw away the unfinished review in $REVIEW_SESSION and start again? [y/N]" n || die "nothing was changed; continue it with: gtm review --resume"
+      prep+=(--fresh)
+    fi
+    out="$(python3 "$SCRIPTS/review_session.py" "${prep[@]}")" || exit 1
     noop="$(printf '%s' "$out" | json_get noop)"
     branch="$(printf '%s' "$out" | json_get branch)"
     info "review workspace: $REVIEW_SESSION ($(printf '%s' "$out" | json_get companies) companies sharing lessons; $(printf '%s' "$out" | json_get skipped) not sharing, left out)"
@@ -638,22 +644,22 @@ cmd_review() {
   fi
   [[ -n "$keep" ]] || python3 "$SCRIPTS/review_session.py" clean --review "$REVIEW_DIR" --dest "$REVIEW_SESSION" >/dev/null
   info "the review is on branch $branch of your shared brain. Read it: git -C $SHARED_DIR diff HEAD...$branch"
-  info "then: gtm review --accept, and gtm release minor (new lessons) or gtm release patch"
+  info "then: gtm review --accept, and gtm release"
 }
 
 cmd_release() {
-  local part="patch"
+  local part="auto"
   local -a notes=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       patch|minor|major) part="$1"; shift ;;
       --note) notes+=(--note "${2:?--note needs text}"); shift 2 ;;
-      *) die "usage: gtm release [patch|minor|major] [--note TEXT]" ;;
+      *) die "usage: gtm release [patch|minor|major] [--note TEXT]   (no part: minor if new lessons are published, else patch)" ;;
     esac
   done
   local out
   out="$(python3 "$SCRIPTS/release_shared.py" "$part" --shared "$SHARED_DIR" --registry "$REVIEW_DIR/registry/clients.json" ${notes[@]+"${notes[@]}"})" || exit 1
-  info "released shared brain $(printf '%s' "$out" | json_get tag); update each company with: gtm sync <company-id>"
+  info "released shared brain $(printf '%s' "$out" | json_get tag) ($(printf '%s' "$out" | json_get part) release); update each company with: gtm sync <company-id>"
 }
 
 cmd_loop() {
@@ -664,7 +670,7 @@ cmd_loop() {
     *) die "usage: gtm loop [--digest-only]" ;;
   esac
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (run gtm setup)"
-  python3 "$SCRIPTS/learning_loop.py" "$action" --review "$REVIEW_DIR" --clients "$CLIENTS_DIR"
+  python3 "$SCRIPTS/learning_loop.py" "$action" --review "$REVIEW_DIR" --clients "$CLIENTS_DIR" --review-session "$REVIEW_SESSION"
 }
 
 cmd_undo() {

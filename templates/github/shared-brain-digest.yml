@@ -1,17 +1,19 @@
 # Optional: a weekly "where the shared brain stands" issue on your shared-brain repository on GitHub.
 #
 # It reads only the shared brain (anonymized lessons, the review log and the changelog), never a
-# company workspace, and it opens one issue per week. To turn it on:
+# company workspace, and it opens one issue per week. Use it only on a PRIVATE repository: issues on
+# a public repository are public. It reads what you last pushed, so push after each gtm release.
+# To turn it on:
 #   1. Copy this file to .github/workflows/digest.yml in your shared-brain repository and push it.
 #   2. In that repository on GitHub: Settings > Secrets and variables > Actions > New repository
 #      secret, name ANTHROPIC_API_KEY, value: an API key from console.anthropic.com.
 #   3. Optional: run it once from the Actions tab (Shared brain digest > Run workflow).
-# Each run uses a few cents of API credit. Delete the file to turn it off.
+# Each run uses some API credit (at most 20 model turns). Delete the file to turn it off.
 name: Shared brain digest
 
 on:
   schedule:
-    - cron: "0 22 * * 5" # Fridays 22:00 UTC, after the 13:00 Pacific learning loop
+    - cron: "0 22 * * 5" # Fridays 22:00 UTC (14:00 or 15:00 Pacific); change it to suit your time zone
   workflow_dispatch:
 
 permissions:
