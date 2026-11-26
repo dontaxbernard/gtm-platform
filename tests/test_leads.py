@@ -98,6 +98,16 @@ def test_dns_that_stops_answering_stops_the_check() -> None:
         lookup("d8.example", "d8.example")
 
 
+def test_long_runs_show_progress(capsys: pytest.CaptureFixture[str]) -> None:
+    lookup = leads.make_lookup(FakeResolver({(f"d{i}.example", "MX"): [mx("m.example")] for i in range(400)}))
+    for i in range(400):
+        lookup(f"d{i}.example", f"d{i}.example")
+    assert capsys.readouterr().err.splitlines() == [
+        "gtm leads check: 200 domains checked so far",
+        "gtm leads check: 400 domains checked so far",
+    ]
+
+
 def test_each_domain_is_looked_up_once() -> None:
     resolver = FakeResolver(GOOD)
     lookup = leads.make_lookup(resolver)

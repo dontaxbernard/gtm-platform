@@ -740,7 +740,7 @@ cmd_leads() {
   [[ "${1:-}" == check && $# -ge 2 ]] || die "usage: gtm leads check <list.csv> [--column NAME] [--offline] [--json]"
   shift
   python3 -c 'import email_validator' 2>/dev/null \
-    || die "gtm leads check needs the email-validator package. Install the pinned packages with: python3 -m pip install --require-hashes --no-deps -r $GTM_ROOT/requirements-runtime.txt"
+    || die "gtm leads check needs the email-validator package. Install the pinned packages once with: python3 -m venv ~/.gtm-venv && ~/.gtm-venv/bin/pip install --require-hashes --no-deps -r $GTM_ROOT/requirements-runtime.txt  then put ~/.gtm-venv/bin first on your PATH"
   python3 "$SCRIPTS/leads_check.py" "$@"
 }
 

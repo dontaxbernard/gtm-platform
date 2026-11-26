@@ -45,6 +45,7 @@ EMAIL_HEADERS = ("email", "email address", "e-mail", "work email", "email_addres
 NOT_ADDRESS_WORDS = ("status", "valid", "verif", "score", "type", "opt", "date", "count")
 DELIMITERS = ",;\t"
 DNS_TIMEOUT = 5.0
+PROGRESS_EVERY = 200  # domains between progress lines on stderr
 MAX_SILENT = 5  # unanswered domains in a row before the check stops
 SUSPECT_SHARE = 0.3  # more dead-domain rows than this gets a warning
 
@@ -94,6 +95,8 @@ def make_lookup(resolver: Any) -> Lookup:
                     seen[domain] = "unknown"
                 else:
                     seen[domain] = "no_mx" if info.get("mx_fallback_type") else "ok"
+            if len(seen) % PROGRESS_EVERY == 0:
+                print(f"gtm leads check: {len(seen):,} domains checked so far", file=sys.stderr)
             silent[0] = silent[0] + 1 if seen[domain] == "unknown" else 0
             if silent[0] >= MAX_SILENT:
                 raise LeadsError(

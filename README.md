@@ -23,7 +23,8 @@ New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), then [docs/OP
 ## Install the operator CLI
 
 ```
-python3 -m pip install --require-hashes --no-deps -r requirements-runtime.txt   # the engine's pinned Python packages
+python3 -m venv ~/.gtm-venv && ~/.gtm-venv/bin/pip install --require-hashes --no-deps -r requirements-runtime.txt
+export PATH="$HOME/.gtm-venv/bin:$PATH"   # in your shell profile: the engine's pinned packages come first
 cli/install.sh                 # symlinks cli/gtm into ~/.local/bin
 gtm setup                      # once: your personal home and shared brain under ~/gtm
 gtm onboard <company-id>       # new company: key into your keychain, workspace, registry entry
