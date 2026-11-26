@@ -88,7 +88,7 @@ def process(payload: Mapping[str, Any], root: str) -> str | None:
     prune(folder, time.time())
     response = payload.get("tool_response")
     if isinstance(response, Mapping) and response.get("isError") is True:
-        return f"The {tool} call returned an error, so nothing was captured; read the report again."
+        return f"The {tool} call returned an error, so nothing was captured; call the tool again."
     data = response_payload(response)
     if not isinstance(data, (Mapping, list)):
         return None

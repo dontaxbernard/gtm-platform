@@ -412,9 +412,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 deny = anonymize.denylist_from_registry(reg)
                 # A company onboarded again keeps every old name in the registry (registry.add), so its
                 # workspace lists them too; otherwise they would read as another company's names in it.
-                for old in (c for c in reg.get("clients", []) if c.get("id") == args.id):
-                    for key in ("aliases", "domains"):
-                        doc[key] = sorted(set(doc[key]) | set(old.get(key) or []))
+                for old in reg.get("clients", []):
+                    if old.get("id") == args.id and old.get("status") == "inactive":
+                        added = sorted(
+                            {*(old.get("aliases") or []), *(old.get("domains") or [])}
+                            - {*doc["aliases"], *doc["domains"]}
+                        )
+                        for key in ("aliases", "domains"):
+                            doc[key] = sorted(set(doc[key]) | set(old.get(key) or []))
+                        if added:
+                            print(
+                                f"bootstrap: kept names from the earlier onboarding: {', '.join(added)}",
+                                file=sys.stderr,
+                            )
             create_client(args.dest, doc, shared_src=args.shared, use_git=args.git, denylist=deny)
         elif args.cmd == "register":
             doc = json.loads((args.workspace / "client.json").read_text(encoding="utf-8"))

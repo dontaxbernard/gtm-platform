@@ -314,6 +314,7 @@ def test_declared_mapping_sums_labels_and_differences() -> None:
         (lambda r: r["report"]["variants"][0]["bounce"].update(hard=600), "contacted minus bounces is negative"),
         (lambda r: r["report"]["variants"][0].pop("key"), "arm 1 arm_ref: the tool's output has no 'key'"),
         (lambda r: (r.clear(), r.update(error={"code": 500})), "returned an error instead of a campaign report"),
+        (lambda r: r.update(report={}, errors=[]), "no 'report.variants'"),  # an empty errors list is not an error
     ],
 )
 def test_mapping_errors_name_the_problem(mutate: Any, message: str) -> None:
