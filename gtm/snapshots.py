@@ -170,9 +170,18 @@ def store(root: Path, snapshot: Mapping[str, Any]) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="snapshot.py", description="Store a normalized, hashed metrics snapshot.")
+    ap = argparse.ArgumentParser(
+        prog="snapshot.py",
+        description="Store hand-entered numbers as a sealed snapshot. Numbers from the sending tool go through "
+        "sending_import.py metrics --pull <id>, never through this script.",
+    )
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="client repo root")
-    ap.add_argument("--source", required=True, help="connector name, e.g. sending, or 'manual'")
+    ap.add_argument(
+        "--source",
+        required=True,
+        choices=["manual"],
+        help="always 'manual': typed numbers are capped at low confidence until a second person verifies them",
+    )
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--stdin", action="store_true", help="read connector JSON from stdin")
     src.add_argument("--file", type=Path, help="read connector JSON from a file")

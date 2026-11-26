@@ -46,7 +46,7 @@ Positive replies and meetings follow the shared brain's measurement standard (`f
    Add `--campaign-ref <id>` only if the adapter doesn't say where the campaign id is; it can't override an id the tool returned. The importer checks each capture, maps it through the adapter, keeps only whitelisted counters and refs, and rejects PII-like values and impossible numbers. Counts are campaign-to-date, so a pull missing an arm, or with a lower contacted count than the last snapshot, is refused as partial. Other drops (late bounces, relabelled replies) come back as `warnings`: tell the operator. It then stamps `pulled_at`, `pulled_by` and the adapter version, seals the snapshot, rebuilds `index.json` and deletes the captures, whether or not the import succeeded. Snapshots are immutable: pull again for newer numbers.
 3. Attach it to the experiment with `/gtm:experiment` (`new_entry.py attach-snapshot`). Report the snapshot id.
 
-If the hook didn't report a pull id, the tool isn't declared in both `read_tools` and `metrics_tools`, or its response wasn't JSON. Tell the operator; don't work around it. Numbers the operator gives you by hand (for example from a tool with no MCP server) go through `scripts/snapshot.py --source manual`, so they are never mistaken for a pull.
+If the hook didn't report a pull id, the tool isn't declared in both `read_tools` and `metrics_tools`, or its response wasn't JSON. Tell the operator; don't work around it. Numbers the operator gives you by hand (for example from a tool with no MCP server) go through `scripts/snapshot.py --source manual --file <numbers.json>` (or `--stdin`), so they are never mistaken for a pull.
 
 ## Capture a campaign as a playbook
 

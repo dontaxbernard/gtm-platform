@@ -276,6 +276,8 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 - **G10/G11** (D15): only tools in the workspace's `connectors.sending.read_tools` and MCP resource reads are allowed without a prompt; every other sending-tool call asks, with the target id (`id` or any `*_id` input) in the prompt. Names mentioning API keys, credentials, OAuth or webhooks are always denied, even when declared.
 - **G12** asks for any server not on `allowed_mcp_servers` (client) and denies in review. MCP resource tools count as MCP calls (D5).
 - **G13**: `WebFetch` to a non-allowlisted domain asks (client) or denies (review). `WebSearch` passes in client mode and is denied in review mode.
+- **G14 (added in the phase 0-5 verification pass)**: the session's sending key never leaves the sending tool's settings. Any tool input containing the key's value is denied, and so is a shell command that names `GTM_SENDING_KEY`, reads `/proc/*/environ`, `os.environ`, `process.env` or `getenv`, or lists the environment (`env`, `printenv`, `set`, `export -p`, `declare -p`, `compgen -e`). `GTM_TEST_CLOCK` is denied too. The secret scan also matches the key's literal value, so an all-hex key can't be committed.
+- **Commands held in variables**: a command whose first word contains `$` asks (client) or is denied (review), because the guard can't see what it runs.
 - **PowerShell** is not parsed: `ask` in client mode, `deny` in review mode. `Monitor` commands go through G8.
 
 ### SessionStart

@@ -194,8 +194,15 @@ def looks_like_secret(token: str) -> bool:
     return classes == 3 and shannon_entropy(token) >= 3.5
 
 
+SESSION_KEY_VAR = "GTM_SENDING_KEY"  # same name as gtm.bootstrap.SENDING_KEY_VAR
+
+
 def find_secrets(text: str) -> list[Finding]:
     found = [Finding("secret", m.group(0), _line_of(text, m.start())) for m in KNOWN_SECRET_RE.finditer(text)]
+    # The session's own sending key, whatever its shape (an all-hex key would pass the checks below).
+    key = os.environ.get(SESSION_KEY_VAR, "")
+    if len(key) >= 8 and key in text:
+        found.append(Finding("secret", key, _line_of(text, text.index(key))))
     seen = {f.match for f in found}
     for m in _TOKEN_RE.finditer(text):
         tok = m.group(0)

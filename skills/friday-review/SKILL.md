@@ -7,22 +7,22 @@ allowed-tools: Read Grep Glob Write Edit Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scri
 
 # /gtm:friday-review
 
+> **Not available yet.** This skill needs `scripts/friday_prep.py` and `gtm review --local`, which arrive in Phase 7. If `${CLAUDE_PLUGIN_ROOT}/scripts/friday_prep.py` does not exist, tell the operator the weekly review isn't built yet and stop.
+
 The weekly review runs in your personal `gtm-review` workspace with `gtm review --local`, on your machine, over your local clones of the company workspaces in `clients/`. Only companies whose registry entry has `"share_lessons": true` contribute evidence; `friday_prep.py` skips the rest. It can also run headlessly from a scheduled workflow in your own `gtm-review` repo if you set one up. Deterministic code has already done the statistics: `report.json` holds every verdict and number. Your job is synthesis: mechanisms, boundaries, how-to-apply text, and the review log. Report format: [report-format.md](report-format.md). Log template: [review-log-template.md](review-log-template.md).
 
-```bash
-PREP="python3 ${CLAUDE_PLUGIN_ROOT}/scripts/friday_prep.py"
-```
+Write each command in full, starting with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/`. Shell variables don't carry over between commands, and in review mode the guard refuses a command that starts with one.
 
 ## 1. Confirm review mode and read the report
 
 - SessionStart must say "review mode". If it doesn't (no `GTM_MODE=review`, or no `clients/` and `shared/`), stop: this skill never runs in a client workspace.
-- Read `report.json`. If it is missing, run `$PREP --workspace . --out report.json`. If `report.noop` is true, write the no-op log (step 8) and stop.
+- Read `report.json`. If it is missing, run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/friday_prep.py --workspace . --out report.json`. If `report.noop` is true, write the no-op log (step 8) and stop.
 - Copy every verdict and number from the report **exactly**. Never recompute, round differently, or "correct" a number. If something looks wrong, say so in the log under "Issues"; don't change it.
 
 ## 2. Apply the deterministic changes
 
 ```bash
-$PREP --workspace . --apply report.json
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/friday_prep.py --workspace . --apply report.json
 ```
 This writes, from the report only: new or updated lesson and anti-pattern files for every `promote_segment`, `promote_universal` and `candidate` group (status, scope, polarity, applies_to, pattern keys, evidence, effect range, confidence, validation level, dates), the efficacy block of every active lesson, and `contradicted_by` links. Every text field you must write is set to `TODO(review): …` and validation fails until you replace it.
 
