@@ -224,6 +224,51 @@ def create_client(
     return dest
 
 
+SENDING_SERVER = "sending"
+SENDING_KEY_VAR = "GTM_SENDING_KEY"
+HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
+
+
+def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> dict[str, Any]:
+    """The workspace's `.mcp.json`: one remote server named `sending`, key in a header, never in the URL.
+
+    `scheme` is the word before the key in the header (`Bearer` by default); `none` sends the key alone.
+    """
+    if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$", url):
+        raise BootstrapError(
+            "the sending tool's MCP URL must be https://host/path with no credentials, query or fragment"
+        )
+    if not HEADER_NAME_RE.match(header):
+        raise BootstrapError(f"invalid header name '{header}'")
+    if scheme != "none" and not SCHEME_RE.match(scheme):
+        raise BootstrapError(f"invalid auth scheme '{scheme}' (a word such as Bearer, or none)")
+    value = f"${{{SENDING_KEY_VAR}}}" if scheme == "none" else f"{scheme} ${{{SENDING_KEY_VAR}}}"
+    return {"mcpServers": {SENDING_SERVER: {"type": "http", "url": url, "headers": {header: value}}}}
+
+
+def connect_sending(workspace: Path, url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> Path:
+    """Add or replace the `sending` server in the workspace's `.mcp.json` (other servers are kept); commit if a repo."""
+    if not (workspace / "client.json").is_file():
+        raise BootstrapError(f"{workspace} is not a company workspace (no client.json)")
+    path = workspace / ".mcp.json"
+    config: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise BootstrapError(f"{path} is not valid JSON; fix or remove it first ({exc})") from exc
+        if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
+            raise BootstrapError(f"{path} has no mcpServers object; fix or remove it first")
+    servers = dict(config.get("mcpServers") or {})
+    servers.update(mcp_config(url, header=header, scheme=scheme)["mcpServers"])  # other servers are kept
+    config["mcpServers"] = servers
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    if is_repo(workspace):
+        commit_all(workspace, "chore: connect the sending tool")
+    return path
+
+
 def register(
     review: Path, doc: dict[str, Any], *, repo: str, share_lessons: bool = False, salt: str | None = None
 ) -> dict[str, Any]:
@@ -286,6 +331,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--repo", required=True, help="<owner>/gtm-client-<id>")
     p.add_argument("--share-lessons", action="store_true")
 
+    p = sub.add_parser("connect", help="write the workspace's .mcp.json for its sending tool")
+    p.add_argument("workspace", type=Path)
+    p.add_argument("--url", required=True)
+    p.add_argument("--header", default="Authorization")
+    p.add_argument("--scheme", default="Bearer")
+
     p = sub.add_parser("sync", help="refresh a workspace's shared/ copy")
     p.add_argument("workspace", type=Path)
     p.add_argument("--shared", type=Path, required=True)
@@ -321,6 +372,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             doc = json.loads((args.workspace / "client.json").read_text(encoding="utf-8"))
             entry = register(args.review, doc, repo=args.repo, share_lessons=args.share_lessons)
             print(entry["client_ref"])
+        elif args.cmd == "connect":
+            print(connect_sending(args.workspace, args.url, header=args.header, scheme=args.scheme))
         elif args.cmd == "sync":
             print(install_shared_copy(args.workspace, args.shared, args.version))
     except (BootstrapError, registry.RegistryError, anonymize.AnonymizeError, OSError) as exc:

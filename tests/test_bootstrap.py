@@ -366,3 +366,28 @@ def test_company_main(home: Path, capsys: Any) -> None:
     out = capsys.readouterr().out
     assert "not found in your keychain" in out and "Receipt saved to" in out and not ws.exists()
     assert offboard.company_main(["run", "--review", str(home), "--client-id", "nobody"]) == 2
+
+
+def test_mcp_config_and_connect(tmp_path: Path) -> None:
+    from gtm import bootstrap
+
+    cfg = bootstrap.mcp_config("https://mcp.sender.example:8443/v2/mcp", header="X-Token", scheme="Token")
+    assert cfg["mcpServers"]["sending"]["headers"] == {"X-Token": "Token ${GTM_SENDING_KEY}"}
+    for url in ("https://mcp.sender.example/mcp#frag", "https://mcp.sender.example/${GTM_SENDING_KEY}", "ftp://x"):
+        with pytest.raises(bootstrap.BootstrapError):
+            bootstrap.mcp_config(url)
+    with pytest.raises(bootstrap.BootstrapError, match="not a company workspace"):
+        bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/mcp")
+    (tmp_path / "client.json").write_text("{}")
+    path = bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/mcp", scheme="none")
+    assert json.loads(path.read_text())["mcpServers"]["sending"]["headers"] == {"Authorization": "${GTM_SENDING_KEY}"}
+    assert bootstrap.main(["connect", str(tmp_path), "--url", "http://insecure.example"]) == 2
+    other = {"type": "http", "url": "https://other.example/mcp"}
+    path.write_text(json.dumps({"mcpServers": {"other": other, "sending": {}}}))
+    bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/v2")
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers["other"] == other and servers["sending"]["url"] == "https://mcp.sender.example/v2"
+    for broken in ("{not json", "[]", '{"mcpServers": []}'):
+        path.write_text(broken)
+        with pytest.raises(bootstrap.BootstrapError):
+            bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/v2")

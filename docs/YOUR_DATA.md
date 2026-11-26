@@ -2,13 +2,13 @@
 
 *A one-page summary to share with an employer.*
 
-I use a personal tool I built to run outbound more rigorously: every campaign change is planned as an A/B test before it launches, results are measured with consistent statistics, and what worked (or didn't) is written down so the team doesn't repeat mistakes. It runs inside Claude Code on my computer and uses your Sending account through its API.
+I use a personal tool I built to run outbound more rigorously: every campaign change is planned as an A/B test before it launches, results are measured with consistent statistics, and what worked (or didn't) is written down so the team doesn't repeat mistakes. It runs inside Claude Code on my computer and uses your outbound sending tool through its API.
 
 ## Where your data lives
 
 - **In a repository that belongs to you.** Your ideal customer profile, messaging, experiment plans, aggregate campaign metrics and results live in a private repository on **your** GitHub organization, named `gtm-client-<id>`. You control access to it, and it stays with you.
 - **No prospect-level data.** The tool stores segment descriptions and aggregate numbers (for example, "1,150 delivered, 31 positive replies"), never prospects' names, email addresses, phone numbers or reply text. Automated checks block personal data from being written.
-- **Your Sending key stays in my computer's keychain**, is loaded only into the session that needs it, and is never written to a file, log or repository. Campaign changes in Sending always need my explicit approval.
+- **Your sending-tool key stays in my computer's keychain**, is loaded only into the session that needs it, and is never written to a file, log or repository. Campaign changes in your sending tool always need my explicit approval: only tools I have marked as read-only run without asking.
 
 ## What I keep, and only with your permission
 
@@ -24,7 +24,7 @@ If you don't agree, nothing from your company reaches it. That is the default.
 One command removes your company from my side:
 
 1. Every lesson and piece of evidence that came from your company is **withdrawn** from my shared brain. This is the default. Lessons stay only if you agreed to sharing.
-2. Your Sending key is deleted from my keychain. Please also revoke it in Sending.
+2. Your sending-tool key is deleted from my keychain. Please also revoke it in your sending tool.
 3. My local copy of your workspace is deleted. Your repository on your GitHub is untouched.
 4. The tool prints a removal receipt listing what was removed and confirming that your company's name and domains appear nowhere in my shared brain. I'm happy to share it with you.
 

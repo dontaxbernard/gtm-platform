@@ -10,7 +10,7 @@
 #   gtm-review/clients/gtm-client-<id>/   one company's workspace (its own git repo, pushed to the
 #                                  company's GitHub; never committed to gtm-review)
 #
-# Secrets: Sending keys and the client_ref salt live in the macOS Keychain, the Linux Secret
+# Secrets: sending-tool keys and the client_ref salt live in the macOS Keychain, the Linux Secret
 # Service, 1Password, Vault or an environment variable. A key is resolved into the environment of
 # the Claude process only. It is never echoed, logged, passed as a command-line argument or written
 # to disk.
@@ -37,12 +37,16 @@ gtm ${VERSION}: operator CLI for the GTM Brain Platform
 
 Usage: gtm <command> [args]
 
-  onboard <company-id>    Set up a new company in one step: asks for its name, domains and Sending
-                          API key (stored in your keychain), creates its workspace, registers it with
-                          lesson sharing off, and optionally creates its private GitHub repo
+  onboard <company-id>    Set up a new company in one step: asks for its name, domains, sending-tool
+                          API key (stored in your keychain) and the tool's MCP address, creates and
+                          connects its workspace, registers it with lesson sharing off, and optionally
+                          creates its private GitHub repo
   start <company-id>      Open Claude Code in that company's workspace with its key loaded for this
                           session only (runs pre-flight checks first)
-  key <company-id>        Add or replace the company's Sending key (--remove deletes it)
+  key <company-id>        Add or replace the company's sending-tool key (--remove deletes it)
+  connect <company-id> <mcp-url>
+                          Connect the company's sending tool: writes the workspace's .mcp.json with the
+                          key sent in a header (default "Authorization: Bearer <key>")
   offboard <company-id>   Leaving a company: withdraws its lessons from your shared brain, deletes its
                           key and your local copy of its data, and prints a removal receipt
   sync [company-id]       Update the workspace's copy of your shared brain to the latest release
@@ -55,6 +59,8 @@ Usage: gtm <command> [args]
 onboard options: --name NAME  --domain D (repeatable)  --alias A (repeatable)  --owner @handle
                  --secret-ref REF (use a 1Password/Vault/env reference instead of the keychain)
                  --share-lessons  --github ORG  --no-interview  --yes
+                 --mcp-url URL (the sending tool's MCP address; or run gtm connect later)
+connect options: --header NAME (default Authorization)  --scheme WORD|none (default Bearer)
 offboard options: --keep-lessons (only for companies that opted in to sharing)  --yes
 
 Environment:
@@ -233,17 +239,17 @@ launch_claude() {  # launch_claude <workspace> [prompt]: resolve the key, then e
   ref="$(client_field "$dir/client.json" connectors.sending.secret_ref)"
   [[ -n "$ref" ]] || die "client.json has no connectors.sending.secret_ref"
   preflight "$dir"
-  key="$(resolve_secret "$ref")" || die "could not resolve the Sending key for $id"
-  [[ -n "$key" ]] || die "the Sending key for $id is empty (replace it with: gtm key $id)"
+  key="$(resolve_secret "$ref")" || die "could not resolve the sending-tool key for $id"
+  [[ -n "$key" ]] || die "the sending-tool key for $id is empty (replace it with: gtm key $id)"
   operator="$(operator_handle)"
   info "starting Claude Code for $id as $operator (plugin $VERSION)"
   cd "$dir"
   # One company per session: the key exists only in this process environment.
   unset GTM_MODE GTM_REF_SALT
   if [[ $# -ge 2 ]]; then
-    SENDING_API_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "$2"
+    GTM_SENDING_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "$2"
   fi
-  SENDING_API_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN"
+  GTM_SENDING_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN"
 }
 
 workspace_for() {  # workspace_for <id>: validated workspace path
@@ -291,7 +297,7 @@ cmd_setup() {
 }
 
 cmd_onboard() {
-  local id="" name="" owner="" secret_ref="" github="" share="" interview=1 yes=""
+  local id="" name="" owner="" secret_ref="" github="" share="" interview=1 yes="" mcp_url=""
   local -a domains=() aliases=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -301,6 +307,7 @@ cmd_onboard() {
       --owner) owner="${2:?--owner needs a value}"; shift 2 ;;
       --secret-ref) secret_ref="${2:?--secret-ref needs a value}"; shift 2 ;;
       --github) github="${2:?--github needs an organization or user}"; shift 2 ;;
+      --mcp-url) mcp_url="${2:?--mcp-url needs a value}"; shift 2 ;;
       --share-lessons) share=1; shift ;;
       --no-interview) interview=""; shift ;;
       --yes|-y) yes=1; shift ;;
@@ -341,15 +348,19 @@ cmd_onboard() {
   if [[ -z "$secret_ref" ]]; then
     secret_ref="keychain:$item"
     local key=""
-    printf 'Sending API key (input hidden; press Enter to add it later): ' >&2
+    printf 'Sending-tool API key (input hidden; press Enter to add it later): ' >&2
     IFS= read -rs key || true
     printf '\n' >&2
     if [[ -n "$key" ]]; then
       keychain_store "$item" key
       stored_key=1
-      info "saved the Sending key to your keychain ($item)"
+      info "saved the sending-tool key to your keychain ($item)"
     fi
     unset key
+  fi
+
+  if [[ -z "$mcp_url" && -z "$yes" ]]; then
+    mcp_url="$(ask "Your sending tool's MCP address (https://...; press Enter to connect later):" "")"
   fi
 
   local salt; salt="$(resolve_salt)" || die "cannot read the client_ref salt ($SALT_REF)"
@@ -375,6 +386,13 @@ cmd_onboard() {
     git -C "$REVIEW_DIR" commit -q --no-verify -m "onboard: $id" || true
   fi
   info "onboarded $name: workspace $dir, lesson sharing $([[ -n "$share" ]] && echo on || echo off)"
+  if [[ -n "$mcp_url" ]]; then
+    python3 "$SCRIPTS/bootstrap.py" connect "$dir" --url "$mcp_url" >/dev/null \
+      && info "connected the sending tool (Authorization: Bearer <key>); to change the header: gtm connect $id <url> --header NAME --scheme WORD|none" \
+      || warn "could not connect the sending tool; retry with: gtm connect $id <mcp-url>"
+  else
+    info "connect the sending tool when you have its MCP address: gtm connect $id <mcp-url>"
+  fi
 
   if [[ -n "$github" ]]; then
     local repo="$github/gtm-client-$id"
@@ -391,13 +409,31 @@ cmd_onboard() {
   fi
 
   if [[ "$secret_ref" == keychain:* && -z "$stored_key" ]]; then
-    info "add the Sending key when you have it: gtm key $id"
+    info "add the sending-tool key when you have it: gtm key $id"
     interview=""
   fi
   if [[ -n "$interview" && -z "$yes" ]] && confirm "Run the setup interview now (about 10 minutes)? [Y/n]" y; then
     launch_claude "$dir" "/gtm:new-client"
   fi
   info "next: gtm start $id"
+}
+
+cmd_connect() {
+  local id="" url="" header="Authorization" scheme="Bearer"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --header) header="${2:?--header needs a value}"; shift 2 ;;
+      --scheme) scheme="${2:?--scheme needs a value}"; shift 2 ;;
+      -*) die "unknown option $1 (see gtm help)" ;;
+      *) if [[ -z "$id" ]]; then id="$1"; elif [[ -z "$url" ]]; then url="$1"; else die "usage: gtm connect <company-id> <mcp-url> [--header NAME] [--scheme WORD|none]"; fi; shift ;;
+    esac
+  done
+  [[ -n "$id" && -n "$url" ]] || die "usage: gtm connect <company-id> <mcp-url> [--header NAME] [--scheme WORD|none]"
+  local dir; dir="$(workspace_for "$id")"
+  python3 "$SCRIPTS/bootstrap.py" connect "$dir" --url "$url" --header "$header" --scheme "$scheme" >/dev/null \
+    || die "could not connect the sending tool for $id"
+  info "connected the sending tool for $id ($header: $([[ "$scheme" == none ]] || printf '%s ' "$scheme")<key>)"
+  info "the first time you run gtm start $id, Claude Code asks whether to trust the workspace's sending server"
 }
 
 cmd_key() {
@@ -421,13 +457,13 @@ cmd_key() {
     return 0
   fi
   local key=""
-  printf 'Sending API key for %s (input hidden): ' "$id" >&2
+  printf 'Sending-tool API key for %s (input hidden): ' "$id" >&2
   IFS= read -rs key || true
   printf '\n' >&2
   [[ -n "$key" ]] || die "no key entered"
   keychain_store "$item" key
   unset key
-  info "saved the Sending key for $id ($item)"
+  info "saved the sending-tool key for $id ($item)"
 }
 
 cmd_sync() {
@@ -474,7 +510,7 @@ cmd_offboard() {
     if [[ -n "$keep" ]]; then printf '  - keep its anonymized lessons in your shared brain (the company opted in)\n'
     else printf '  - withdraw every lesson and piece of evidence it contributed to your shared brain\n'; fi
     case "$secret_ref" in
-      keychain:*) printf '  - delete its Sending key from your keychain (%s)\n' "${secret_ref#keychain:}" ;;
+      keychain:*) printf '  - delete its sending-tool key from your keychain (%s)\n' "${secret_ref#keychain:}" ;;
       "") ;;
       *) printf '  - remind you to delete its key at %s\n' "$secret_ref" ;;
     esac
@@ -545,6 +581,7 @@ case "${1:-help}" in
   onboard|new) shift; cmd_onboard "$@" ;;
   start) shift; cmd_start "$@" ;;
   key) shift; cmd_key "$@" ;;
+  connect) shift; cmd_connect "$@" ;;
   offboard) shift; cmd_offboard "$@" ;;
   sync) shift; cmd_sync "$@" ;;
   status) shift; cmd_status "$@" ;;

@@ -33,7 +33,7 @@ def env(tmp_path: Path) -> dict[str, str]:
         bindir / "claude",
         f"""python3 - "$@" <<'PY'
 import hashlib, json, os, sys
-key = os.environ.get("SENDING_API_KEY", "")
+key = os.environ.get("GTM_SENDING_KEY", "")
 json.dump({{"cwd": os.getcwd(), "client": os.environ.get("GTM_CLIENT"), "operator": os.environ.get("GTM_OPERATOR"),
            "key_sha": hashlib.sha256(key.encode()).hexdigest() if key else None, "mode": os.environ.get("GTM_MODE"),
            "args": sys.argv[1:], "salt": bool(os.environ.get("GTM_REF_SALT"))}},
@@ -44,7 +44,7 @@ PY
     _exe(bindir / "op", f'[[ "$1" == read ]] && printf %s {SECRET!r}\n')
     shutil.copy(FAKE_SECURITY, bindir / "security")
     _exe(bindir / "vault", f'[[ "$1 $2" == "kv get" ]] && printf %s {SECRET!r}\n')
-    e = {k: v for k, v in os.environ.items() if not k.startswith(("GTM_", "SENDING_", "CLAUDE_"))}
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("GTM_", "CLAUDE_"))}
     e.update(
         {
             "PATH": f"{bindir}:{e['PATH']}",
@@ -126,11 +126,11 @@ def test_start_resolves_op_secret_and_execs_claude(env: dict[str, str], workspac
 
 def test_start_env_and_vault_refs(env: dict[str, str], workspace: Path) -> None:
     data = json.loads((workspace / "client.json").read_text())
-    data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING"
+    data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING_KEY"
     (workspace / "client.json").write_text(json.dumps(data))
     reindex(workspace)
     assert "not set" in gtm(env, "start", "northwind-pay").stderr
-    assert gtm({**env, "NW_SENDING": SECRET}, "start", "northwind-pay").returncode == 0
+    assert gtm({**env, "NW_SENDING_KEY": SECRET}, "start", "northwind-pay").returncode == 0
     data["connectors"]["sending"]["secret_ref"] = "vault:secret/gtm/nw#api_key"
     (workspace / "client.json").write_text(json.dumps(data))
     reindex(workspace)
@@ -235,7 +235,7 @@ def test_setup_is_idempotent(env: dict[str, str]) -> None:
 
 def test_onboard_interactive(env: dict[str, str], tmp_path: Path) -> None:
     # name, domains, share lessons?, hidden key, run interview?
-    proc = gtm(env, "onboard", "acme-health", stdin=f"Acme Health\nacmehealth.test, acme.test\nn\n{INST_KEY}\nn\n")
+    proc = gtm(env, "onboard", "acme-health", stdin=f"Acme Health\nacmehealth.test, acme.test\nn\n{INST_KEY}\n\nn\n")
     assert proc.returncode == 0, proc.stderr
     assert INST_KEY not in proc.stdout + proc.stderr
     assert keychain(env)["gtm-sending-acme-health"] == INST_KEY
@@ -249,6 +249,7 @@ def test_onboard_interactive(env: dict[str, str], tmp_path: Path) -> None:
     assert entry["repo"] == "local/gtm-client-acme-health"
     assert git_out(review_dir(env), "log", "-1", "--format=%s") == "onboard: acme-health"
     assert git_out(ws, "log", "-1", "--format=%s") == "chore: set up GTM workspace"
+    assert "gtm connect acme-health <mcp-url>" in proc.stderr and not (ws / ".mcp.json").exists()
     assert "next: gtm start acme-health" in proc.stderr and not (Path(env["HOME"]).parent / "claude-env.json").exists()
 
     started = gtm(env, "start", "acme-health")
@@ -275,9 +276,19 @@ def test_onboard_with_flags_interview_and_github(env: dict[str, str], tmp_path: 
         "--share-lessons",
         "--github",
         "ledgerly-hq",
+        "--mcp-url",
+        "https://mcp.sender.example/mcp",
         stdin=f"{INST_KEY}\ny\ny\n",
     )
     assert proc.returncode == 0, proc.stderr
+    server = json.loads((tmp_path / "clients" / "gtm-client-ledgerly" / ".mcp.json").read_text())["mcpServers"]
+    assert server == {
+        "sending": {
+            "type": "http",
+            "url": "https://mcp.sender.example/mcp",
+            "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"},
+        }
+    }
     assert (tmp_path / "gh-args").read_text().split()[:4] == [
         "repo",
         "create",
@@ -387,3 +398,29 @@ def test_offboard_failures(env: dict[str, str], tmp_path: Path) -> None:
     )
     proc = gtm(env, "offboard", "omega", "--yes")
     assert proc.returncode == 0 and "env:OMEGA_KEY" in proc.stderr and "password manager" in proc.stdout
+
+
+def test_connect(env: dict[str, str], tmp_path: Path) -> None:
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", stdin=f"{INST_KEY}\n").returncode == 0
+    ws = tmp_path / "clients" / "gtm-client-acme"
+    proc = gtm(env, "connect", "acme", "https://mcp.sender.example/v1/mcp", "--header", "X-Api-Key", "--scheme", "none")
+    assert proc.returncode == 0, proc.stderr
+    assert "X-Api-Key: <key>" in proc.stderr and INST_KEY not in proc.stdout + proc.stderr
+    server = json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]
+    assert server["headers"] == {"X-Api-Key": "${GTM_SENDING_KEY}"}
+    assert git_out(ws, "log", "-1", "--format=%s") == "chore: connect the sending tool"
+    assert gtm(env, "connect", "acme", "https://mcp.sender.example/v1/mcp").returncode == 0
+    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["headers"] == {
+        "Authorization": "Bearer ${GTM_SENDING_KEY}"
+    }
+    for bad in (
+        ("connect", "acme", "http://mcp.sender.example/mcp"),
+        ("connect", "acme", "https://mcp.sender.example/mcp?key=x"),
+        ("connect", "acme", "https://user:pw@mcp.sender.example/mcp"),
+        ("connect", "acme", "https://mcp.sender.example/mcp", "--header", "Bad Header"),
+        ("connect", "acme", "https://mcp.sender.example/mcp", "--scheme", "two words"),
+    ):
+        assert gtm(env, *bad).returncode != 0, bad
+    for usage in (("connect",), ("connect", "acme"), ("connect", "acme", "u", "extra"), ("connect", "acme", "--x")):
+        assert gtm(env, *usage).returncode != 0
+    assert "no workspace" in gtm(env, "connect", "nobody", "https://mcp.sender.example/mcp").stderr
