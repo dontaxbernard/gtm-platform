@@ -475,3 +475,29 @@ def test_decisions_sealed_before_v2_still_verify_and_can_be_resealed(run_experim
     write_frontmatter(path, d, body)
     with pytest.raises(entries.EntryError, match="does not match"):
         entries.reseal(repo, dec_id)
+
+
+def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo) -> None:
+    path = entries.plan(repo, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0)
+    d, body = read_frontmatter(path)
+    d["status"] = "running"  # what an earlier release allowed: running without a lock
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    assert any("not locked" in e for e in prereg.verify(d))
+    sealed = entries.reseal(repo, d["id"], T0)
+    assert sealed["prereg"]["prereg_hash"].startswith("v2:") and prereg.verify(sealed) == []
+    assert validate_repo(repo.root) == []
+    # An experiment without a seal is never sealed after the fact.
+    exp = entries.plan(
+        repo,
+        slug="late-seal",
+        hypothesis="Trigger angles lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["angle.trigger_event"],
+        now=T0,
+    )
+    e, ebody = read_frontmatter(exp)
+    e["status"] = "running"
+    write_frontmatter(exp, e, ebody)
+    with pytest.raises(entries.EntryError, match="not locked"):
+        entries.reseal(repo, e["id"], T0)

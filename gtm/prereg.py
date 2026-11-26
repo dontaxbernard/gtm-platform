@@ -55,12 +55,21 @@ def seal_matches(decision: Mapping[str, Any]) -> bool:
     return stored == legacy_prereg_hash(decision)
 
 
-def reseal(decision: Mapping[str, Any]) -> dict[str, Any]:
-    """Upgrade a decision sealed with the legacy hash to v2, only if the legacy seal is intact."""
+def reseal(decision: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Upgrade a decision sealed with the legacy hash to v2, only if the legacy seal is intact.
+
+    A running or concluded non-experiment from before every such decision had to be locked has no seal;
+    it is sealed as it stands, at `now`. An experiment without a seal is never sealed after the fact."""
     prereg = dict(decision.get("prereg") or {})
     stored = str(prereg.get("prereg_hash") or "")
     if not stored:
-        raise PreregError("the decision is not locked, so there is nothing to reseal")
+        if is_experiment(decision) or decision.get("status") not in {"running", "concluded"} or now is None:
+            raise PreregError("the decision is not locked, so there is nothing to reseal")
+        out = copy.deepcopy(dict(decision))
+        prereg["locked_at"] = fmt_ts(now)
+        out["prereg"] = prereg
+        prereg["prereg_hash"] = prereg_hash(out)
+        return out
     if stored.startswith(HASH_V2_PREFIX):
         raise PreregError("the decision already has a v2 seal")
     if stored != legacy_prereg_hash(decision):
