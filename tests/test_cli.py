@@ -385,6 +385,11 @@ def test_sync(env: dict[str, str], tmp_path: Path) -> None:
     assert (ws / "SHARED_VERSION").read_text().strip() == "1.1.0"
     assert gtm(env, "sync", cwd=ws).returncode == 0
     assert "usage" in gtm(env, "sync", cwd=tmp_path).stderr
+    # Rollback: pin the earlier release.
+    pinned = gtm(env, "sync", "acme", "--version", "v1.0.0")
+    assert pinned.returncode == 0 and "now v1.0.0" in pinned.stderr
+    assert (ws / "SHARED_VERSION").read_text().strip() == "1.0.0"
+    assert "usage" in gtm(env, "sync", "acme", "--bogus").stderr
 
 
 def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:

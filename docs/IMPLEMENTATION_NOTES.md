@@ -423,4 +423,17 @@ Left for the owner to decide (not built):
 - `check_diff_isolation.py`, `export_jsonl.py` and `migrate.py` (all in `gtm/maintenance.py`). No migrations exist yet; `CURRENT` and `MIGRATIONS` show where they go.
 
 ### Not built, and why
+- Snapshot pruning by `data_retention_days` (spec §9.3): a scheduled job would be a third automated job, which the owner ruled out, and validation re-checks every decision's results against its snapshots, so deleting one would break verification. Open item: a prune command that keeps a hash of each removed snapshot so results stay verifiable.
 - Dependabot configs for generated repos and a shared-brain release workflow (spec §10.4): D17 and D18 replaced them with `gtm sync` and local `gtm release`. The platform repo keeps its Dependabot config and release-on-tag job.
+
+## Phase 8: guides and runbooks
+
+- The guides describe the engine as built for one operator (D16): no GitHub App, teams or central runner. `ADMIN_GUIDE.md` and the SOC 2 table in `SECURITY.md` say what replaced each agency control. `GTM_REF_SALT` and `CLIENT_DENYLIST` are not Actions secrets: the salt stays in the keychain (D20) and the denylist comes from the local registry.
+- `SECURITY.md` states that G8 (shell commands) is heuristic, and names the enforced backstops: separate repositories and sessions, validation and the leak scan on every commit and release, and the operator's sign-off on releases.
+- `RACI.md` uses the roles that exist: operator, employer, Claude, and the two automated jobs.
+- Runbooks use only commands that exist. `gtm sync --version X.Y.Z` was added so a workspace can pin an earlier brain release during a rollback. History rewriting points to GitHub's own guide rather than installing a tool.
+- `tests/test_docs.py` reads the CLI's dispatch table and each command's own option parser, and runs each quoted script's `--help`, so a renamed command or option breaks the build instead of a runbook.
+- G8 now denies skipping git hooks (`--no-verify` on commit, merge, push, rebase, cherry-pick, revert, am and pull; `commit -n`; any `core.hooksPath` change). The values of `-m`, `-F`, `-c`, `-C`, `-t` and their long forms are skipped, so a message that mentions `-n` is not refused. This is still a heuristic over shell text, like the rest of G8.
+- `gtm offboard` resolves `GTM_REF_SALT` from the keychain when neither the environment nor the registry entry provides the company's `client_ref`.
+- `SECURITY.md` and `YOUR_DATA.md` now disclose that session content is processed by Anthropic, that the optional digest workflow sends content to it from GitHub Actions, and that the automated checks catch emails and phone numbers but not names or reply text. The SOC 2 table is marked self-assessed.
+- Left to the owner, from the Council review: an OS sandbox and `blockReadsOutsideWorkingDirectories` for company sessions, WebFetch domain rules, a name and reply-text detector for G6, a retention prune command, and an evidence pack for employers.

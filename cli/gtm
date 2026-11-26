@@ -52,16 +52,18 @@ Usage: gtm <command> [args]
   offboard <company-id>   Leaving a company: withdraws its lessons from your shared brain, deletes its
                           key and your local copy of its data, and prints a removal receipt
   sync [company-id]       Update the workspace's copy of your shared brain to the latest release
+                          (--version X.Y.Z pins an earlier one, for a rollback)
   review                  The weekly review: opens Claude Code over the companies that share lessons
                           (read-only copies), then brings its proposed changes back as a branch of
                           your shared brain; --accept merges it once you've read it
   release [patch|minor|major]
-                          Validate your shared brain and tag a release (--note TEXT for the changelog)
+                          Validate your shared brain and tag a release (--note TEXT for the changelog);
+                          with no part it picks minor when new lessons are published, otherwise patch
   loop                    Run the automated weekly jobs now: the learning loop (lesson efficacy and
                           retirements in your shared brain) and each company's Friday digest
                           (--digest-only skips the learning loop)
   undo [run-id]           Revert the last automated run (or the one named), one commit per repository
-  schedule                Run gtm loop every week at the review day and time (--show, --remove)
+  schedule                Run gtm loop every week, an hour before the review day and time (--show, --remove)
   status [company-id]     Active company, open experiments, shared-brain version gap, lesson warnings
   validate [dir]          validate.py + build_index.py --check + scan_leaks.py (+ tests in gtm-platform)
   setup                   Create your personal home and shared brain (onboard runs it when needed)
@@ -77,6 +79,7 @@ connect options: --header NAME (default Authorization)  --scheme WORD|none (defa
                  --metrics-tool NAME (repeatable: a campaign-report tool; also counts as a read tool)
 offboard options: --keep-lessons (only for companies that opted in to sharing)  --yes
 review options:  --accept [--date YYYY-MM-DD]  --resume (reopen an unfinished review)  --keep
+                 --fresh (throw away an unfinished review and start over; asks first)
 
 Environment:
   GTM_HOME            Root of your local GTM files (default ~/gtm)
@@ -501,14 +504,23 @@ cmd_key() {
 }
 
 cmd_sync() {
-  local dir
-  if [[ $# -ge 1 ]]; then valid_id "$1"; dir="$(client_dir "$1")";
-  elif [[ -f "$PWD/client.json" ]]; then dir="$PWD";
-  else die "usage: gtm sync <company-id>"; fi
+  local dir="" pin=""
+  local -a ver=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --version) pin="${2:?--version needs X.Y.Z}"; pin="${pin#v}"; ver=(--version "$pin"); shift 2 ;;
+      -*) die "usage: gtm sync [company-id] [--version X.Y.Z]" ;;
+      *) valid_id "$1"; dir="$(client_dir "$1")"; shift ;;
+    esac
+  done
+  if [[ -z "$dir" ]]; then
+    [[ -f "$PWD/client.json" ]] || die "usage: gtm sync [company-id] [--version X.Y.Z]"
+    dir="$PWD"
+  fi
   [[ -f "$dir/client.json" ]] || die "no workspace at $dir"
   [[ -d "$SHARED_DIR" ]] || die "no shared brain at $SHARED_DIR (run gtm setup)"
   local version
-  version="$(python3 "$SCRIPTS/bootstrap.py" sync "$dir" --shared "$SHARED_DIR")" || die "sync failed"
+  version="$(python3 "$SCRIPTS/bootstrap.py" sync "$dir" --shared "$SHARED_DIR" ${ver[@]+"${ver[@]}"})" || die "sync failed"
   info "shared brain in $dir is now v$version; commit SHARED_VERSION in the workspace to record it"
 }
 
@@ -529,6 +541,11 @@ cmd_offboard() {
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
   local dir plan; dir="$(client_dir "$id")"
+  # Entries from before refs were recorded (D20) need the salt to find the company's lessons.
+  if [[ -z "${GTM_REF_SALT:-}" ]] && ! python3 -c 'import json,sys; e=[c for c in json.load(open(sys.argv[1])).get("clients",[]) if c.get("id")==sys.argv[2]]; sys.exit(0 if e and e[0].get("client_ref") else 1)' "$REVIEW_DIR/registry/clients.json" "$id"; then
+    local salt; salt="$(resolve_salt 2>/dev/null)" || salt=""
+    [[ -z "$salt" ]] || export GTM_REF_SALT="$salt"
+  fi
   plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --review-session "$GTM_HOME/review-session")" || exit 1
   local name status share secret_ref warnings
   name="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["display_name"])')"
