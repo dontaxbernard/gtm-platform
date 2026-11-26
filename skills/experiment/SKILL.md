@@ -17,6 +17,7 @@ All commands run from the company workspace root. Write each command in full, st
 ### 1. Plan (pre-register)
 1. Read context first (`/gtm:client-brain`) and search the shared brain (`/gtm:shared-brain`) for the pattern keys involved.
 2. Agree with the operator on: one falsifiable hypothesis naming the buyer and the mechanism; arms (one `control`, one or more `treatment`); pattern keys from `shared/taxonomy/patterns.json`; segment; any shared lessons that shaped the design.
+   Optional, and frozen at lock like the rest of the design: `--audience` (the list in the sending tool), `--holdout-pct` (share of the audience sent nothing, at most 50), and how contacts were split: `--randomization-unit contact|account`, `--randomization-method sending_tool|hash|manual`, and `--seed` (required for `hash`).
 3. Leave the primary metric, `min_delivered_per_arm` and `min_days` at the defaults (from `shared/config/gtm.json` and the channel) unless the operator has a reason. Low volume means fewer conclusive tests, not lower bars.
 4. Check `shared/taxonomy/banned.json`. Never plan a banned tactic.
 5. Run:
@@ -30,7 +31,7 @@ All commands run from the company workspace root. Write each command in full, st
    Slugs and ids never contain company names. Show the operator the new file path and the pre-registration.
 
 ### 2. Lock (at launch)
-Lock when the campaign actually starts sending. Locking freezes the design with `prereg_hash`; any later edit to the pre-registration fails validation.
+Lock when the campaign actually starts sending. Locking freezes the design with `prereg_hash`; any later edit to the pre-registration fails validation. Lock refuses an experiment that could reach the same contacts as one already running (segments overlap and they don't name two different audiences, on any channel). Tell the operator which one clashes; they narrow the segment, split by `--audience`, or conclude or abandon the other first. Concluded and abandoned experiments never block, so the same accounts can be tested again later and their history stays on record.
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py lock dec-20261104-question-subjects-k2p9
 ```
