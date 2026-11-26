@@ -529,7 +529,7 @@ cmd_offboard() {
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
   local dir plan; dir="$(client_dir "$id")"
-  plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir")" || exit 1
+  plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --review-session "$GTM_HOME/review-session")" || exit 1
   local name status share secret_ref warnings
   name="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["display_name"])')"
   status="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
@@ -538,7 +538,7 @@ cmd_offboard() {
   warnings="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["warnings"]))')"
   local live
   live="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(", ".join(map(str, json.load(sys.stdin)["live_sessions"])))')"
-  [[ -z "$live" ]] || die "Claude Code is still running inside $dir (process $live); quit every Claude Code session in that folder, then run gtm offboard again. Nothing was changed."
+  [[ -z "$live" ]] || die "Claude Code is still running inside $dir or the weekly review workspace (process $live); quit those Claude Code sessions, then run gtm offboard again. Nothing was changed."
   [[ -z "$keep" || -n "$share" ]] || die "$name never opted in to sharing lessons, so they can't be kept; run without --keep-lessons"
   [[ "$status" != inactive ]] || warn "$name is already offboarded; running again re-checks and cleans up"
 
@@ -579,7 +579,7 @@ cmd_offboard() {
     *) key_status=manual ;;
   esac
   local -a run=(run --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --key-status "$key_status"
-                --plugin-data "$PLUGIN_DATA")
+                --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session")
   [[ -z "$keep" ]] || run+=(--keep-lessons)
   python3 "$SCRIPTS/offboard_company.py" "${run[@]}" || die "offboarding did not finish; fix the error above and run it again"
 }

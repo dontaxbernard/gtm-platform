@@ -276,3 +276,36 @@ def test_review_noop_session_and_errors(home: Path, tmp_path: Path, capsys: Any)
     shutil.rmtree(home / "clients" / "gtm-client-carewell-clinics")
     with pytest.raises(review.ReviewError, match="no workspace on this computer"):
         review.prepare(home, dest, NOW.date())
+
+
+def test_offboarding_clears_the_review_workspace(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm import claude_history, offboard
+
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    commit(home / "clients" / "gtm-client-northwind-pay")
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    folder = config / "projects" / claude_history.encode(os.path.realpath(dest))
+    folder.mkdir(parents=True)
+    (folder / "r1.jsonl").write_text(json.dumps({"cwd": os.path.realpath(dest)}) + "\n")
+    ws = home / "clients" / "gtm-client-northwind-pay"
+
+    monkeypatch.setenv("GTM_TEST_PROCESSES", json.dumps([[5, os.path.realpath(dest)]]))
+    with pytest.raises(offboard.OffboardError, match="still running"):
+        offboard.offboard_company(home, "northwind-pay", workspace=ws, review_session=dest, today=NOW.date())
+    monkeypatch.setenv("GTM_TEST_PROCESSES", "[]")
+    receipt = offboard.offboard_company(home, "northwind-pay", workspace=ws, review_session=dest, today=NOW.date())
+    assert receipt["review_copy_removed"] and receipt["review_sessions_removed"] == 1
+    assert not (dest / "clients" / "gtm-client-northwind-pay").exists() and not (dest / "report.json").exists()
+    assert (dest / "clients" / "gtm-client-ledgerly").exists() and not folder.exists()
+    text = offboard.render_receipt(receipt)
+    assert "Weekly review workspace: the company's copy deleted; 1 review session transcript deleted" in text
+    # A company that never shared and had no copy leaves the review history alone.
+    folder.mkdir(parents=True)
+    (folder / "r2.jsonl").write_text(json.dumps({"cwd": os.path.realpath(dest)}) + "\n")
+    other = offboard.offboard_company(
+        home, "carewell-clinics", workspace=home / "clients" / "gtm-client-carewell-clinics", review_session=dest
+    )
+    assert not other["review_copy_removed"] and other["review_sessions_removed"] == 0 and folder.exists()
+    assert "held no copy of the company" in offboard.render_receipt(other)
