@@ -135,3 +135,40 @@ def test_default_locations_use_the_home_folder(monkeypatch: pytest.MonkeyPatch) 
     assert claude_history.config_dir().name == ".claude"
     assert claude_history.config_file().name == ".claude.json"
     assert claude_history.config_file().parent == claude_history.config_dir().parent
+
+
+def test_odd_files_in_claude_codes_folders(tmp_path: Path) -> None:
+    config = _config()
+    ws, root, enc = _workspace(tmp_path)
+    transcript = _session(enc, "s1", root)
+    with transcript.open("a") as fh:
+        fh.write("not json\n[1, 2]\n")
+    (config / "projects" / "stray-file").write_text("x")
+    (config / "session-env").mkdir()
+    (config / "session-env" / "s1").write_text("a file, not a folder")
+    (config / "debug").mkdir()
+    (config / "debug" / "s1-run").mkdir()
+    (config / ".claude.json").write_text(json.dumps({"projects": ["not", "a", "map"]}))
+    result = claude_history.remove(ws)
+    assert result.sessions == 1 and result.config_entries == 0
+    assert not (config / "session-env" / "s1").exists() and not (config / "debug" / "s1-run").exists()
+
+
+def test_no_process_list_on_other_systems(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GTM_TEST_PROCESSES", raising=False)
+    monkeypatch.setattr(claude_history, "Path", lambda _: tmp_path / "no-proc")
+    monkeypatch.setattr(claude_history.sys, "platform", "win32")
+    assert claude_history.claude_processes() == []
+
+
+def test_process_list_is_read_from_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A fake /proc, so the result doesn't depend on what is running on the machine.
+    monkeypatch.delenv("GTM_TEST_PROCESSES", raising=False)
+    proc = tmp_path / "proc"
+    for pid, argv in (("101", b"claude\0--resume\0"), ("102", b"vim\0notes.txt\0")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(argv)
+        (proc / pid / "cwd").symlink_to(tmp_path)
+    (proc / "self").mkdir()
+    monkeypatch.setattr(claude_history, "Path", lambda _: proc)
+    assert claude_history.claude_processes() == [(101, str(tmp_path))]

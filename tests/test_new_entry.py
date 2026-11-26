@@ -501,3 +501,110 @@ def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo)
     write_frontmatter(exp, e, ebody)
     with pytest.raises(entries.EntryError, match="not locked"):
         entries.reseal(repo, e["id"], T0)
+
+
+def _plan_exp(repo: entries.ClientRepo, slug: str, **kwargs: object) -> str:
+    path = entries.plan(
+        repo,
+        slug=slug,
+        hypothesis="Question subjects lift positive replies for technical buyers with an audit trigger.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        now=T0,
+        **kwargs,  # type: ignore[arg-type]
+    )
+    return str(read_frontmatter(path)[0]["id"])
+
+
+def test_lock_refuses_an_experiment_that_overlaps_a_running_one(repo: entries.ClientRepo) -> None:
+    first = _plan_exp(repo, "first")
+    entries.lock(repo, first, T0)
+    second = _plan_exp(repo, "second")
+    with pytest.raises(entries.EntryError, match=f"overlaps running experiment.*{first}"):
+        entries.lock(repo, second, T0)
+    assert read_frontmatter(repo.decision(second)[0])[0]["status"] == "planned"
+    # A disjoint segment, or a different audience on both, does not overlap.
+    entries.lock(repo, _plan_exp(repo, "other-geo", segment={"geo": "mars"}), T0)
+    a = _plan_exp(repo, "list-a", audience="list-a")
+    b = _plan_exp(repo, "list-b", audience="list-b")
+    with pytest.raises(entries.EntryError, match="overlaps"):
+        entries.lock(repo, a, T0)  # `first` has no audience, so it could still reach list-a
+    entries.abandon(repo, first, "Superseded by a split by audience.", ts(1))
+    entries.lock(repo, a, ts(1))
+    entries.lock(repo, b, ts(1))
+    # Strategic decisions never clash.
+    strat = entries.plan(repo, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0)
+    entries.lock(repo, read_frontmatter(strat)[0]["id"], ts(1))
+    assert validate_repo(repo.root) == []
+
+
+def test_holdout_and_randomization_are_locked_into_the_design(repo: entries.ClientRepo) -> None:
+    rnd = {"unit": "account", "method": "hash", "seed": "s1"}
+    dec_id = _plan_exp(repo, "holdout", holdout_pct=10, randomization=rnd)
+    locked = entries.lock(repo, dec_id, T0)
+    assert locked["prereg"]["holdout_pct"] == 10
+    assert locked["prereg"]["randomization"] == rnd
+    tampered = dict(locked, prereg={**locked["prereg"], "holdout_pct": 20})
+    assert any("prereg_hash mismatch" in e for e in prereg.verify(tampered))
+    with pytest.raises(entries.EntryError, match="seed is required"):
+        _plan_exp(repo, "no-seed", randomization={"unit": "contact", "method": "hash"})
+    for bad in ({"holdout_pct": 60}, {"randomization": {"unit": "household", "method": "manual"}}):
+        d = dict(locked, status="planned", prereg={**locked["prereg"], **bad, "locked_at": None, "prereg_hash": None})
+        with pytest.raises(entries.EntryError):
+            repo.save_decision(repo.root / "decisions" / "bad.md", d, "")
+    strat = {"type": "strategy", "prereg": {"hypothesis": "Move to mid-market.", "holdout_pct": 5}}
+    assert any("experiment fields" in e for e in prereg.check_design(strat))
+
+
+def test_cli_plan_takes_holdout_and_randomization(client_repo: Path) -> None:
+    code, out = _cli(
+        client_repo,
+        "plan", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
+        "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.question",
+        "--audience", "q4-list", "--holdout-pct", "5",
+        "--randomization-unit", "contact", "--randomization-method", "sending_tool",
+    )  # fmt: skip
+    assert code == 0
+    pre = read_frontmatter(client_repo / out["path"])[0]["prereg"]
+    assert pre["audience"] == "q4-list"
+    assert pre["holdout_pct"] == 5
+    assert pre["randomization"] == {"unit": "contact", "method": "sending_tool"}
+
+
+def test_same_accounts_can_be_reused_after_an_experiment_ends(
+    repo: entries.ClientRepo, run_experiment: RunExperiment
+) -> None:
+    # Only experiments running at the same time clash; earlier ones and their results stay as they are.
+    done_id, done = run_experiment()
+    later = _plan_exp(repo, "follow-up")
+    entries.lock(repo, later, ts(9))
+    assert repo.decision(done_id)[1] == done
+    assert validate_repo(repo.root) == []
+
+
+def test_audience_names_match_ignoring_case_and_spaces(repo: entries.ClientRepo) -> None:
+    entries.lock(repo, _plan_exp(repo, "first", audience="Q4-List"), T0)
+    with pytest.raises(entries.EntryError, match="overlaps"):
+        entries.lock(repo, _plan_exp(repo, "second", audience=" q4-list "), T0)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "msg"),
+    [
+        ({"randomization": {"seed": "s1"}}, "need both --randomization-unit and --randomization-method"),
+        ({"randomization": {"method": "hash", "seed": "s1"}}, "need both"),
+        ({"holdout_pct": 0}, "more than 0 and at most 50"),
+        ({"holdout_pct": 60}, "more than 0 and at most 50"),
+    ],
+)
+def test_plan_rejects_partial_randomization_and_bad_holdout(repo: entries.ClientRepo, kwargs: dict, msg: str) -> None:
+    with pytest.raises(entries.EntryError, match=msg):
+        _plan_exp(repo, "bad", **kwargs)
+
+
+def test_validation_flags_overlapping_experiments_set_running_by_hand(repo: entries.ClientRepo) -> None:
+    entries.lock(repo, _plan_exp(repo, "first"), T0)
+    second = _plan_exp(repo, "second")
+    path, d, body = repo.decision(second)
+    write_frontmatter(path, prereg.lock(d, T0), body)  # skips the lock-time check
+    assert any("overlapping experiment" in i.message for i in validate_repo(repo.root))

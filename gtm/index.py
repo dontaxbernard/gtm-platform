@@ -184,7 +184,7 @@ def build_client_index(root: Path) -> dict[str, Any]:
                         "pattern_keys": (fm.get("why_it_won") or {}).get("pattern_keys") or [],
                     }
                 )
-            elif top == "anti-patterns":
+            else:  # anti-patterns
                 entries["anti_patterns"].append(
                     {
                         "id": fm.get("id"),
@@ -262,7 +262,7 @@ def build_shared_index(root: Path) -> dict[str, Any]:
             continue
         if top in key_for:
             entries[key_for[top]].append(_lesson_entry(root, path, fm))
-        elif top == "frameworks":
+        else:  # frameworks
             entries["frameworks"].append({"id": fm.get("id"), "path": rel, "title": fm.get("title")})
     digest_files = [*([version_file] if version_file.is_file() else []), *files]
     return {

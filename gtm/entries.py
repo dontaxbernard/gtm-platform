@@ -27,7 +27,6 @@ from gtm.util import (
     SCHEMA_VERSION,
     FrontmatterError,
     fmt_ts,
-    is_slug,
     override_clock,
     rand4,
     read_frontmatter,
@@ -91,9 +90,10 @@ class ClientRepo:
         return found
 
     def check_slug(self, slug: str) -> str:
-        slug = slugify(slug)
-        if not is_slug(slug):
-            raise EntryError(f"invalid slug '{slug}'")
+        try:
+            slug = slugify(slug)
+        except ValueError as exc:
+            raise EntryError(f"invalid slug '{slug}': {exc}") from exc
         hits = anonymize.find_identifiers(slug, self.terms)
         if hits:
             raise EntryError(f"slug contains a client identifier ('{hits[0].match}'); entry ids must not")
@@ -173,6 +173,9 @@ def plan(
     pattern_keys: Sequence[str] = (),
     lessons_applied: Sequence[str] = (),
     rationale: str = "",
+    audience: str | None = None,
+    holdout_pct: float | None = None,
+    randomization: Mapping[str, str] | None = None,
     now: datetime | None = None,
 ) -> Path:
     """Pre-register a decision (status: planned)."""
@@ -192,6 +195,19 @@ def plan(
         p["arms"] = [dict(a) for a in arms]
         p["min_delivered_per_arm"] = int(min_delivered_per_arm or th["medium"]["min_delivered_per_arm"])
         p["min_days"] = int(min_days or th["min_days"])
+        rnd = dict(randomization or {})
+        if rnd and not (rnd.get("unit") and rnd.get("method")):
+            raise EntryError(
+                "--seed and the randomization flags need both --randomization-unit and --randomization-method"
+            )
+        if holdout_pct is not None and not 0 < holdout_pct <= 50:
+            raise EntryError("--holdout-pct must be more than 0 and at most 50 (leave it out for no holdout)")
+        extra = {
+            "audience": (audience or "").strip(),
+            "holdout_pct": holdout_pct,
+            "randomization": dict(randomization or {}),
+        }
+        p.update({k: v for k, v in extra.items() if v})
     seg = {k: v for k, v in (segment or {}).items() if v not in (None, "", [])}
     if not seg:
         cs = repo.client.get("segment") or {}
@@ -242,6 +258,21 @@ def plan(
 def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
     """Lock the pre-registration at launch (status: running)."""
     path, d, body = repo.decision(decision_id)
+    if prereg.is_experiment(d) and d.get("status") == "planned":
+        clash = sorted(
+            other_id
+            for other_id, (_, other, _) in repo.decisions().items()
+            if other_id != decision_id
+            and other.get("status") == "running"
+            and prereg.is_experiment(other)
+            and prereg.overlaps(d, other)
+        )
+        if clash:
+            raise EntryError(
+                f"overlaps running experiment(s) {', '.join(clash)}: they could reach the same contacts. "
+                "Narrow the segment (an experiment planned without --segment covers the company's whole segment), "
+                "give each a different --audience, or conclude or abandon the other first"
+            )
     try:
         locked = prereg.lock(d, now or utcnow(), repo.config)
     except prereg.PreregError as exc:
@@ -507,6 +538,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pattern-key", action="append", default=[])
     p.add_argument("--lesson", action="append", default=[], help="shared lesson id applied in the design")
     p.add_argument("--rationale", default="")
+    p.add_argument(
+        "--audience",
+        help="name of the list in the sending tool; two different names count as no shared contacts, "
+        "so only use them for lists that really don't overlap",
+    )
+    p.add_argument("--holdout-pct", type=float, help="percent of the audience held back and sent nothing (max 50)")
+    p.add_argument("--randomization-unit", choices=("contact", "account"))
+    p.add_argument("--randomization-method", choices=("sending_tool", "hash", "manual"))
+    p.add_argument("--seed", help="seed for a hash split, so it can be rebuilt")
 
     for name, helptext in (
         ("lock", "lock the pre-registration at launch"),
@@ -576,6 +616,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 pattern_keys=args.pattern_key,
                 lessons_applied=args.lesson,
                 rationale=args.rationale,
+                audience=args.audience,
+                holdout_pct=args.holdout_pct,
+                randomization={
+                    k: v
+                    for k, v in (
+                        ("unit", args.randomization_unit),
+                        ("method", args.randomization_method),
+                        ("seed", args.seed),
+                    )
+                    if v
+                },
                 now=now,
             )
             out = {"path": path.relative_to(repo.root).as_posix(), "id": read_frontmatter(path)[0]["id"]}

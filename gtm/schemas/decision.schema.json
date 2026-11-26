@@ -184,6 +184,44 @@
             }
           }
         },
+        "audience": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the list in the sending tool. The operator vouches that differently named lists share no contacts; names are compared ignoring case and spaces at the ends."
+        },
+        "holdout_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 50,
+          "description": "Percent of the audience held back and sent nothing, to measure the lift of the whole campaign."
+        },
+        "randomization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "method"
+          ],
+          "properties": {
+            "unit": {
+              "enum": [
+                "contact",
+                "account"
+              ]
+            },
+            "method": {
+              "enum": [
+                "sending_tool",
+                "hash",
+                "manual"
+              ]
+            },
+            "seed": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
         "pattern_keys": {
           "type": "array",
           "items": {

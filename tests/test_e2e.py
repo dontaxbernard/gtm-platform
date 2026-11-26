@@ -306,6 +306,10 @@ def test_04_no_peeking_except_a_guardrail_breach_loss(home: Path) -> None:
     proc = script("new_entry.py", "--root", ws, "--now", at(3).strftime("%Y-%m-%dT%H:%M:%SZ"), "conclude", early)
     assert proc.returncode == 1 and "peeking" in proc.stderr, proc.stderr
     assert decision(ws, early)[1]["status"] == "running"
+    # Two overlapping experiments may not run at once, so end the first before the next.
+    stamp = at(3).strftime("%Y-%m-%dT%H:%M:%SZ")
+    proc = script("new_entry.py", "--root", ws, "--now", stamp, "abandon", early, "--reason", "Peeking check done.")
+    assert proc.returncode == 0, proc.stderr
 
     breach = experiment(
         ws, ((200, 2), (200, 3)), slug="spam-breach", days=2, conclude=False, extra={"B": {"spam_complaints": 2}}

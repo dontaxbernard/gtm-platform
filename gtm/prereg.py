@@ -9,7 +9,7 @@ from typing import Any
 
 from gtm import stats
 from gtm.config import DEFAULT_CONFIG
-from gtm.util import fmt_ts, parse_ts, sha256_obj
+from gtm.util import fmt_ts, parse_ts, segments_overlap, sha256_obj
 
 HASH_EXCLUDED = ("locked_at", "prereg_hash")
 REQUIRED_FIELDS = ("hypothesis", "primary_metric", "arms", "min_delivered_per_arm", "min_days")
@@ -23,7 +23,16 @@ class PreregError(ValueError):
 
 HASHED_DECISION_FIELDS = ("type", "channel")
 # Fields only an experiment's design may carry; on any other type they mean the type was changed.
-EXPERIMENT_ONLY_FIELDS = ("arms", "primary_metric", "secondary_metrics", "min_delivered_per_arm", "min_days")
+EXPERIMENT_ONLY_FIELDS = (
+    "arms",
+    "primary_metric",
+    "secondary_metrics",
+    "min_delivered_per_arm",
+    "min_days",
+    "audience",
+    "holdout_pct",
+    "randomization",
+)
 
 
 HASH_V2_PREFIX = "v2:"
@@ -109,6 +118,9 @@ def check_design(decision: Mapping[str, Any]) -> list[str]:
     for sec in prereg.get("secondary_metrics") or []:
         if sec not in stats.METRICS:
             errors.append(f"prereg.secondary_metrics '{sec}' is not in the measurement standard")
+    rnd = prereg.get("randomization") or {}
+    if rnd.get("method") == "hash" and not rnd.get("seed"):
+        errors.append("prereg.randomization.seed is required when the method is 'hash', so the split is on record")
     arms = prereg.get("arms") or []
     if arms:
         ids = [a.get("id") for a in arms if isinstance(a, Mapping)]
@@ -157,6 +169,17 @@ def lock(
     out["status"] = "running"
     out["started"] = now.date().isoformat()
     return out
+
+
+def overlaps(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """True if two experiments could reach the same contacts: their segments overlap and they do not
+    name two different audiences (the operator vouches that differently named lists share no contacts).
+    Any channel counts, since the same contact can get both."""
+    pa, pb = a.get("prereg") or {}, b.get("prereg") or {}
+    aa, ab = (str(p.get("audience") or "").strip().casefold() for p in (pa, pb))
+    if aa and ab and aa != ab:
+        return False
+    return segments_overlap(pa.get("segment"), pb.get("segment"))
 
 
 def verify(decision: Mapping[str, Any]) -> list[str]:

@@ -55,9 +55,13 @@ class _Ctx:
         self.display_root = display_root
         self.denylist = denylist
         self.issues: list[Issue] = []
-        self.config = load_config(root)
-        self.banned = compliance.load_banned(root)
-        self.taxonomy = compliance.load_taxonomy_keys(root)
+        try:
+            self.config = load_config(root)
+            self.banned = compliance.load_banned(root)
+            self.taxonomy = compliance.load_taxonomy_keys(root)
+        except ValueError as exc:  # report a corrupt config or taxonomy instead of crashing
+            self.add(root, "parse", f"config or taxonomy is not valid JSON: {exc}")
+            self.config, self.banned, self.taxonomy = load_config(None), compliance.load_banned(None), None
 
     def rel(self, path: Path) -> str:
         try:
@@ -200,10 +204,9 @@ def _check_playbook(
                 ref = variant.get("body_template_ref")
                 if ref and not (ctx.root / ref).is_file():
                     ctx.add(path, "reference", f"body_template_ref '{ref}' does not exist")
-        if decisions is not None:
-            for ref in (pb.get("source") or {}).get("decision_refs") or []:
-                if ref not in decisions:
-                    ctx.add(path, "reference", f"source.decision_refs '{ref}' does not exist")
+        for ref in (pb.get("source") or {}).get("decision_refs") or []:
+            if ref not in (decisions or {}):
+                ctx.add(path, "reference", f"source.decision_refs '{ref}' does not exist")
     elif "{{" not in canonical_json(pb):
         ctx.add(path, "anonymize", "shared playbook text must be generalized with {{placeholders}}")
     return pb
@@ -435,6 +438,11 @@ def validate_client(ctx: _Ctx) -> None:
             decisions[d["id"]] = d
         _check_decision(ctx, path, d, snaps, own_terms)
     _check_unique_ids(ctx, loaded)
+    running = [(p, d) for p, d in loaded if d.get("status") == "running" and prereg.is_experiment(d)]
+    for i, (path, d) in enumerate(running):
+        for _, other in running[i + 1 :]:
+            if prereg.overlaps(d, other):
+                ctx.add(path, "prereg", f"runs at the same time as overlapping experiment {other.get('id')}")
 
     entries: list[tuple[Path, dict[str, Any]]] = []
     for sub, checker in (("winners", _check_winner), ("anti-patterns", _check_client_anti_pattern)):

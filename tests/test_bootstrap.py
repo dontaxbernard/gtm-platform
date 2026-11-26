@@ -473,3 +473,82 @@ def test_declare_tools(tmp_path: Path) -> None:
         bootstrap.declare_tools(tmp_path, ["a"], [])
     assert bootstrap.main(["tools", str(ws), "--metrics-tool", "report_v2"]) == 0
     assert "report_v2" in json.loads((ws / "client.json").read_text())["connectors"]["sending"]["metrics_tools"]
+
+
+def test_offboard_without_git_or_local_state(tmp_path: Path) -> None:
+    review = bootstrap.create_review(tmp_path / "plain")
+    bootstrap.create_shared(review / "shared")
+    bootstrap.register(review, doc("ledgerly"), repo="example-org/gtm-client-ledgerly", salt=SALT)
+    data = tmp_path / "plugin-data"
+    (data / "audit").mkdir(parents=True)
+    (data / "ref-salt").write_text("local-install-salt\n")  # refs known, but no state files to delete
+    (data / "audit" / "2026-12.jsonl").write_text('not json\n{"client_ref": "c-99999999"}\n')
+    receipt = offboard.offboard_company(review, "ledgerly", plugin_data=data, today=TODAY)
+    assert receipt["audit_lines_removed"] == 0 and receipt["plugin_state_files_removed"] == 0
+    assert (data / "audit" / "2026-12.jsonl").read_text().startswith("not json")
+    assert offboard._local_refs(tmp_path / "no-salt-here", "ledgerly") == set()
+
+
+def test_released_with_a_missing_tag_and_a_pushed_workspace(home: Path, tmp_path: Path) -> None:
+    shared = home / "shared"
+    _seed_lessons(home)
+    git(shared, "tag", "-d", "v1.1.0")
+    assert offboard._released_with(shared, ref("ledgerly")) is True
+    ws = home / "clients" / "gtm-client-ledgerly"
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote.git")], check=True)
+    git(ws, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    git(ws, "push", "-q", "-u", "origin", "main")
+    assert offboard.workspace_warnings(ws) == []
+
+
+def test_bootstrap_edge_cases(tmp_path: Path) -> None:
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    assert bootstrap.latest_tag(loose) is None
+    (loose / "a.txt").write_text("a")
+    bootstrap.init_repo(loose, "first", hooks=False)
+    assert bootstrap.commit_all(loose, "nothing new") is False
+    d = bootstrap.client_document(
+        "acme-co", "Acme Co", secret_ref="keychain:gtm-sending-acme-co", owners=["@alex"], offer_type="audit",
+        domains=["acme.test"], verticals=["fintech"],
+    )  # fmt: skip
+    assert d["offer_type"] == "audit"
+    del d["connectors"]["sending"]["secret_ref"]
+    review = bootstrap.create_review(tmp_path / "r")
+    assert "secret_ref" not in bootstrap.register(review, d, repo="example-org/gtm-client-acme-co", salt=SALT)
+    with pytest.raises(bootstrap.BootstrapError, match="invalid header"):
+        bootstrap.mcp_config("https://mcp.example.test/x", header="bad header")
+    with pytest.raises(bootstrap.BootstrapError, match="invalid auth scheme"):
+        bootstrap.mcp_config("https://mcp.example.test/x", scheme="two words")
+
+
+def test_shared_copy_refreshes_and_refuses(tmp_path: Path) -> None:
+    plain = bootstrap.create_shared(tmp_path / "plain-shared")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "shared").mkdir()
+    (ws / "shared" / "stale.md").write_text("old")
+    bootstrap.install_shared_copy(ws, plain)
+    assert not (ws / "shared" / "stale.md").exists()
+    tagged = bootstrap.create_shared(tmp_path / "git-shared", use_git=True)
+    with pytest.raises(bootstrap.BootstrapError, match="not a git clone"):
+        bootstrap.install_shared_copy(ws, tagged)
+
+
+def test_declare_tools_without_metrics_and_on_a_bad_client_json(home: Path) -> None:
+    ws = home / "clients" / "gtm-client-ledgerly"
+    assert bootstrap.declare_tools(ws, ["list_campaigns"], [])["metrics_tools"] == []
+    doc = json.loads((ws / "client.json").read_text())
+    doc["status"] = "not-a-status"
+    (ws / "client.json").write_text(json.dumps(doc))
+    with pytest.raises(bootstrap.BootstrapError):
+        bootstrap.declare_tools(ws, ["list_campaigns"], [])
+
+
+def test_cli_client_without_a_registry(tmp_path: Path) -> None:
+    shared = bootstrap.create_shared(tmp_path / "s")
+    args = ["client", str(tmp_path / "ws"), "--id", "acme-co", "--name", "Acme Co", "--owner", "@alex",
+            "--secret-ref", "keychain:gtm-sending-acme-co", "--domain", "acme.test", "--vertical", "fintech",
+            "--shared", str(shared),
+            "--registry", str(tmp_path / "missing.json")]  # fmt: skip
+    assert bootstrap.main(args) == 0
