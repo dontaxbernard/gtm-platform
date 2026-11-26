@@ -28,7 +28,7 @@ The guard never guesses what a tool does from its name.
 
 ## How this company's numbers are read
 
-Numbers never pass through you. When a tool declared in `connectors.sending.metrics_tools` returns, the capture hook saves the response exactly as returned, outside the workspace, and tells you its pull id. The importer reads only those captures. Never try to write, copy or move captures, and never retype numbers into a file. Running a program you wrote in the workspace needs the operator's approval, so don't work around the importer that way.
+Numbers never pass through you. When a tool declared in `connectors.sending.metrics_tools` returns, the capture hook saves the response exactly as returned, outside the workspace, and tells you its pull id. The importer reads only those captures. Never try to write, copy or move captures, and never retype numbers into a file. Running any program other than the platform's own scripts needs the operator's approval, so don't work around the importer that way.
 
 `connectors/sending.json` (the adapter) says where each counter lives in this tool's output: a field, a sum of fields, a table of reply labels sorted into counted and ignored, or contacted minus bounces. It's versioned, and every snapshot records the version and a hash of the mapping it was read with. A new workspace starts with the identity adapter, which expects each counter under its own name. The syntax, a glossary and a worked example are in the platform's `docs/SENDING_ADAPTER.md`.
 

@@ -100,4 +100,4 @@ Other counters can legitimately go down between pulls: late bounces lower `deliv
 
 ## What this does and doesn't prove
 
-A snapshot from the sending tool records the hash of every report it was read from and the hash of the mapping. Claude's file tools and ordinary shell commands can't write a capture, and running a program Claude wrote in the workspace needs your approval. That protects the numbers from transcription mistakes and from instructions hidden in tool output. It is not a sandbox: you, or a program you approve, can still write anything on your own computer.
+A snapshot from the sending tool records the hash of every report it was read from and the hash of the mapping. Claude's file tools and ordinary shell commands can't write a capture. Running any program other than the platform's own scripts (a file in the workspace, a module, or code typed into the command) needs your approval. That protects the numbers from transcription mistakes and from instructions hidden in tool output. It is not a sandbox: you, or a program you approve, can still write anything on your own computer.

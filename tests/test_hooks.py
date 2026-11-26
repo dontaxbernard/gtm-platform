@@ -596,10 +596,20 @@ def test_programs_written_into_the_workspace_ask(client_ws: Path, review_ws: Pat
     for cmd in ("python3 stage/w.py", "bash stage/run.sh", "./stage/run.sh", "cd stage && python3 w.py"):
         assert decide(client_ws, "Bash", {"command": cmd}) == ("ask", "G8"), cmd
     assert decide(client_ws, "Bash", {"command": f"python3 {REPO}/scripts/validate.py ."}) == ("pass", "-")
-    assert decide(client_ws, "Bash", {"command": "python3 -m gtm.connectors.sending metrics --pull x"}) == (
-        "pass",
-        "-",
-    )
+    assert decide(client_ws, "Bash", {"command": "python3 -m gtm.connectors.sending metrics --pull x"}) == ("ask", "G8")
+    for cmd in (
+        "cat > x.py <<'EOF'\nprint(1)\nEOF\npython3 x.py",  # written and run in one command
+        "python3 - <<'EOF'\nprint(1)\nEOF",
+        "node - < stage/w.py",
+        "python3",
+        "./not-yet-there.sh",
+    ):
+        assert decide(client_ws, "Bash", {"command": cmd})[0] == "ask", cmd
+    assert decide(client_ws, "Bash", {"command": "python3 --version"}) == ("pass", "-")
+    for cmd in ("cd; cd .config/gtm; cd pulls; echo x > a.json", "cd ~ && ls", "cd - && ls", "pushd /tmp", "popd"):
+        assert decide(client_ws, "Bash", {"command": cmd})[0] == "deny", cmd
+    use(review_ws)
+    assert decide(review_ws, "Bash", {"command": "python3 stage/w.py"})[0] == "deny"
 
 
 @pytest.mark.parametrize(

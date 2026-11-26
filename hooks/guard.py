@@ -452,21 +452,32 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             if nested:
                 asks.append(nested)
 
-        # Programs written into the workspace: the guard can't see what they do (D24).
+        # Leaving the workspace without a path the guard can follow (D24).
+        if (name == "cd" and (not args or args[0] in {"~", "-"})) or name in {"pushd", "popd"}:
+            return Decision(
+                DENY, "G8", f"'{' '.join([name, *args[:1]])}' leaves the workspace; cd to a path inside it."
+            )
+
+        # Programs the guard can't read: only the plugin's own scripts run unprompted (D24).
         if ctx.mode in {common.MODE_CLIENT, common.MODE_REVIEW}:
             first = words[0] if words else ""
-            script = first if "/" in first else next((a for a in args if not a.startswith("-")), "")
-            if ("/" in first or INTERPRETERS.match(name)) and script and not {"-c", "-e", "--eval", "-m"} & set(args):
-                path = common.canon(os.path.expandvars(script), seg.base)
-                if ctx.rel(path) is not None and os.path.isfile(path):
-                    asks.append(
-                        Decision(
-                            DENY if review else ASK,
-                            "G8",
-                            f"This runs a program from the workspace ({ctx.rel(path)}); the guard can't inspect "
-                            "what it does. Confirm with the operator.",
-                        )
-                    )
+            inline = bool({"-c", "-e", "--eval", "-p"} & set(args))
+            info_only = bool(args) and all(a in {"--version", "-V", "--help", "-h"} for a in args)
+            reason = ""
+            if INTERPRETERS.match(name) and not inline and not info_only:
+                script = next((a for a in args if not a.startswith("-")), "")
+                if "-m" in args or not script:
+                    reason = "runs code the guard can't read (a module or code from standard input)"
+                else:
+                    path = common.canon(os.path.expandvars(script), seg.base)
+                    if not common.is_within(path, ctx.plugin_root):
+                        reason = f"runs a program that isn't one of the platform's scripts ({script})"
+            elif "/" in first and not INTERPRETERS.match(name):
+                path = common.canon(os.path.expandvars(first), seg.base)
+                if ctx.rel(path) is not None:
+                    reason = f"runs a program from the workspace ({ctx.rel(path)})"
+            if reason:
+                asks.append(Decision(DENY if review else ASK, "G8", f"This {reason}. Confirm with the operator."))
 
         # Inline interpreters that write files.
         if name.startswith(("python", "node", "ruby", "perl", "deno", "bun")) and any(
