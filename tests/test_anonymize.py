@@ -81,8 +81,8 @@ def test_find_pii(text: str, kinds: list[str]) -> None:
         ("Xk9fQ2mZ7rTq4LpW8nVb3HsJ6dYc1Ga5", True),
         ("a" * 64, False),
         ("0f" * 32, False),  # sha256 hex
-        ("snap-20261121T2104Z-sending-cmp7f3a", False),
-        ("snapshots/2026-11-21T2104Z-sending-cmp7f3a", False),
+        ("snap-20261121T2104Z-sending-camp7f3", False),
+        ("snapshots/2026-11-21T2104Z-sending-camp7f3", False),
         ("les-20261010-trigger-event-angle-q7d1", False),
         ("short", False),
         ("alllowercaseandlongbutnodigits", False),
@@ -108,7 +108,7 @@ def test_find_secrets_dedupes_known_patterns() -> None:
     [
         ("op://GTM/acme-sending/credential", True),
         ("vault:secret/gtm/acme", True),
-        ("env:SENDING_API_KEY", True),
+        ("env:GTM_SENDING_KEY", True),
         ("env:lowercase", False),
         ("Xk9fQ2mZ7rTq4LpW8nVb3HsJ6dYc1Ga5", False),
         ("op://GTM/Xk9fQ2mZ7rTq4LpW8nVb3HsJ6dYc1Ga5", False),
@@ -127,7 +127,7 @@ def _client_playbook() -> dict:
         "status": "active",
         "channel": "email",
         "connector_version": "1.0.0",
-        "source": {"campaign_ref": "cmp-7f3a91c2", "decision_refs": ["dec-20261104-question-subjects-k2p9"]},
+        "source": {"campaign_ref": "camp-7f3a91c2", "decision_refs": ["dec-20261104-question-subjects-k2p9"]},
         "applies_to": {"verticals": ["fintech"]},
         "pattern_keys": ["angle.trigger_event"],
         "sequence": [
@@ -138,7 +138,7 @@ def _client_playbook() -> dict:
         "deliverability": {"daily_cap_per_inbox": 30, "tracking": {"opens": True, "links": False}},
         "compliance": {"opt_out_mechanism": True, "physical_address": True, "suppression_honored": True,
                        "tracking": {"opens": True, "links": False}},
-        "performance_refs": ["snap-20261121T2104Z-sending-cmp7f3a"],
+        "performance_refs": ["snap-20261121T2104Z-sending-camp7f3"],
         "created": "2026-11-21",
         "updated": "2026-11-21",
     }  # fmt: skip

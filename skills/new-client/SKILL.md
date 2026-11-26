@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # /gtm:new-client
 
-`gtm onboard <client-id>` has already done the mechanics: the company's Sending key is in the operator's keychain, the workspace exists with `client.json` (`status: active`), the company is in the operator's registry with lesson sharing off unless they opted in, and `shared/` holds a local copy of the shared brain. It offers to open this interview at the end; the operator can also run it later from the workspace. In this platform a "client" is the company the operator works at.
+`gtm onboard <client-id>` has already done the mechanics: the company's sending-tool key is in the operator's keychain, the workspace exists with `client.json` (`status: active`), the company is in the operator's registry with lesson sharing off unless they opted in, and `shared/` holds a local copy of the shared brain. It offers to open this interview at the end; the operator can also run it later from the workspace. In this platform a "client" is the company the operator works at.
 
 If `client.json` is missing, stop and tell the operator to run `gtm onboard <client-id>` in a terminal.
 

@@ -14,7 +14,7 @@ TODO
 
 TODO
 
-## Pulling Sending snapshots
+## Pulling metric snapshots
 
 TODO
 

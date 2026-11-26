@@ -177,7 +177,7 @@ def test_guardrail_breach_on_control_only_cannot_conclude_early(run_experiment: 
         repo.root,
         {"a": arm_counts(200, 2, spam_complaints=2), "b": arm_counts(200, 3)},
         ts(2, T0),
-        campaign_ref="cmp-ctrl",
+        campaign_ref="camp-ctrl",
     )
     entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
     with pytest.raises(entries.EntryError, match="only allowed as a loss"):
@@ -214,7 +214,7 @@ def test_attach_snapshot_errors(run_experiment: RunExperiment, repo: entries.Cli
         entries.attach_snapshot(repo, dec_id, {"A": (snap_id, "missing")})
     entries.conclude(repo, dec_id, ts(8))
     with pytest.raises(entries.EntryError, match="running"):
-        entries.attach_snapshot(repo, dec_id, {"A": (snap_id, "step1-varA")})
+        entries.attach_snapshot(repo, dec_id, {"A": (snap_id, "arm-a")})
 
 
 def test_attach_rejects_tampered_snapshot(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
@@ -224,7 +224,7 @@ def test_attach_rejects_tampered_snapshot(run_experiment: RunExperiment, repo: e
     data["arms"][1]["positive_replies"] = 99
     snap_path.write_text(json.dumps(data))
     with pytest.raises(entries.EntryError, match="sha256 mismatch"):
-        entries.attach_snapshot(repo, dec_id, {"A": (data["id"], "step1-varA")})
+        entries.attach_snapshot(repo, dec_id, {"A": (data["id"], "arm-a")})
 
 
 def test_manual_provenance_caps_and_verification(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:

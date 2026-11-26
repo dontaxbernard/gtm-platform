@@ -23,7 +23,7 @@ EXPECTED = {
     "crystallize",
     "experiment",
     "friday-review",
-    "sending",
+    "sending-tool",
     "new-client",
     "offboard-client",
     "shared-brain",

@@ -94,7 +94,7 @@ def snapshot_id(pulled_at: datetime, source: str, campaign_ref: str) -> str:
 
 
 def snapshot_filename(snap_id: str) -> str:
-    # snap-20261121T2104Z-sending-cmp7f3a -> 2026-11-21T2104Z-sending-cmp7f3a.json
+    # snap-20261121T2104Z-sending-camp7f3 -> 2026-11-21T2104Z-sending-camp7f3.json
     body = snap_id.removeprefix("snap-")
     return f"{body[0:4]}-{body[4:6]}-{body[6:8]}{body[8:]}.json"
 

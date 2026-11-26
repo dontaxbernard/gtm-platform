@@ -11,7 +11,7 @@ The salt that turns company ids into anonymous `client_ref` hashes is stored in 
 
 Everyday commands, from anywhere:
 ```
-gtm onboard <company-id>   # new company: store its Sending key, create its workspace, register it
+gtm onboard <company-id>   # new company: store its sending-tool key, create its workspace, register it
 gtm start <company-id>     # work in that company's workspace
 gtm offboard <company-id>  # leaving: withdraw its lessons, delete its key and local data, print a receipt
 ```

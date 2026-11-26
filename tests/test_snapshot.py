@@ -23,8 +23,8 @@ def norm(raw: dict | None = None, **kw: object) -> dict:
 
 def test_normalize_keeps_only_whitelisted_aggregates() -> None:
     snap = norm()
-    assert snap["id"] == "snap-20261104T1700Z-sending-cmp7f3a"
-    assert snap["campaign_ref"] == "cmp-7f3a91c2"
+    assert snap["id"] == "snap-20261104T1700Z-sending-camp7f3"
+    assert snap["campaign_ref"] == "camp-7f3a91c2"
     text = json.dumps(snap)
     for leaked in (
         "prospect@example.com",
@@ -39,7 +39,7 @@ def test_normalize_keeps_only_whitelisted_aggregates() -> None:
         "unsubscribes",
     }  # fmt: skip
     assert provenance.verify_snapshot(snap) == []
-    assert snapshots.snapshot_filename(snap["id"]) == "2026-11-04T1700Z-sending-cmp7f3a.json"
+    assert snapshots.snapshot_filename(snap["id"]) == "2026-11-04T1700Z-sending-camp7f3.json"
 
 
 def test_numeric_coercion() -> None:
@@ -74,7 +74,7 @@ def test_numeric_coercion() -> None:
             "accepted",
         ),
         ({"arms": [{"arm_ref": "a"}]}, {}, "campaign_ref"),
-        (None, {"source": "Sending API"}, "lowercase slug"),
+        (None, {"source": "Sending Tool API"}, "lowercase slug"),
         (None, {"connector_version": "v1"}, "semver"),
         (None, {"pulled_by": "alex"}, "GitHub handle"),
     ],
@@ -103,8 +103,8 @@ def test_cli_stdin_and_file(
     )
     assert code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["id"] == "snap-20261121T2104Z-sending-cmp7f3a"
-    assert out["path"] == "snapshots/2026-11-21T2104Z-sending-cmp7f3a.json"
+    assert out["id"] == "snap-20261121T2104Z-sending-camp7f3"
+    assert out["path"] == "snapshots/2026-11-21T2104Z-sending-camp7f3.json"
     idx = read_json(client_repo / "index.json")
     assert idx["entries"]["snapshots"][0]["id"] == out["id"]
 

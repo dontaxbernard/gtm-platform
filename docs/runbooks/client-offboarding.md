@@ -29,7 +29,7 @@ What happens, in order:
 
 ## After
 
-1. Ask the company to revoke the Sending API key on its side.
+1. Ask the company to revoke the sending-tool API key on its side.
 2. Push your shared brain and `gtm-review` to your personal GitHub.
 3. Run `gtm sync <id>` in your other company workspaces to pick up the new shared-brain release.
 4. Share the receipt with your employer if they ask for it.

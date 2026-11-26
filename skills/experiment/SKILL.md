@@ -37,13 +37,13 @@ Lock when the campaign actually starts sending. Locking freezes the design with 
 ```bash
 $NE lock dec-20261104-question-subjects-k2p9
 ```
-Launching the campaign itself is an Sending write: the guard asks the operator, and you state client, campaign and effect first (`/gtm:sending`).
+Launching the campaign itself is a sending-tool write: the guard asks the operator, and you state client, campaign and effect first (`/gtm:sending-tool`).
 
 ### 3. Attach snapshots
-Pull metrics with `/gtm:sending` (it stores a hashed snapshot through `scripts/snapshot.py`), then map each arm to a snapshot arm:
+Pull metrics with `/gtm:sending-tool` (it stores a hashed snapshot through `scripts/snapshot.py`), then map each arm to a snapshot arm:
 ```bash
 $NE attach-snapshot dec-20261104-question-subjects-k2p9 \
-  --arm A=snap-20261121T2104Z-sending-cmp7f3a:step1-varA --arm B=snap-20261121T2104Z-sending-cmp7f3a:step1-varB
+  --arm A=snap-20261121T2104Z-sending-camp7f3:arm-a --arm B=snap-20261121T2104Z-sending-camp7f3:arm-b
 ```
 Re-attach newer snapshots as data accrues. Hand-entered numbers use `snapshot.py --source manual`; they cap confidence at `low` until a second person runs `$NE verify <id> --by @handle`.
 

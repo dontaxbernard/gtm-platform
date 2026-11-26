@@ -7,7 +7,7 @@
   "segment": { "verticals": ["healthtech"], "company_sizes": ["51-200"], "personas": ["VP Engineering"], "geos": ["US"] },
   "offer_type": "compliance-automation",
   "channels": ["email", "linkedin"],
-  "connectors": { "sending": { "secret_ref": "vault:secret/gtm/carewell/sending" } },
+  "connectors": { "sending": { "secret_ref": "vault:secret/gtm/carewell/sending", "read_tools": ["fetch_campaign_report", "campaign_metrics"] } },
   "owners": ["@riley-operator"],
   "data_retention_days": 730,
   "status": "active"

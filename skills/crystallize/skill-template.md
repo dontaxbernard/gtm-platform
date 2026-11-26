@@ -7,7 +7,7 @@ Copy into the draft and fill every `<…>`. Delete sections that don't apply.
 name: <kebab-case-name>
 description: <Use case first, one or two sentences: what it does and the outcome.>
 when_to_use: <The situations that should trigger it.>
-disable-model-invocation: true   # keep if any step writes to Sending, git remotes or shared state
+disable-model-invocation: true   # keep if any step writes to the sending tool, git remotes or shared state
 ---
 
 # /gtm:<name>   (client-local skills are invoked as /<name>)

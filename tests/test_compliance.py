@@ -69,7 +69,7 @@ def test_shared_playbook_passes() -> None:
             },
             "must not track opens or links",
         ),
-        ({"source": {"campaign_ref": "cmp-1"}}, "campaign_ref"),
+        ({"source": {"campaign_ref": "camp-1"}}, "campaign_ref"),
         ({"performance_refs": ["snap-1"]}, "performance_refs"),
         (
             {"sequence": [{"step": 1, "variants": [{"id": "A", "body_template_ref": "bodies/a.md"}]}]},
@@ -83,7 +83,7 @@ def test_shared_playbook_failures(over: dict[str, Any], msg: str) -> None:
 
 
 def test_client_playbook_rules() -> None:
-    client = pb(scope="client", source={"campaign_ref": "cmp-1"}, performance_refs=["snap-1"])
+    client = pb(scope="client", source={"campaign_ref": "camp-1"}, performance_refs=["snap-1"])
     client["compliance"]["tracking"] = {"opens": True, "links": True}
     client["deliverability"]["tracking"] = {"opens": True, "links": True}
     assert compliance.check_playbook_compliance(client) == []  # tracking allowed client-side

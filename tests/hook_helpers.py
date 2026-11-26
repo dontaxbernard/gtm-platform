@@ -91,7 +91,7 @@ def reindex(root: Path) -> None:
 
 
 def hook_env(project: Path, data: Path, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GTM_", "CLAUDE_", "SENDING_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GTM_", "CLAUDE_"))}
     env.pop("CI", None)
     env.pop("GITHUB_ACTIONS", None)
     env.update(

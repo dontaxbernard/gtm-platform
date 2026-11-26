@@ -395,7 +395,7 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"- Lessons and evidence: {lessons}",
         f"- Leak check: {scan}",
         f"- Local workspace: {workspace}",
-        f"- Sending API key: {KEY_STATUS_TEXT.get(r['sending_key'], r['sending_key'])}",
+        f"- Sending-tool API key: {KEY_STATUS_TEXT.get(r['sending_key'], r['sending_key'])}",
         f"- Local session state: {_count(r['plugin_state_files_removed'], 'file')} removed",
         "- Registry: marked inactive; the company's names stay on the blocklist so they can never be written "
         "into the shared brain",

@@ -458,7 +458,7 @@ def _parse_kv(text: str) -> tuple[str, str]:
 
 
 def _parse_attach(text: str) -> tuple[str, tuple[str, str]]:
-    # A=snap-...:step1-varA
+    # A=snap-...:arm-a
     arm, _, rest = text.partition("=")
     snap, _, ref = rest.partition(":")
     if not (arm and snap and ref):
