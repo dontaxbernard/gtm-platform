@@ -4,7 +4,7 @@
 The scheduled review in gtm-review is the primary trigger; this is a fallback reminder for
 operators. It exits immediately when ``stop_hook_active`` is true, in review or platform mode,
 or in a non-interactive session. Claude Code documents no headless signal for hooks (D7), so
-``GTM_HEADLESS=1`` (set by every workflow), ``CI`` and ``GITHUB_ACTIONS`` count as headless.
+``GTM_HEADLESS=1`` (for your own ``claude -p`` scripts), ``CI`` and ``GITHUB_ACTIONS`` count as headless.
 
 Otherwise, on the configured review day (or with ``GTM_FORCE_FRIDAY=1``) and at most once per
 ISO week per client, it returns ``additionalContext`` (D8) listing open experiments ready to

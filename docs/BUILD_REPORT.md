@@ -1,6 +1,19 @@
 # Build report
 
-This is the report the spec asks for at the end of the build (§13). It covers what was built, where the build differs from the spec and why, test coverage, the one-time setup checklist, and a walkthrough of your first company. The detail behind every point is in [IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md).
+This is the report the spec asks for at the end of the build. It covers what was built, how to set it up, a walkthrough of your first company, and, for reviewers, the acceptance tests, deviations from the spec and test coverage. The detail behind every point is in [IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md).
+
+> **Before you rely on it.** Everything below is tested on sample data. Two things have never run for real:
+> - **A live sending tool.** Campaign numbers have only come from test files. The first time you import numbers at a real company, check them against the tool's own report. A failed import there means that company's adapter needs a change, not the code ([SENDING_ADAPTER.md](SENDING_ADAPTER.md)).
+> - **A live Claude Code session with the plugin.** The plugin installs and lists all 8 skills and 4 hooks, but nobody has yet watched them load in a running session. The check is under acceptance test 15 below.
+
+## Words used here
+
+- **GTM**: go-to-market, meaning outbound sales and marketing.
+- **Shared brain**: your private library of anonymized lessons. Every company workspace reads a copy of it.
+- **Company workspace**: one employer's folder and repository, holding its experiments and numbers. It lives on that company's GitHub.
+- **Sending tool**: the product a company sends its outbound email with. **MCP** is how Claude Code connects to it.
+- **Pattern key**: a label for what an experiment changed, such as `subject_line.question`.
+- **Salt**: a random secret that turns each company's id into an anonymous code (`client_ref`), so the shared brain never names a company.
 
 ## What was built
 
@@ -17,9 +30,81 @@ A personal GTM engine that you take from employer to employer. Each company's da
 | Weekly loop | `gtm review` turns shared evidence into lessons on a branch for you to accept and release. Two jobs are automated: the learning loop (efficacy, retirements, review dates) and the Friday digest. Each run is one commit per repository, and `gtm undo` reverts it | `gtm/friday_prep.py`, `gtm/loop.py`, `gtm/review.py` |
 | Guides and runbooks | Security, architecture, operator, admin, RACI, a data page for employers, and runbooks for key leaks, cross-company leaks, bad lessons, connector outages and offboarding | `docs/` |
 
-Nothing sends, launches, uploads leads or handles replies by itself. Every change to a campaign asks you first.
+What runs without you: nothing sends, launches, uploads leads or handles replies, and every change to a campaign asks you first. The weekly learning loop does change your shared brain on its own. It retires a lesson that is hurting results, or one that a single strong result contradicts, and releases that as a patch. `gtm undo` takes any run back.
 
-## Acceptance tests
+## One-time setup checklist
+
+1. **Install the tools**: Python 3.11 or later, git, and Claude Code 2.1.332 or later. Optional: `gh` (the GitHub CLI, which creates company repositories for you) and `op` (1Password).
+2. **Tell git who you are**, once per computer. Onboarding stops at its first commit without this:
+   ```
+   git config --global user.name "Your Name"
+   git config --global user.email "you@example.com"
+   ```
+3. **Get the platform and the CLI**:
+   ```
+   git clone https://github.com/dontaxbernard/gtm-platform.git ~/gtm/gtm-platform
+   ~/gtm/gtm-platform/cli/install.sh
+   ```
+   Make sure `~/.local/bin` is on your `PATH`: `gtm version` should print a version.
+4. **Install the plugin** in Claude Code, from that same folder: `/plugin marketplace add ~/gtm/gtm-platform`, then `/plugin install gtm@gtm-platform`.
+5. **Create your home and shared brain**: `gtm setup`. It stores the salt in your keychain. Copy it into your password manager now, because without it you can't anonymize new companies on a new computer:
+   - macOS: `security find-generic-password -a gtm -s gtm-ref-salt -w`
+   - Linux: `secret-tool lookup service gtm account gtm-ref-salt`
+6. **Back up your home and brain** (recommended). On github.com, create two empty **private** repositories, for example `gtm-review` and `gtm-shared-brain`. Then:
+   ```
+   git -C ~/gtm/gtm-review remote add origin https://github.com/<you>/gtm-review.git
+   git -C ~/gtm/gtm-review push -u origin main
+   git -C ~/gtm/gtm-review/shared remote add origin https://github.com/<you>/gtm-shared-brain.git
+   git -C ~/gtm/gtm-review/shared push -u origin main --tags
+   ```
+   The home never uploads the brain or any company's data.
+7. **Protect them** (optional). On each repository: Settings > Rules > Rulesets > New branch ruleset. Target the default branch, and turn on "Restrict deletions" and "Block force pushes". On `gtm-platform`, also turn on "Require a pull request before merging" and "Require status checks to pass". On a free GitHub plan, rules on private repositories aren't enforced; that needs GitHub Pro.
+8. **Secrets.** `GTM_BANNED_DIGESTS` on `gtm-platform` was added during the build, and Settings > Secrets and variables > Actions lists it. Add `ANTHROPIC_API_KEY` to the brain repository only if you want the optional weekly summary on GitHub: copy [templates/github/shared-brain-digest.yml](../templates/github/shared-brain-digest.yml) to `.github/workflows/` in the brain repository, and follow the steps at the top of that file.
+9. **Turn on the weekly jobs**: `gtm schedule`. They run every Friday, an hour before the review time in your brain's `config/gtm.json` (13:00 America/Los_Angeles unless you change it).
+
+Not needed for one person: a GitHub App, CODEOWNERS teams, or a 1Password vault (the keychain is the default). Managed settings are optional, for a laptop a company manages. Details: [ADMIN_GUIDE.md](ADMIN_GUIDE.md).
+
+## Your first company
+
+Say you join Acme, whose GitHub organization is `acme-inc`.
+
+1. **Check your own employment contract** for what you may take with you when you leave. Then hand Acme [YOUR_DATA.md](YOUR_DATA.md), and ask whether anonymized lessons may feed your shared brain. If in doubt, leave sharing off.
+2. **Find three things in their sending tool's API docs**: an API key (read access to campaigns and metrics is enough), its MCP address (`https://…`), and how it expects the key (usually `Authorization: Bearer`). If the tool has no MCP address, you can still run experiments: press Enter when onboarding asks for it, and type each campaign's numbers in by hand. Hand-typed numbers count as low confidence until a second person checks them.
+3. **Onboard**: `gtm onboard acme --github acme-inc`. It asks for the company's name and domains, whether sharing is allowed, the key (typed hidden) and the MCP address. It creates and pushes `acme-inc/gtm-client-acme` after you confirm, then offers a 10-minute setup interview that fills in the segment, ICP (ideal customer profile), offer and voice. If you skip it, run `/gtm:new-client` in your first session.
+4. **Start working**: `gtm start acme`. Claude Code opens in the workspace with the key loaded for that session only. The first time, it asks whether to trust the workspace's `sending` server.
+5. **Name the tools that only read.** In the session, type `/mcp` and choose `sending` to see its tools. Then, in a terminal, declare the ones that only list or report, and the one that returns a campaign's per-variant numbers:
+   ```
+   gtm connect acme --read-tool list_campaigns --metrics-tool <the campaign-report tool>
+   git -C ~/gtm/gtm-review/clients/gtm-client-acme push
+   ```
+   Until you do, every call to the sending tool asks you first.
+6. **Run an experiment**: `/gtm:experiment`. It pre-registers the test (the hypothesis, arms and metric are sealed at launch), imports the numbers once the test has run long enough, and concludes it. A winner needs a mechanism, a falsifier and a boundary.
+7. **Every Friday**: the automated jobs run first. Then `gtm review`, read the branch it prints, `gtm review --accept` and `gtm release`. Move each workspace to the new release, then commit and push it:
+   ```
+   gtm sync acme
+   git -C ~/gtm/gtm-review/clients/gtm-client-acme commit -am "Shared brain update"
+   git -C ~/gtm/gtm-review/clients/gtm-client-acme push
+   ```
+8. **When you leave**: `gtm offboard acme`. It withdraws Acme's evidence from your brain, deletes the key and your local copy, and prints a removal receipt. Ask Acme to revoke the key on their side.
+
+The day-to-day detail is in [GETTING_STARTED.md](GETTING_STARTED.md) and [OPERATOR_GUIDE.md](OPERATOR_GUIDE.md).
+
+## Left for you to decide
+
+- Whether the automated loop should push releases to your GitHub. Today nothing is pushed automatically.
+- Whether one company's high-confidence contradicting result should retire a lesson automatically (it does today, as the spec says), or only propose it for your review.
+- Refinements to how evidence is grouped: counting inconclusive results against a group, treating medium-confidence contradictions like high ones, and matching overlapping pattern-key sets.
+- A retention prune command for snapshots.
+- The leak checks catch company names, aliases, domains, emails and phone numbers. They can't recognize indirect clues, such as a company's exact volumes or a tool only one employer uses; reading each lesson before `gtm release` is the control for those.
+- From the Phase 8 security review: an OS sandbox and read limits for company sessions, WebFetch domain rules, a detector for names and reply text, and an evidence pack for employers.
+
+---
+
+## For reviewers
+
+### Acceptance tests
+
+`tests/test_e2e.py` starts from the shipped templates and runs the real scripts and hooks as subprocesses. Two steps are stubbed: sending-tool numbers are stored through the snapshot module instead of a live tool, and the review's AI step is a fixed function that writes the reviewer's text.
 
 | # | Test | Result | Where |
 |---|---|---|---|
@@ -28,20 +113,20 @@ Nothing sends, launches, uploads leads or handles replies by itself. Every chang
 | 3 | A changed result fails; manual numbers without a verifier are capped at low and can't become a winner | pass | `test_03` |
 | 4 | No conclusion before `min_days`; a day-2 guardrail breach concludes as a loss | pass | `test_04` |
 | 5 | 10 stats cases within ±0.01 of the closed form, plus the multivariate Bonferroni bar and zero-event arms | pass | `test_05`, `tests/test_stats.py` |
-| 6 | Every guard rule in each mode; bad input and internal errors deny | pass | `test_06` (one case per rule and mode), `tests/test_hooks.py` (full matrix) |
+| 6 | Every guard rule in each mode where it applies; bad input and internal errors deny | pass | `tests/test_hooks.py` (the full matrix); `test_06` runs a sample through the real hook |
 | 7 | A company alias in shared content: G7 deny and a leak-scan failure; `client_ref` needs the salt | pass | `test_07` |
 | 8 | A winner with a banned pattern key and a shared playbook without a compliance block are rejected | pass | `test_08` |
 | 9 | SessionStart in company, review, platform, missing-company, key-mismatch and stale-index cases, under 2,500 characters, from the index only | pass | `test_09` |
 | 10 | Workflow counter: 5 runs give one suggestion, a 6th none | pass | `test_10` |
 | 11 | Review nudge: once a week, never when `stop_hook_active`, headless or in review | pass | `test_11` |
-| 12 | Weekly verdicts: segment, universal, effect range over 5x, single company | pass, with one deviation (below) | `test_12` |
-| 13 | A lesson applied in 8 tests that loses is `hurting` and proposed for deprecation | pass | `test_13` |
+| 12 | Weekly verdicts: segment, universal, effect range over 5x (narrowed to the vertical that clears the bar), single company | pass, with one deviation (below) | `test_12` |
+| 13 | A lesson applied in 8 tests that loses is `hurting` and proposed for deprecation; the loop retires it and `undo` restores it | pass | `test_13` |
 | 14 | Release: version bump, CHANGELOG, tag, `released_in`; the workspace shows the new version | pass | `test_14` |
-| 15 | Plugin installs from the marketplace with 8 skills and 4 hooks | pass | evidence in [IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md#acceptance-test-15-evidence) |
+| 15 | Plugin installs from the marketplace with 8 skills and 4 hooks | partial: installed and listed, not yet watched in a live session | [IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md#acceptance-test-15-evidence) gives the one command that finishes it |
 
-## Deviations, and why
+### Deviations, and why
 
-The spec was written for an agency with admins, a central runner and a GitHub App. You decided on 2026-11-25 that this is a personal tool you take between employers (D16). Most deviations follow from that, or from what Claude Code actually supports.
+The spec was written for an agency with admins, a central runner and a GitHub App. On 2026-11-25 you decided this is a personal tool you take between employers (D16). Most deviations follow from that, or from what Claude Code actually supports.
 
 | Spec | Built | Why |
 |---|---|---|
@@ -59,47 +144,8 @@ The spec was written for an agency with admins, a central runner and a GitHub Ap
 
 The full table (D1 to D25 and spec gaps G-1 to G-5) is in [IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md).
 
-## Coverage
+### Coverage
 
-831 tests pass on Python 3.11, 3.12 and 3.13. Line and branch coverage is 94.25% over `gtm/` and `hooks/`, and CI fails below 90%. Every `gtm/` module is at 90% or above. The hooks read lower (82% to 96%) only because many of their tests run them as real subprocesses, which coverage doesn't count. Lint (ruff), formatting, type checks (mypy, with `--strict` on the hooks), the vendor-neutrality test and `claude plugin validate --strict` also pass.
+All tests pass on Python 3.11, 3.12 and 3.13. CI runs `pytest --cov=gtm --cov-fail-under=90`, which gives 96% line and branch coverage of `gtm/`, with every module at 90% or above. Adding `--cov=hooks` gives 94% over both. The hooks read lower (82% to 96%) because many of their tests run them as real subprocesses, which coverage doesn't count. Lint (ruff), formatting, type checks (mypy, with `--strict` on the hooks), the vendor-neutrality test and `claude plugin validate --strict` also pass.
 
-## One-time setup checklist
-
-Under D16 most of the spec's admin list doesn't apply. What remains:
-
-1. **Install the tools**: Python 3.11 or later, git, Claude Code 2.1.332 or later. Optional: `gh` (creates company repos for you) and `op` (1Password).
-2. **Clone the platform** to `~/gtm/gtm-platform`, run `cli/install.sh`, and make sure `~/.local/bin` is on your `PATH`.
-3. **Install the plugin** in Claude Code: `/plugin marketplace add ~/gtm/gtm-platform`, then `/plugin install gtm@gtm-platform`.
-4. **Create your home and brain**: `gtm setup`. Copy the salt it stores in your keychain (`gtm-ref-salt`) into your password manager.
-5. **Back them up** (recommended): create two private repositories on your personal GitHub, then push `~/gtm/gtm-review` and `~/gtm/gtm-review/shared`. Push the brain with `--tags` too.
-6. **Branch protection**: on each GitHub copy, block force pushes and deletions. On `gtm-platform`, also require a pull request and the CI checks.
-7. **Actions secrets**: `GTM_BANNED_DIGESTS` on `gtm-platform` is already set. `ANTHROPIC_API_KEY` on the brain repository only if you turn on the optional weekly digest workflow. `GTM_REF_SALT` and `CLIENT_DENYLIST` are deliberately not Actions secrets.
-8. **Not needed**: a GitHub App, CODEOWNERS teams (you're the only owner) and a 1Password vault (the keychain is the default). Managed settings are optional, for a company-managed laptop.
-9. **Turn on the weekly jobs**: `gtm schedule`.
-
-Details: [ADMIN_GUIDE.md](ADMIN_GUIDE.md).
-
-## Your first company
-
-Say you join Acme, whose GitHub organization is `acme-inc`.
-
-1. **Tell them how their data is handled.** Hand them [YOUR_DATA.md](YOUR_DATA.md), and ask whether anonymized lessons may feed your shared brain. If in doubt, leave sharing off.
-2. **Find three things in their sending tool's API docs**: an API key (read access to campaigns and metrics is enough), its MCP address (`https://…`), and how it expects the key (usually `Authorization: Bearer`).
-3. **Onboard**: `gtm onboard acme --github acme-inc`. It asks for the company's name and domains, whether sharing is allowed, the key (typed hidden) and the MCP address. Then it creates and pushes `acme-inc/gtm-client-acme` after you confirm.
-4. **Declare the tools**: `gtm connect acme --read-tool list_campaigns --metrics-tool <the campaign-report tool>`. Until you do, every call to the sending tool asks you.
-5. **Start working**: `gtm start acme`. Claude Code opens in the workspace with the key loaded for that session only. If you skipped the setup interview at onboarding, run `/gtm:new-client` to fill in the segment, ICP, offer and voice.
-6. **Run an experiment**: `/gtm:experiment` pre-registers it (the hypothesis, arms and metric are sealed at launch), imports the campaign numbers when the test has run long enough, and concludes it. Winners need a mechanism, a falsifier and a boundary.
-7. **Every Friday**: the automated jobs run an hour before your review time. Then `gtm review`, read the branch, `gtm review --accept` and `gtm release`. `gtm sync acme` moves the workspace to the new brain.
-8. **When you leave**: `gtm offboard acme`. It withdraws Acme's evidence from your brain, deletes the key and your local copy, and prints a removal receipt. Ask Acme to revoke the key on their side.
-
-The day-to-day detail is in [GETTING_STARTED.md](GETTING_STARTED.md) and [OPERATOR_GUIDE.md](OPERATOR_GUIDE.md).
-
-## Left for you to decide
-
-- Whether the automated loop should push releases to your GitHub (today nothing is pushed automatically).
-- Whether one company's high-confidence contradicting result should retire a lesson automatically (it does today, as the spec says), or only propose it for your review.
-- Refinements to how evidence is grouped: counting inconclusive results against a group, treating medium-confidence contradictions like high ones, and matching overlapping pattern-key sets.
-- A retention prune command for snapshots.
-- From the Phase 8 security review: an OS sandbox and read limits for company sessions, WebFetch domain rules, a detector for names and reply text, and an evidence pack for employers.
-
-The first real pull from each company's sending tool is that connector's live acceptance test. A failed import there means the adapter needs a new version, not a code change.
+Known limits of the tests: the end-to-end tests rely on `tests/conftest.py` (a fixed clock and fixed ids) and on test-only switches in the hooks (`GTM_FAKE_NOW`, `GTM_GUARD_TEST_RAISE`), which do nothing unless set. SessionStart's stale-index warning compares file lists, so it catches new and deleted files but not an edited one; `gtm start` and `gtm validate` catch edits.

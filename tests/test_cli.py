@@ -128,6 +128,12 @@ def test_start_resolves_op_secret_and_execs_claude(env: dict[str, str], workspac
     assert rec["mode"] is None  # GTM_MODE is cleared: one client session, never review mode
 
 
+def test_declaring_tools_keeps_the_workspace_startable(env: dict[str, str], workspace: Path) -> None:
+    proc = gtm(env, "connect", "northwind-pay", "--read-tool", "list_campaigns", "--metrics-tool", "campaign_report")
+    assert proc.returncode == 0, proc.stderr
+    assert gtm(env, "start", "northwind-pay").returncode == 0  # client.json changed; index.json must follow
+
+
 def test_start_env_and_vault_refs(env: dict[str, str], workspace: Path) -> None:
     data = json.loads((workspace / "client.json").read_text())
     data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING_KEY"

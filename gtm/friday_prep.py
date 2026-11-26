@@ -275,8 +275,19 @@ def verdict_for(
     if not universal:
         return "promote_universal", None, good
     if not promotion.scope_problems(good, "segment", promo, polarity):
-        heterogeneous = any("effect sizes differ" in p for p in universal)
-        return "promote_segment", "heterogeneous_effect" if heterogeneous else None, good
+        if not any("effect sizes differ" in p for p in universal):
+            return "promote_segment", None, good
+        # Effects too far apart to generalize: keep only the verticals that clear the segment bar on their own.
+        need = int(promo.get("min_clients_segment", 2))
+        keep = {
+            v
+            for v in promotion.distinct_verticals(good)
+            if len(promotion.distinct_clients([ev for ev in good if str(ev.get("vertical")).lower() == v])) >= need
+        }
+        narrowed = [ev for ev in good if str(ev.get("vertical")).lower() in keep]
+        if narrowed:
+            return "promote_segment", "heterogeneous_effect", narrowed
+        return "candidate", "heterogeneous_effect", list(evidence)
     signs = {promotion.direction(ev) for ev in evidence}
     if {1, -1} <= signs:
         return "reject", "mixed_direction", list(evidence)

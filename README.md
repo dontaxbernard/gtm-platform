@@ -11,12 +11,12 @@ This repository holds:
 
 New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), then [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) for day-to-day use. For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md). How a company's campaign numbers are read: [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md).
 
-> Status: every build phase (0 to 9) is complete: the deterministic core, hooks and CLI, skills, templates with one-command onboarding and offboarding, the vendor-neutral sending-tool connector, the weekly loop (`gtm review`, the automated learning loop and Friday digest), the guides and runbooks, and end-to-end acceptance tests. Not yet used with a live sending tool. What was built and how to set it up: [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: `CHANGELOG.md`.
+> Status: beta. Every build phase (0 to 9) is complete: the deterministic core, hooks and CLI, skills, templates with one-command onboarding and offboarding, the vendor-neutral sending-tool connector, the weekly loop (`gtm review`, the automated learning loop and Friday digest), the guides and runbooks, and end-to-end acceptance tests. It has not yet been used with a live sending tool, so check the first real import against the tool's own report. What was built and how to set it up: [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: `CHANGELOG.md`.
 
 ## Install the plugin (operators)
 
 ```
-/plugin marketplace add dontabernard-crypto/gtm-platform
+/plugin marketplace add dontaxbernard/gtm-platform
 /plugin install gtm@gtm-platform
 ```
 

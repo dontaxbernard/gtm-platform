@@ -49,7 +49,7 @@ AB = [
     {"id": "B", "role": "treatment", "description": "Question subject"},
 ]
 MEDIUM_WIN = ((1170, 14), (1150, 23))
-BIG_WIN = ((1000, 5), (1000, 40))  # a 7x lift: ten times the medium win's +67%
+BIG_WIN = ((1000, 5), (1000, 40))  # +700%: ten times the medium win's +67%
 
 
 # --------------------------------------------------------------------------- #
@@ -491,12 +491,13 @@ def test_07_a_company_alias_in_shared_content_is_caught(home: Path, session: tup
 
     # If it got into the brain some other way, the leak scan and validation still fail.
     shared, reg = home / "shared", home / "registry" / "clients.json"
-    (shared / "lessons" / "les-20261204-leaked-0000.md").write_text(
-        render_frontmatter({"id": "les-20261204-leaked-0000", "title": "Leaked"}, f"\n{lesson}\n")
-    )
+    framework = shared / "frameworks" / "icp-rubric.md"
+    assert validate(shared, "--registry", reg).returncode == 0  # valid before, so the leak is the only problem
+    framework.write_text(framework.read_text() + f"\n{lesson}\n")
     proc = script("scan_leaks.py", "--root", shared, "--registry", reg, "--no-env")
     assert proc.returncode != 0 and "Carewell" in proc.stdout + proc.stderr
-    assert validate(shared, "--registry", reg).returncode == 1
+    proc = validate(shared, "--registry", reg)
+    assert proc.returncode == 1 and "icp-rubric.md" in proc.stdout and "Carewell" in proc.stdout, proc.stdout
 
     # client_ref is a keyed hash: without the salt it can't be computed, or guessed from the id.
     refs = {c["id"]: c["client_ref"] for c in json.loads(reg.read_text())["clients"]}
@@ -740,8 +741,8 @@ def test_12_weekly_review_verdicts(home: Path, tmp_path: Path) -> None:
     # Not promoted: kept as an unproven candidate until a second company agrees (IMPLEMENTATION_NOTES, Phase 9).
     assert v["cta.soft_interest"] == ("candidate", "single_client")
     audit = next(g for g in report["groups"] if g["key"].startswith("email|offer.free_audit|"))
-    # Segment scope: it applies to the verticals in the evidence only, never as a universal rule.
-    assert audit["effect_ratio"] > 5 and audit["applies_to"]["verticals"] == ["fintech", "healthtech"]
+    # Downgraded: the lesson is built from, and shown to, only the vertical that clears the segment bar alone.
+    assert audit["applies_to"]["verticals"] == ["fintech"] and len(audit["used_decisions"]) == 2
 
     shared = home / "shared"
     lessons = {read_frontmatter(p)[0]["pattern_keys"][0]: read_frontmatter(p)[0] for p in shared.glob("lessons/*.md")}

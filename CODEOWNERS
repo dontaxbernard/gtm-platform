@@ -1,15 +1,15 @@
 # gtm-platform: platform admins own everything; security-sensitive paths need security review too.
 # Replace the team handles below with your GitHub org's teams (see docs/ADMIN_GUIDE.md).
-# Until those teams exist, @dontabernard-crypto is the sole owner.
-*                         @dontabernard-crypto
+# Until those teams exist, @dontaxbernard is the sole owner.
+*                         @dontaxbernard
 
 # Guards, plugin manifests, CI and dependency pins are trust boundaries (spec §9).
-/hooks/                   @dontabernard-crypto
-/.claude-plugin/          @dontabernard-crypto
-/.github/                 @dontabernard-crypto
-/requirements*.txt        @dontabernard-crypto
-/requirements.in          @dontabernard-crypto
-/gtm/anonymize.py         @dontabernard-crypto
-/scripts/scan_leaks.py    @dontabernard-crypto
-/scripts/check_diff_isolation.py @dontabernard-crypto
-/docs/SECURITY.md         @dontabernard-crypto
+/hooks/                   @dontaxbernard
+/.claude-plugin/          @dontaxbernard
+/.github/                 @dontaxbernard
+/requirements*.txt        @dontaxbernard
+/requirements.in          @dontaxbernard
+/gtm/anonymize.py         @dontaxbernard
+/scripts/scan_leaks.py    @dontaxbernard
+/scripts/check_diff_isolation.py @dontaxbernard
+/docs/SECURITY.md         @dontaxbernard
