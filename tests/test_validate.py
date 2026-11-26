@@ -191,8 +191,15 @@ WINNER_WHY = {
 }
 
 
-def _write_winner(root: Path, dec_id: str, confidence: str = "medium", **why: Any) -> Path:
-    w = {
+def _write_winner(
+    root: Path,
+    dec_id: str,
+    confidence: str = "medium",
+    decision: dict[str, Any] | None = None,
+    name: str = "zz99",
+    **why: Any,
+) -> Path:
+    w: dict[str, Any] = {
         "schema_version": 1,
         "id": "win-20261113-question-subjects-zz99",
         "decision_ref": dec_id,
@@ -201,19 +208,33 @@ def _write_winner(root: Path, dec_id: str, confidence: str = "medium", **why: An
         "why_it_won": {**WINNER_WHY, "evidence_refs": [dec_id], **why},
         "created": "2026-11-13",
     }
-    path = root / "winners" / "2026-11-13-question-subjects-zz99.md"
+    if decision is not None:
+        results = decision.get("results") or {}
+        w["lift"] = results.get("lift")
+        w["validation_level"] = results.get("validation_level")
+        w["segment"] = decision["prereg"].get("segment") or {}
+    w["id"] = f"win-20261113-question-subjects-{name}"
+    path = root / "winners" / f"2026-11-13-question-subjects-{name}.md"
     write_frontmatter(path, w, "\n")
     gindex.write_index(root)
     return path
 
 
 def test_winner_rules(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
-    win_id, _ = run_experiment()
-    _write_winner(repo.root, win_id)
+    win_id, d = run_experiment()
+    _write_winner(repo.root, win_id, decision=d)
     assert validate_repo(repo.root) == []
-    _write_winner(repo.root, win_id, pattern_keys=["subject_line.fake_reply_prefix"])
+    # A second winner for the same decision is refused.
+    second = _write_winner(repo.root, win_id, decision=d, name="zz98")
+    assert any("already has a winner" in i.message for i in validate_repo(repo.root))
+    second.unlink()
+    # Measured fields can't be edited.
+    edited = {**d, "results": {**d["results"], "lift": {**d["results"]["lift"], "relative": 9.99}}}
+    _write_winner(repo.root, win_id, decision=edited)
+    assert any("winner lift must equal" in i.message for i in validate_repo(repo.root))
+    _write_winner(repo.root, win_id, decision=d, pattern_keys=["subject_line.fake_reply_prefix"])
     assert any(i.rule == "winner" and "banned" in i.message for i in validate_repo(repo.root))
-    _write_winner(repo.root, win_id, confidence="high")
+    _write_winner(repo.root, win_id, decision=d, confidence="high")
     assert any("must equal the decision" in i.message for i in validate_repo(repo.root))
     _write_winner(repo.root, win_id, evidence_refs=["dec-20261104-other-0000"])
     assert any("must include decision_ref" in i.message for i in validate_repo(repo.root))
@@ -448,8 +469,11 @@ def test_valid_shared_lesson(shared_brain: Path) -> None:
 @pytest.mark.parametrize(
     ("over", "expected"),
     [
-        ({"evidence": lesson()["evidence"][:1]}, "needs evidence from 2 clients"),
-        ({"scope": "universal"}, "needs evidence from 3 clients"),
+        ({"evidence": lesson()["evidence"][:1]}, "needs 2 clients, has 1"),
+        ({"scope": "universal"}, "needs 3 clients, has 2"),
+        ({"confidence": "high"}, "weakest evidence is 'medium'"),
+        ({"effect_range_relative": [0.1, 0.9]}, "but the evidence spans"),
+        ({"polarity": "negative"}, "opposite way to polarity"),
         ({"mechanism": "Question subjects work for VP Engineering at fintechs."}, "placeholders"),
         ({"pattern_keys": ["angle.false_urgency"]}, "banned"),
         ({"id": "pat-20261128-question-subjects-x8r2"}, "starting with 'les-'"),
@@ -466,6 +490,18 @@ def test_weak_evidence_blocks_active_lesson(shared_brain: Path) -> None:
     ev[1] = {**ev[1], "confidence": "low"}
     put_lesson(shared_brain, lesson(evidence=ev))
     assert any("below medium confidence" in i.message for i in validate_repo(shared_brain))
+
+
+def test_mixed_directions_and_missing_verticals_block_universal(shared_brain: Path) -> None:
+    ev = lesson()["evidence"]
+    third = {**ev[1], "client_ref": "c-0000abcd", "decision_id": "dec-20261103-question-subjects-c3d4"}
+    mixed = [ev[0], {**ev[1], "relative_lift": -0.4, "outcome": "loss"}, third]
+    for item in mixed:
+        item.pop("vertical", None)
+    put_lesson(shared_brain, lesson(scope="universal", evidence=mixed, effect_range_relative=[-0.4, 0.66]))
+    msgs = [i.message for i in validate_repo(shared_brain)]
+    assert any("both directions" in m for m in msgs)
+    assert any("vertical on every evidence item" in m for m in msgs)
 
 
 def test_shared_anti_pattern_polarity(shared_brain: Path) -> None:

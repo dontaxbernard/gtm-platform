@@ -9,7 +9,7 @@ import pytest
 from conftest import ARMS_AB, T0, RunExperiment, add_snapshot, arm_counts, ts
 
 from gtm import entries, prereg
-from gtm.util import read_frontmatter, read_json
+from gtm.util import read_frontmatter, read_json, write_frontmatter
 from gtm.validation import validate_repo
 
 
@@ -37,6 +37,8 @@ def test_full_lifecycle_produces_a_valid_repo(repo: entries.ClientRepo, run_expe
     idx = read_json(repo.root / "index.json")
     assert idx["entries"]["winners"][0]["decision_ref"] == dec_id
     assert idx["entries"]["decisions"][0]["arm_progress"] == {"A": 1170, "B": 1150}
+    with pytest.raises(entries.EntryError, match="already has a winner"):
+        entries.promote_winner(repo, dec_id, mechanism="x" * 90, falsifier="f" * 20, boundary="b" * 20, now=ts(10))
 
 
 def test_plan_defaults(repo: entries.ClientRepo) -> None:
@@ -180,8 +182,60 @@ def test_guardrail_breach_on_control_only_cannot_conclude_early(run_experiment: 
         campaign_ref="camp-ctrl",
     )
     entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
-    with pytest.raises(entries.EntryError, match="only allowed as a loss"):
+    with pytest.raises(entries.EntryError, match="peeking"):
         entries.conclude(repo, dec_id, ts(2))
+
+
+def test_control_breach_with_losing_treatment_still_cannot_stop_early(run_experiment: RunExperiment, repo) -> None:
+    # A losing treatment plus a control breach is a peeking loss, not a guardrail stop.
+    dec_id, _ = run_experiment(a=(200, 6), b=(200, 1), days=2, conclude=False)
+    snap = add_snapshot(
+        repo.root,
+        {"a": arm_counts(200, 6, spam_complaints=2), "b": arm_counts(200, 1)},
+        ts(2, T0),
+        campaign_ref="camp-ctl2",
+    )
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
+    with pytest.raises(entries.EntryError, match="peeking"):
+        entries.conclude(repo, dec_id, ts(2))
+
+
+def test_numbers_pulled_before_min_days_cannot_conclude(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(days=0.5, conclude=False)
+    with pytest.raises(entries.EntryError, match=r"pulled 0\.5 days after launch"):
+        entries.conclude(repo, dec_id, ts(8))
+
+
+def test_snapshot_from_another_channel_is_refused(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(conclude=False)
+    snap = add_snapshot(
+        repo.root,
+        {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)},
+        ts(8),
+        campaign_ref="c-li",
+        channel="linkedin",
+    )
+    entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "a"), "B": (snap["id"], "b")})
+    with pytest.raises(entries.EntryError, match="channel 'linkedin'"):
+        entries.conclude(repo, dec_id, ts(8))
+
+
+def test_changing_type_after_lock_breaks_the_seal(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(days=3, conclude=False)
+    path, d, body = repo.decision(dec_id)
+    d["type"] = "strategy"
+    write_frontmatter(path, d, body)  # a hand edit, bypassing the checks in save_decision
+    with pytest.raises(entries.EntryError, match=r"prereg_hash mismatch|experiment fields"):
+        entries.conclude(repo, dec_id, ts(3))
+    # Stripping the experiment fields and the seal is caught too.
+    d["prereg"] = {"hypothesis": d["prereg"]["hypothesis"], "pattern_keys": d["prereg"]["pattern_keys"]}
+    assert any("not locked" in e for e in prereg.verify(d))
+
+
+def test_now_needs_the_test_clock(monkeypatch: pytest.MonkeyPatch, client_repo: Path) -> None:
+    monkeypatch.delenv("GTM_TEST_CLOCK")
+    with pytest.raises(SystemExit, match="test suite"):
+        entries.main(["--root", str(client_repo), "--now", "2026-11-04T17:00:00Z", "lock", "dec-x"])
 
 
 def test_conclude_requires_complete_arm_map(repo: entries.ClientRepo) -> None:
@@ -399,3 +453,51 @@ def test_cli_other_commands(client_repo: Path) -> None:
         entries.main(["--root", str(client_repo), "attach-snapshot", dec_id, "--arm", "nonsense"])
     with pytest.raises(SystemExit):
         entries.main(["--root", str(client_repo), "plan", "--slug", "x", "--hypothesis", "h", "--segment", "novalue"])
+
+
+def test_decisions_sealed_before_v2_still_verify_and_can_be_resealed(run_experiment: RunExperiment, repo) -> None:
+    dec_id, _ = run_experiment(conclude=False)
+    path, d, body = repo.decision(dec_id)
+    # What a decision locked by the earlier release looks like: the bare-prereg seal.
+    d["prereg"]["prereg_hash"] = prereg.legacy_prereg_hash(d)
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    assert prereg.verify(d) == []
+    assert validate_repo(repo.root) == []
+    # Changing its type is still caught (experiment fields on a strategy decision).
+    assert prereg.verify({**d, "type": "strategy"})
+    sealed = entries.reseal(repo, dec_id)
+    assert sealed["prereg"]["prereg_hash"].startswith("v2:") and prereg.verify(sealed) == []
+    with pytest.raises(entries.EntryError, match="already has a v2 seal"):
+        entries.reseal(repo, dec_id)
+    # A tampered legacy seal is never upgraded.
+    d["prereg"]["min_days"] = 1
+    write_frontmatter(path, d, body)
+    with pytest.raises(entries.EntryError, match="does not match"):
+        entries.reseal(repo, dec_id)
+
+
+def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo) -> None:
+    path = entries.plan(repo, slug="icp-shift", hypothesis="Move to mid-market.", arms=[], type_="strategy", now=T0)
+    d, body = read_frontmatter(path)
+    d["status"] = "running"  # what an earlier release allowed: running without a lock
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    assert any("not locked" in e for e in prereg.verify(d))
+    sealed = entries.reseal(repo, d["id"], T0)
+    assert sealed["prereg"]["prereg_hash"].startswith("v2:") and prereg.verify(sealed) == []
+    assert validate_repo(repo.root) == []
+    # An experiment without a seal is never sealed after the fact.
+    exp = entries.plan(
+        repo,
+        slug="late-seal",
+        hypothesis="Trigger angles lift replies.",
+        arms=ARMS_AB,
+        pattern_keys=["angle.trigger_event"],
+        now=T0,
+    )
+    e, ebody = read_frontmatter(exp)
+    e["status"] = "running"
+    write_frontmatter(exp, e, ebody)
+    with pytest.raises(entries.EntryError, match="not locked"):
+        entries.reseal(repo, e["id"], T0)

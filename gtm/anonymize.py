@@ -41,12 +41,109 @@ def client_ref(client_id: str, salt: str | None = None) -> str:
 # Denylist
 # --------------------------------------------------------------------------- #
 
-# Terms too generic to deny on their own (would flag ordinary prose).
+# Terms too short to deny on their own (would flag ordinary prose).
 _MIN_TERM_LEN = 3
+# Words too common to deny when they are only the first word of a name or a domain stem. A company
+# called "Blue Harbor" is still caught as "Blue Harbor"; it just doesn't turn every "blue" into a leak.
+GENERIC_WORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "all",
+        "one",
+        "our",
+        "you",
+        "your",
+        "get",
+        "try",
+        "use",
+        "app",
+        "hey",
+        "new",
+        "big",
+        "top",
+        "pro",
+        "max",
+        "now",
+        "first",
+        "global",
+        "united",
+        "american",
+        "national",
+        "international",
+        "general",
+        "open",
+        "smart",
+        "digital",
+        "data",
+        "cloud",
+        "health",
+        "care",
+        "labs",
+        "lab",
+        "group",
+        "company",
+        "systems",
+        "solutions",
+        "tech",
+        "technologies",
+        "software",
+        "services",
+        "partners",
+        "capital",
+        "bank",
+        "pay",
+        "blue",
+        "red",
+        "green",
+        "black",
+        "white",
+        "gold",
+        "silver",
+        "north",
+        "south",
+        "east",
+        "west",
+        "next",
+        "prime",
+        "true",
+        "real",
+        "best",
+        "good",
+        "great",
+        "simple",
+        "bright",
+        "clear",
+        "direct",
+        "mobile",
+        "online",
+        "web",
+        "net",
+        "home",
+        "life",
+        "work",
+        "team",
+        "hello",
+        "meet",
+        "join",
+    }
+)
+
+
+def _short_names(c: Mapping[str, Any]) -> set[str]:
+    """How people usually shorten a company: the first word of its name and the stem of each domain."""
+    out: set[str] = set()
+    words = re.split(r"[\s,]+", str(c.get("display_name") or "").strip())
+    if len(words) > 1 and words[0]:
+        out.add(words[0])
+    for domain in c.get("domains") or []:
+        out.add(str(domain).lower().split(".")[0])
+    return {t for t in out if len(t) >= _MIN_TERM_LEN and t.lower() not in GENERIC_WORDS}
 
 
 def denylist_from_clients(clients: Iterable[Mapping[str, Any]]) -> list[str]:
-    """Identifiers from client.json or registry entries."""
+    """Identifiers from client.json or registry entries: id, name, aliases, domains and short names."""
     terms: set[str] = set()
     for c in clients:
         for key in ("id", "display_name"):
@@ -55,11 +152,8 @@ def denylist_from_clients(clients: Iterable[Mapping[str, Any]]) -> list[str]:
         for alias in c.get("aliases") or []:
             terms.add(str(alias))
         for domain in c.get("domains") or []:
-            domain = str(domain).lower()
-            terms.add(domain)
-            stem = domain.split(".")[0]
-            if len(stem) >= 5:
-                terms.add(stem)
+            terms.add(str(domain).lower())
+        terms |= _short_names(c)
     return sorted(t for t in (t.strip() for t in terms) if len(t) >= _MIN_TERM_LEN)
 
 
@@ -116,10 +210,15 @@ def find_identifiers(text: str, denylist: Iterable[str]) -> list[Finding]:
     return found
 
 
+LEGAL_SUFFIX_RE = r",?\s+(?:Inc|LLC|L\.L\.C|Ltd|Limited|GmbH|AG|SA|S\.A|BV|B\.V|Corp|Corporation|Co|PLC|Pty)\b\.?"
+
+
 def redact(text: str, denylist: Iterable[str], placeholder: str = "{{company}}") -> str:
+    """Replace every denylisted name with the placeholder, longest first, swallowing a legal suffix
+    ("Acme Health Inc." becomes "{{company}}", not "{{company}} Inc.")."""
     for term in sorted(denylist, key=len, reverse=True):
         text = _term_regex(term).sub(placeholder, text)
-    return text
+    return re.sub(re.escape(placeholder) + LEGAL_SUFFIX_RE, placeholder, text)
 
 
 # --------------------------------------------------------------------------- #
@@ -194,8 +293,15 @@ def looks_like_secret(token: str) -> bool:
     return classes == 3 and shannon_entropy(token) >= 3.5
 
 
+SESSION_KEY_VAR = "GTM_SENDING_KEY"  # same name as gtm.bootstrap.SENDING_KEY_VAR
+
+
 def find_secrets(text: str) -> list[Finding]:
     found = [Finding("secret", m.group(0), _line_of(text, m.start())) for m in KNOWN_SECRET_RE.finditer(text)]
+    # The session's own sending key, whatever its shape (an all-hex key would pass the checks below).
+    key = os.environ.get(SESSION_KEY_VAR, "")
+    if len(key) >= 8 and key in text:
+        found.append(Finding("secret", key, _line_of(text, text.index(key))))
     seen = {f.match for f in found}
     for m in _TOKEN_RE.finditer(text):
         tok = m.group(0)

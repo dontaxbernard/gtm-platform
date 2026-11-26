@@ -21,10 +21,63 @@ class PreregError(ValueError):
     pass
 
 
-def prereg_hash(prereg: Mapping[str, Any]) -> str:
-    """sha256 of the canonical prereg block minus `locked_at` and `prereg_hash`."""
-    body = {k: v for k, v in prereg.items() if k not in HASH_EXCLUDED}
-    return sha256_obj(body)
+HASHED_DECISION_FIELDS = ("type", "channel")
+# Fields only an experiment's design may carry; on any other type they mean the type was changed.
+EXPERIMENT_ONLY_FIELDS = ("arms", "primary_metric", "secondary_metrics", "min_delivered_per_arm", "min_days")
+
+
+HASH_V2_PREFIX = "v2:"
+
+
+def prereg_hash(decision: Mapping[str, Any]) -> str:
+    """Seal of the locked design: `v2:` + sha256 of the prereg block (minus `locked_at` and
+    `prereg_hash`) together with the decision's `type` and `channel`, so neither can change after launch."""
+    prereg = decision.get("prereg") or {}
+    body = {
+        "prereg": {k: v for k, v in prereg.items() if k not in HASH_EXCLUDED},
+        **{k: decision.get(k) for k in HASHED_DECISION_FIELDS},
+    }
+    return HASH_V2_PREFIX + sha256_obj(body)
+
+
+def legacy_prereg_hash(decision: Mapping[str, Any]) -> str:
+    """The seal used before v2 (prereg block only). Still verified, so decisions locked earlier keep working;
+    `new_entry.py reseal <id>` upgrades one to v2. Changing the type of a legacy decision is still caught,
+    because a non-experiment may not carry experiment fields and removing them breaks this seal."""
+    prereg = decision.get("prereg") or {}
+    return sha256_obj({k: v for k, v in prereg.items() if k not in HASH_EXCLUDED})
+
+
+def seal_matches(decision: Mapping[str, Any]) -> bool:
+    stored = str((decision.get("prereg") or {}).get("prereg_hash") or "")
+    if stored.startswith(HASH_V2_PREFIX):
+        return stored == prereg_hash(decision)
+    return stored == legacy_prereg_hash(decision)
+
+
+def reseal(decision: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Upgrade a decision sealed with the legacy hash to v2, only if the legacy seal is intact.
+
+    A running or concluded non-experiment from before every such decision had to be locked has no seal;
+    it is sealed as it stands, at `now`. An experiment without a seal is never sealed after the fact."""
+    prereg = dict(decision.get("prereg") or {})
+    stored = str(prereg.get("prereg_hash") or "")
+    if not stored:
+        if is_experiment(decision) or decision.get("status") not in {"running", "concluded"} or now is None:
+            raise PreregError("the decision is not locked, so there is nothing to reseal")
+        out = copy.deepcopy(dict(decision))
+        prereg["locked_at"] = fmt_ts(now)
+        out["prereg"] = prereg
+        prereg["prereg_hash"] = prereg_hash(out)
+        return out
+    if stored.startswith(HASH_V2_PREFIX):
+        raise PreregError("the decision already has a v2 seal")
+    if stored != legacy_prereg_hash(decision):
+        raise PreregError("the existing seal does not match: the design was edited after launch; abandon it instead")
+    out = copy.deepcopy(dict(decision))
+    out["prereg"] = prereg
+    prereg["prereg_hash"] = prereg_hash(out)
+    return out
 
 
 def is_experiment(decision: Mapping[str, Any]) -> bool:
@@ -38,6 +91,12 @@ def check_design(decision: Mapping[str, Any]) -> list[str]:
     if not isinstance(prereg, Mapping):
         return ["prereg must be a mapping"]
     if not is_experiment(decision):
+        carried = [f for f in EXPERIMENT_ONLY_FIELDS if prereg.get(f) not in (None, "", [])]
+        if carried:
+            errors.append(
+                f"a {decision.get('type')!r} decision must not carry experiment fields "
+                f"({', '.join('prereg.' + f for f in carried)}); was the type changed after planning?"
+            )
         return errors
     for field in REQUIRED_FIELDS:
         if prereg.get(field) in (None, "", []):
@@ -93,8 +152,8 @@ def lock(
     prereg.pop("locked_at", None)
     prereg.pop("prereg_hash", None)
     prereg["locked_at"] = fmt_ts(now)
-    prereg["prereg_hash"] = prereg_hash(prereg)
     out["prereg"] = prereg
+    prereg["prereg_hash"] = prereg_hash(out)
     out["status"] = "running"
     out["started"] = now.date().isoformat()
     return out
@@ -105,13 +164,15 @@ def verify(decision: Mapping[str, Any]) -> list[str]:
     errors = check_design(decision)
     status = decision.get("status")
     prereg = decision.get("prereg") or {}
-    if status in LOCKED_STATUSES and is_experiment(decision):
-        stored = prereg.get("prereg_hash")
+    stored = prereg.get("prereg_hash")
+    # Every running or concluded decision was locked; an abandoned one was locked if it was an experiment.
+    must_lock = status in {"running", "concluded"} or (status in LOCKED_STATUSES and is_experiment(decision))
+    if status in LOCKED_STATUSES and (must_lock or stored):
         if not stored or not prereg.get("locked_at"):
             errors.append("prereg is not locked (missing locked_at/prereg_hash) but status left 'planned'")
-        elif stored != prereg_hash(prereg):
+        elif not seal_matches(decision):
             errors.append(
-                "prereg_hash mismatch: the design was edited after launch. "
+                "prereg_hash mismatch: the design, type or channel was edited after launch. "
                 "Abandon this decision and open a new one to change the design."
             )
     if status == "planned" and prereg.get("prereg_hash"):
@@ -131,23 +192,34 @@ def conclude_blockers(
     counts: Mapping[str, Mapping[str, Any]],
     at: datetime,
     config: Mapping[str, Any] | None = None,
+    pulled_at: datetime | None = None,
 ) -> tuple[list[str], bool]:
     """Peeking rules. Returns (blockers, guardrail_breach).
 
     `blockers` lists why concluding now would be peeking: fewer than `min_days`
-    since lock, or an arm below `min_delivered_per_arm`. The only exception is a
-    guardrail breach, which may conclude early, and then only as a loss (see
-    `early_conclusion_error`).
+    since lock (judged both at `at` and at `pulled_at`, the earliest pull behind
+    the numbers), or an arm below `min_delivered_per_arm`.
+
+    `guardrail_breach` is True only when every treatment arm breaches a
+    guardrail, which is exactly when the analysis reports `guardrails_ok: false`.
+    That is the one case that may conclude early, and only as a loss (see
+    `early_conclusion_error`). A breach in the control alone never ends a test.
     """
     prereg: Mapping[str, Any] = decision.get("prereg") or {}
     th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
     th.update((config or {}).get("thresholds", {}))
-    breach = stats.any_guardrail_breach(counts, th)
+    treatments = [str(a.get("id")) for a in prereg.get("arms") or [] if a.get("role") == "treatment"]
+    breach = bool(treatments) and all(arm in counts and stats.guardrail_breaches(counts[arm], th) for arm in treatments)
     blockers: list[str] = []
     min_days = float(prereg.get("min_days", th["min_days"]))
     ran = days_running(decision, at)
     if ran < min_days:
         blockers.append(f"only {ran:.1f} of {min_days:g} pre-registered days have passed")
+    elif pulled_at is not None and days_running(decision, pulled_at) < min_days:
+        blockers.append(
+            f"the numbers were pulled {days_running(decision, pulled_at):.1f} days after launch, before the "
+            f"{min_days:g} pre-registered days had passed; pull them again"
+        )
     metric = stats.metric_for(str(prereg.get("primary_metric", "positive_reply_rate")))
     need = int(prereg.get("min_delivered_per_arm", th["min_delivered_per_arm"]))
     for arm_id, c in counts.items():

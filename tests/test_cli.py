@@ -54,6 +54,10 @@ PY
             "GTM_KEYCHAIN_BACKEND": "macos",
             "FAKE_KEYCHAIN": str(tmp_path / "keychain"),
             "CLAUDE_PLUGIN_DATA": str(tmp_path / "plugin-data"),
+            # Offboarding deletes Claude Code's records; keep it away from the real ones and running sessions.
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+            "GTM_TEST_CLOCK": "1",
+            "GTM_TEST_PROCESSES": "[]",
             "GIT_AUTHOR_NAME": "Test",
             "GIT_AUTHOR_EMAIL": "test@noreply.test",
             "GIT_COMMITTER_NAME": "Test",
@@ -234,14 +238,20 @@ def test_setup_is_idempotent(env: dict[str, str]) -> None:
 
 
 def test_onboard_interactive(env: dict[str, str], tmp_path: Path) -> None:
-    # name, domains, share lessons?, hidden key, run interview?
-    proc = gtm(env, "onboard", "acme-health", stdin=f"Acme Health\nacmehealth.test, acme.test\nn\n{INST_KEY}\n\nn\n")
+    # name, domains, other names, share lessons?, hidden key, run interview?
+    proc = gtm(
+        env,
+        "onboard",
+        "acme-health",
+        stdin=f"Acme Health\nacmehealth.test, acme.test\n AcmeCare , Acme Pulse\nn\n{INST_KEY}\n\nn\n",
+    )
     assert proc.returncode == 0, proc.stderr
     assert INST_KEY not in proc.stdout + proc.stderr
     assert keychain(env)["gtm-sending-acme-health"] == INST_KEY
     ws = tmp_path / "clients" / "gtm-client-acme-health"
     doc = json.loads((ws / "client.json").read_text())
     assert doc["display_name"] == "Acme Health" and doc["domains"] == ["acme.test", "acmehealth.test"]
+    assert doc["aliases"] == ["Acme Pulse", "AcmeCare"]
     assert doc["connectors"]["sending"]["secret_ref"] == "keychain:gtm-sending-acme-health"
     assert doc["owners"] == ["@alex-operator"] and doc["status"] == "active"
     entry = registry_entry(env, "acme-health")
@@ -317,7 +327,7 @@ def test_onboard_without_key_and_failures(env: dict[str, str], tmp_path: Path) -
     assert bad.returncode != 0 and "nothing was kept" in bad.stderr
     assert not (tmp_path / "clients" / "gtm-client-zeta").exists()
     # A key with unexpected characters is refused before anything is written.
-    odd = gtm(env, "onboard", "eta", "--name", "Eta", "--domain", "eta.test", stdin='n\nkey"with;quote\n')
+    odd = gtm(env, "onboard", "eta", "--name", "Eta", "--domain", "eta.test", stdin='\nn\nkey"with;quote\n')
     assert odd.returncode != 0 and "unexpected characters" in odd.stderr
 
 
@@ -373,8 +383,13 @@ def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     assert "withdraw every lesson" in aborted.stderr and "no upstream" in aborted.stderr
     assert "never opted in" in gtm(env, "offboard", "acme", "--keep-lessons", "--yes").stderr
 
+    live = gtm({**env, "GTM_TEST_PROCESSES": json.dumps([[77, str(ws)]])}, "offboard", "acme", "--yes")
+    assert live.returncode != 0 and "still running inside" in live.stderr and "process 77" in live.stderr
+    assert ws.exists() and "gtm-sending-acme" in keychain(env)  # stopped before deleting anything
+
     proc = gtm(env, "offboard", "acme", stdin="acme\n")
     assert proc.returncode == 0, proc.stderr
+    assert "Not touched by this command" in proc.stdout and "revoke the sending-tool key" in proc.stdout
     assert "# Offboarding receipt: Acme" in proc.stdout and "deleted from your keychain" in proc.stdout
     assert "none of the company's names or domains appear" in proc.stdout
     assert not ws.exists() and "gtm-sending-acme" not in keychain(env)
@@ -413,6 +428,13 @@ def test_connect(env: dict[str, str], tmp_path: Path) -> None:
     assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["headers"] == {
         "Authorization": "Bearer ${GTM_SENDING_KEY}"
     }
+    tools = gtm(env, "connect", "acme", "--read-tool", "list_campaigns", "--metrics-tool", "campaign_metrics")
+    assert tools.returncode == 0, tools.stderr
+    assert "read tools (run without asking): list_campaigns, campaign_metrics" in tools.stderr
+    sending = json.loads((ws / "client.json").read_text())["connectors"]["sending"]
+    assert sending["metrics_tools"] == ["campaign_metrics"]
+    assert gtm(env, "connect", "acme").returncode != 0  # nothing to do
+    assert gtm(env, "connect", "acme", "--read-tool", "get_api_key").returncode != 0
     for bad in (
         ("connect", "acme", "http://mcp.sender.example/mcp"),
         ("connect", "acme", "https://mcp.sender.example/mcp?key=x"),

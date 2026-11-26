@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from gtm import anonymize, compliance, prereg, provenance, stats
+from gtm import anonymize, compliance, prereg, promotion, provenance, stats
 from gtm import index as gindex
 from gtm.config import load_config
 from gtm.connectors import sending
@@ -261,7 +261,8 @@ def _check_peeking(ctx: _Ctx, path: Path, d: dict[str, Any], snaps: dict[str, tu
     else:
         ended = parse_date(d["ended"])
         at = parse_ts(f"{ended.isoformat()}T23:59:59Z")
-    blockers, breach = prereg.conclude_blockers(d, counts, at, ctx.config)
+    pulled_at = provenance.earliest_pull(d, snaps)
+    blockers, breach = prereg.conclude_blockers(d, counts, at, ctx.config, pulled_at)
     err = prereg.early_conclusion_error(blockers, breach, (d.get("results") or {}).get("outcome"))
     if err:
         ctx.add(path, "peeking", f"concluded too early: {err}")
@@ -313,7 +314,27 @@ def winner_rule_errors(
         errors.append("winner confidence must equal the decision's computed confidence")
     if d.get("id") not in (why.get("evidence_refs") or []):
         errors.append("why_it_won.evidence_refs must include decision_ref")
+    # Everything measured is copied from the decision, never typed.
+    expected = {
+        "channel": d.get("channel"),
+        "lift": results.get("lift"),
+        "validation_level": results.get("validation_level"),
+        "segment": (d.get("prereg") or {}).get("segment") or {},
+    }
+    for key, value in expected.items():
+        if (w.get(key) or ({} if key == "segment" else None)) != value:
+            errors.append(f"winner {key} must equal the decision's {key} (it is copied, never edited)")
     return errors
+
+
+def _check_one_winner_per_decision(ctx: _Ctx, winners: list[tuple[Path, dict[str, Any]]]) -> None:
+    first: dict[str, Path] = {}
+    for path, w in winners:
+        ref = str(w.get("decision_ref"))
+        if ref in first:
+            ctx.add(path, "winner", f"decision {ref} already has a winner ({first[ref].name}); one per decision")
+        else:
+            first[ref] = path
 
 
 def _check_client_anti_pattern(ctx: _Ctx, path: Path, a: dict[str, Any], decisions: dict[str, dict[str, Any]]) -> None:
@@ -423,6 +444,7 @@ def validate_client(ctx: _Ctx) -> None:
                 entries.append((path, data))
                 checker(ctx, path, data, decisions)
     _check_unique_ids(ctx, entries)
+    _check_one_winner_per_decision(ctx, [(p, e) for p, e in entries if p.parent.name == "winners"])
 
     for path in _playbook_files(root):
         _check_playbook(ctx, path, shared=False, decisions=decisions)
@@ -451,18 +473,10 @@ def _check_shared_entry(ctx: _Ctx, path: Path, top: str, e: dict[str, Any]) -> N
         ctx.add(path, "schema", "shared anti-patterns must have polarity: negative")
     ctx.add_all(path, "compliance", compliance.check_pattern_keys(e["pattern_keys"], ctx.banned, ctx.taxonomy))
     if e["status"] == "active":
-        promo = ctx.config["promotion"]
-        refs = {ev["client_ref"] for ev in e["evidence"]}
-        need = int(promo["min_clients_universal"] if e["scope"] == "universal" else promo["min_clients_segment"])
-        if len(refs) < need:
-            ctx.add(path, "promotion", f"active {e['scope']} entry needs evidence from {need} clients, has {len(refs)}")
-        weak = [
-            ev["decision_id"]
-            for ev in e["evidence"]
-            if not stats.confidence_at_least(ev["confidence"], promo["min_confidence"])
-        ]
-        if weak:
-            ctx.add(path, "promotion", f"evidence below {promo['min_confidence']} confidence: {', '.join(weak)}")
+        for problem in promotion.scope_problems(e["evidence"], e["scope"], ctx.config["promotion"], e["polarity"]):
+            ctx.add(path, "promotion", f"active {e['scope']} entry: {problem}")
+    if e["status"] in {"active", "candidate"}:
+        ctx.add_all(path, "promotion", promotion.summary_problems(e))
     if "{{" not in e["mechanism"] and e["status"] in {"active", "candidate"}:
         ctx.add(path, "anonymize", "mechanism must be generalized with {{placeholders}}")
 

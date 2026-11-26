@@ -23,11 +23,12 @@ from gtm import index as gindex
 from gtm.config import load_config
 from gtm.schema import validate as schema_validate
 from gtm.util import (
+    NOW_HELP,
     SCHEMA_VERSION,
     FrontmatterError,
     fmt_ts,
     is_slug,
-    parse_ts,
+    override_clock,
     rand4,
     read_frontmatter,
     read_json,
@@ -297,7 +298,8 @@ def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) ->
         results, counts, prov = provenance.compute_results(d, snaps, repo.config)
     except (provenance.ProvenanceError, stats.StatsError) as exc:
         raise EntryError(str(exc)) from exc
-    blockers, breach = prereg.conclude_blockers(d, counts, now, repo.config)
+    pulled_at = provenance.earliest_pull(d, snaps)
+    blockers, breach = prereg.conclude_blockers(d, counts, now, repo.config, pulled_at)
     err = prereg.early_conclusion_error(blockers, breach, results["outcome"])
     if err:
         raise EntryError(err)
@@ -309,6 +311,19 @@ def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) ->
     repo.save_decision(path, _ordered_decision(d), body)
     repo.reindex()
     return d
+
+
+def reseal(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
+    """Upgrade a decision locked before seal v2 (which also covers type and channel), or seal a running
+    non-experiment from before such decisions had to be locked."""
+    path, d, body = repo.decision(decision_id)
+    try:
+        sealed = prereg.reseal(d, now or utcnow())
+    except prereg.PreregError as exc:
+        raise EntryError(str(exc)) from exc
+    repo.save_decision(path, _ordered_decision(sealed), body)
+    repo.reindex()
+    return sealed
 
 
 def verify_manual(repo: ClientRepo, decision_id: str, verifier: str) -> dict[str, Any]:
@@ -358,6 +373,9 @@ def promote_winner(
 ) -> Path:
     now = now or utcnow()
     _, d, _ = repo.decision(decision_id)
+    for existing in sorted((repo.root / "winners").glob("*.md")) if (repo.root / "winners").is_dir() else []:
+        if read_frontmatter(existing)[0].get("decision_ref") == decision_id:
+            raise EntryError(f"{decision_id} already has a winner ({existing.name})")
     keys = list(pattern_keys) or list((d.get("prereg") or {}).get("pattern_keys") or [])
     results = d.get("results") or {}
     slug = repo.check_slug(decision_id.split("-", 2)[2].rsplit("-", 1)[0])
@@ -471,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="new_entry.py", description="Create and advance decisions. Never hand-type results."
     )
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="client repo root")
-    ap.add_argument("--now", help="ISO timestamp (testing)")
+    ap.add_argument("--now", help=NOW_HELP)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("plan", help="pre-register a decision")
@@ -505,6 +523,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("id")
     q.add_argument("--by", required=True)
 
+    q = sub.add_parser(
+        "reseal", help="upgrade a decision locked before seal v2, or seal an unlocked running non-experiment"
+    )
+    q.add_argument("id")
+
     q = sub.add_parser("abandon")
     q.add_argument("id")
     q.add_argument("--reason", required=True)
@@ -529,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    now = parse_ts(args.now) if args.now else None
+    now = override_clock(args.now)
     try:
         repo = ClientRepo(args.root)
         out: dict[str, Any]
@@ -570,6 +593,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         elif args.cmd == "verify":
             out = {"id": args.id, "verified_by": verify_manual(repo, args.id, args.by)["verified_by"]}
+        elif args.cmd == "reseal":
+            out = {"id": args.id, "prereg_hash": reseal(repo, args.id, now)["prereg"]["prereg_hash"]}
         elif args.cmd == "abandon":
             out = {"id": args.id, "status": abandon(repo, args.id, args.reason, now)["status"]}
         elif args.cmd == "promote-winner":

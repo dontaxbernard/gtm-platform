@@ -17,7 +17,7 @@ noop: false
 - Proposed version bump: MINOR, because <reason>.
 
 ## Promoted
-| Entry | Scope | Polarity | Clients | Verticals | Effect range (relative) | Confidence | Level |
+| Entry | Scope | Polarity | Companies | Verticals | Effect range (relative) | Confidence | Level |
 |---|---|---|---|---|---|---|---|
 | les-… | segment | positive | 2 | 1 | 0.41 to 0.66 | medium | leading |
 
@@ -31,7 +31,7 @@ noop: false
 |---|---|
 
 ## Rejected groups
-| Channel | Pattern keys | Reason code | Clients |
+| Channel | Pattern keys | Reason code | Companies |
 |---|---|---|---|
 
 ## Efficacy

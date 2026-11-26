@@ -38,8 +38,8 @@ The GTM Brain is your personal toolkit. You take it from company to company: eac
 
    If the tool expects the key differently, reconnect it with the header name and the word before the key (`--scheme`), or `none` for the key on its own, for example `gtm connect acme https://mcp.example.com/mcp --header X-Api-Key --scheme none`.
 4. **Work**: `gtm start acme` opens Claude Code in the workspace with the key loaded for that session only. The first time, Claude Code asks whether to trust the workspace's `sending` server.
-5. **Stop approving reads (optional).** At first, every call to the sending tool asks you, and each prompt names the tool. Once you know which tools only read (they list or report, and never change anything), add their names to `connectors.sending.read_tools` in the workspace's `client.json`, for example `"read_tools": ["fetch_campaign_report"]`. Those then run without asking. Only list a tool you're sure can't change anything: anything listed runs without your approval.
-6. **Name the campaign-report tool.** Add the read tool that returns a campaign's per-variant numbers to `connectors.sending.metrics_tools` too, for example `"metrics_tools": ["fetch_campaign_report"]`. Only these responses are saved for import, so list report tools, never tools that return contacts or replies. If your tool names its numbers differently, see [SENDING_ADAPTER.md](SENDING_ADAPTER.md).
+5. **Stop approving reads (optional).** At first, every call to the sending tool asks you, and each prompt names the tool. Once you know which tools only read (they list or report, and never change anything), declare them with `gtm connect <company-id> --read-tool list_campaigns` (repeat the flag for each tool). This adds them to `connectors.sending.read_tools` in the workspace's `client.json`. Those then run without asking. Only list a tool you're sure can't change anything: anything listed runs without your approval.
+6. **Name the campaign-report tool.** Declare the tool that returns a campaign's per-variant numbers with `gtm connect <company-id> --metrics-tool fetch_campaign_report`. That adds it to both `read_tools` and `metrics_tools`. Only these responses are saved for import, so list report tools, never tools that return contacts or replies. If your tool names its numbers differently, see [SENDING_ADAPTER.md](SENDING_ADAPTER.md).
 
 Useful later:
 - `gtm key acme` replaces the key (rotation); `gtm key acme --remove` deletes it.
@@ -53,13 +53,13 @@ Useful later:
 gtm offboard acme
 ```
 
-It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
+Quit every Claude Code session first: offboarding refuses to start while one is running inside the company's workspace. It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
 
 1. withdraws every lesson and piece of evidence that came from the company from your shared brain (unless the company opted in to sharing and you pass `--keep-lessons`);
 2. deletes the company's sending-tool key from your keychain;
-3. deletes your local copy of the company's workspace and the plugin's session state for it;
+3. deletes your local copy of the company's workspace, the plugin's session state and audit-log lines for it, and Claude Code's history of that workspace (transcripts, file backups, typed prompts and its settings entry);
 4. marks the company inactive in your registry (its names stay on the blocklist);
-5. prints a removal receipt and saves it in `~/gtm/gtm-review/offboarding/`.
+5. prints a removal receipt and saves it in `~/gtm/gtm-review/offboarding/`. Read its "Still on this computer" section, if it has one, and do what it says.
 
 The company keeps its own repository. Ask the company to revoke the sending-tool key on its side, then push your shared brain and home to your personal GitHub.
 

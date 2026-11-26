@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from gtm import anonymize, leaks, promotion, registry, release
+from gtm import anonymize, claude_history, leaks, promotion, registry, release
 from gtm.bootstrap import BootstrapError, commit_all, git, is_repo
 from gtm.config import load_config
 from gtm.connectors import sending
@@ -55,30 +55,29 @@ def _remove_from_entry(path: Path, ref: str, promo: dict[str, Any], today: date)
         "status_before": data.get("status"),
         "scope_before": data.get("scope"),
     }
+    if not kept:
+        # Everything in it came from this company: delete it, don't leave its text behind.
+        path.unlink()
+        change.update(status_after="deleted", scope_after=None, remaining=0)
+        return change
     data["evidence"] = kept
     rng = promotion.effect_range(kept)
     if rng is None:
         data.pop("effect_range_relative", None)
     else:
         data["effect_range_relative"] = rng
-    if kept:
-        data["confidence"] = promotion.weakest_confidence(kept)
+    data["confidence"] = promotion.weakest_confidence(kept)
     status = data.get("status")
     reason = None
-    if not kept and status in {"active", "candidate"}:
-        data["status"] = "deprecated"
-        reason = "all supporting evidence was withdrawn when a client offboarded"
-    elif status == "active":
+    if status == "active":
         scope = str(data.get("scope", "segment"))
-        if promotion.scope_problems(kept, scope, promo):
-            if scope == "universal" and not promotion.scope_problems(kept, "segment", promo):
+        if promotion.scope_problems(kept, scope, promo, data.get("polarity")):
+            if scope == "universal" and not promotion.scope_problems(kept, "segment", promo, data.get("polarity")):
                 data["scope"] = "segment"
             else:
                 data["status"] = "candidate"
                 reason = "remaining evidence no longer meets the promotion bar after a client offboarded"
-    if reason and data["status"] == "deprecated":
-        data["deprecation_reason"] = reason
-    elif reason:
+    if reason:
         # The lesson schema has no field for this; keep the note in the body.
         body = body.rstrip() + f"\n\n> Demoted to candidate on {today.isoformat()}: {reason}.\n"
     data["last_validated"] = today.isoformat()
@@ -99,7 +98,8 @@ def _remove_from_playbook(path: Path, ref: str) -> dict[str, Any] | None:
     data["source"] = source
     before = data.get("status")
     if not source["client_refs"]:
-        data["status"] = "retired"
+        path.unlink()  # built only from this company's campaigns: delete it, copy and all
+        return {"id": data.get("id"), "path": path.as_posix(), "status_before": before, "status_after": "deleted"}
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return {"id": data.get("id"), "path": path.as_posix(), "status_before": before, "status_after": data.get("status")}
 
@@ -217,6 +217,10 @@ def workspace_warnings(workspace: Path) -> list[str]:
     return warnings
 
 
+SHARED_EVIDENCE_DIRS = ("lessons", "patterns", "anti-patterns", "playbooks")
+KEYCHAIN_PREFIX = "gtm-sending-"  # same as cli/gtm and gtm.bootstrap
+
+
 def plan_company(review: Path, client_id: str, workspace: Path | None = None) -> dict[str, Any]:
     entry = registry.get(review, client_id)
     if entry is None:
@@ -225,6 +229,9 @@ def plan_company(review: Path, client_id: str, workspace: Path | None = None) ->
     if workspace is not None and (workspace / "client.json").is_file():
         doc = json.loads((workspace / "client.json").read_text(encoding="utf-8"))
         secret_ref = ((doc.get("connectors") or {}).get("sending") or {}).get("secret_ref")
+    if not secret_ref:
+        # The workspace may already be gone: fall back to the registry, then to where onboarding stores keys.
+        secret_ref = entry.get("secret_ref") or f"keychain:{KEYCHAIN_PREFIX}{client_id}"
     return {
         "client_id": client_id,
         "display_name": entry.get("display_name"),
@@ -235,17 +242,63 @@ def plan_company(review: Path, client_id: str, workspace: Path | None = None) ->
         "workspace": workspace.as_posix() if workspace else None,
         "workspace_exists": bool(workspace and workspace.exists()),
         "warnings": workspace_warnings(workspace) if workspace else [],
+        # Claude Code sessions running inside the workspace would write their transcript back.
+        "live_sessions": claude_history.sessions_in(workspace) if workspace else [],
     }
 
 
-def _plugin_state_files(plugin_data: Path, client_id: str) -> list[Path]:
+def _local_refs(plugin_data: Path, client_id: str) -> set[str]:
     refs = set()
     salt_file = plugin_data / "ref-salt"
     if salt_file.is_file():
         refs.add(anonymize.client_ref(client_id, salt_file.read_text(encoding="utf-8").strip()))
     with contextlib.suppress(anonymize.AnonymizeError):
         refs.add(anonymize.client_ref(client_id))
+    return refs
+
+
+def _plugin_state_files(plugin_data: Path, client_id: str) -> list[Path]:
+    refs = _local_refs(plugin_data, client_id)
     return [plugin_data / d / f"{r}.json" for d in ("workflow", "nudge") for r in sorted(refs)]
+
+
+def _scrub_audit(plugin_data: Path, client_id: str) -> int:
+    """Drop the company's lines from the local audit log; returns how many were removed."""
+    refs = _local_refs(plugin_data, client_id)
+    removed = 0
+    for path in sorted((plugin_data / "audit").glob("*.jsonl")):
+        kept: list[str] = []
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for line in lines:
+            try:
+                ref = json.loads(line).get("client_ref")
+            except (ValueError, AttributeError):
+                ref = None
+            if ref in refs:
+                removed += 1
+            else:
+                kept.append(line)
+        if len(kept) != len(lines):
+            path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+    return removed
+
+
+def _released_with(shared: Path, ref: str) -> bool:
+    """True if the tag for the current VERSION is missing or still holds ``ref`` in an entry or playbook."""
+    if not is_repo(shared) or keep_folders_missing(shared):
+        return False
+    tag = f"v{release.current_version(shared)}"
+    if not release.tag_exists(shared, tag):
+        return True
+    try:
+        git(shared, "grep", "-q", "-F", ref, tag, "--", *SHARED_EVIDENCE_DIRS)
+    except BootstrapError:
+        return False  # git grep exits 1 when nothing matches
+    return True
+
+
+def keep_folders_missing(shared: Path) -> bool:
+    return not any((shared / d).is_dir() for d in SHARED_EVIDENCE_DIRS)
 
 
 def _write_review_log(shared: Path, summary: dict[str, Any], mode: str, today: date) -> Path:
@@ -261,6 +314,12 @@ def _write_review_log(shared: Path, summary: dict[str, Any], mode: str, today: d
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+LIVE_SESSIONS_TEXT = (
+    "Claude Code is still running inside the company's workspace (process {pids}); it would keep writing "
+    "the session's history. Quit every Claude Code session in that folder, then run this again."
+)
 
 
 def offboard_company(
@@ -282,6 +341,8 @@ def offboard_company(
         raise OffboardError(
             f"'{client_id}' never opted in to sharing lessons, so its lessons can't be kept; run without --keep-lessons"
         )
+    if plan["live_sessions"]:
+        raise OffboardError(LIVE_SESSIONS_TEXT.format(pids=", ".join(str(p) for p in plan["live_sessions"])))
     if workspace is not None and workspace.exists():
         found = json.loads((workspace / "client.json").read_text(encoding="utf-8")).get("id")
         if found != client_id:
@@ -290,6 +351,8 @@ def offboard_company(
     shared = review / "shared"
     if not (shared / "config" / "gtm.json").is_file():
         raise OffboardError(f"no shared brain at {shared}")
+    # Changes a previous run made but didn't release (it stopped at the commit or tag step).
+    left_over = is_repo(shared) and bool(git(shared, "status", "--porcelain"))
     mode = "kept (company opted in to sharing)" if keep_lessons else "withdrawn"
     if keep_lessons:
         summary = {
@@ -304,7 +367,9 @@ def offboard_company(
         summary = remove_client(shared, ref, today)
     _write_review_log(shared, summary, mode, today)
     version = None
-    if summary["entries_changed"] or summary["playbooks_changed"]:
+    # Release when this run changed something, a previous run left changes behind, or the released
+    # version still carries the company's evidence; otherwise `gtm sync` would never deliver the withdrawal.
+    if summary["entries_changed"] or summary["playbooks_changed"] or left_over or _released_with(shared, ref):
         version = release.release(
             shared,
             "patch",
@@ -320,22 +385,29 @@ def offboard_company(
     company_terms = anonymize.denylist_from_clients([entry])
     findings = [i for i in leaks.scan(shared, company_terms) if i.rule == "identity"]
 
+    history = claude_history.remove(workspace) if workspace is not None else claude_history.HistoryRemoval()
     workspace_deleted = False
     if workspace is not None and workspace.exists():
         shutil.rmtree(workspace)
         workspace_deleted = True
     state_removed = 0
+    audit_removed = 0
     if plugin_data is not None:
         for path in _plugin_state_files(plugin_data, client_id):
             if path.is_file():
                 path.unlink()
                 state_removed += 1
+        audit_removed = _scrub_audit(plugin_data, client_id)
 
     captures = sending.capture_root(client_id)
     if captures.is_dir():
         state_removed += sum(1 for p in captures.iterdir() if p.is_file())
         shutil.rmtree(captures)
 
+    if key_status == "removed":
+        registry.update(review, client_id, sending_key_removed_on=today.isoformat())
+    elif key_status == "missing" and entry.get("sending_key_removed_on"):
+        key_status = "removed-earlier"  # a previous run deleted it, then stopped before finishing
     registry.update(review, client_id, status="inactive", share_lessons=False)
     receipt: dict[str, Any] = {
         "date": today.isoformat(),
@@ -351,6 +423,16 @@ def offboard_company(
         "workspace_deleted": workspace_deleted,
         "workspace": plan["workspace"],
         "plugin_state_files_removed": state_removed,
+        "audit_lines_removed": audit_removed,
+        "claude_sessions_removed": history.sessions,
+        "claude_prompts_removed": history.prompts,
+        "claude_sessions_left": history.sessions_left,
+        "claude_settings_entries_removed": history.config_entries,
+        "claude_settings_entries_left": history.config_entries_left,
+        "claude_settings_skipped": history.config_skipped,
+        "claude_settings_error": history.config_error,
+        "claude_config_dir": claude_history.config_dir().as_posix(),
+        "claude_config_file": claude_history.config_file().as_posix(),
         "sending_key": key_status,
         "registry_status": "inactive",
     }
@@ -367,12 +449,64 @@ KEY_STATUS_TEXT = {
     "removed": "deleted from your keychain",
     "manual": "stored in your password manager: delete that item, and ask the company to revoke the key",
     "missing": "not found in your keychain (nothing to delete)",
+    "removed-earlier": "deleted from your keychain by an earlier offboarding run",
     "not-applicable": "no key on record",
 }
 
 
 def _count(n: int, singular: str, plural: str | None = None) -> str:
     return f"{n} {singular if n == 1 else plural or singular + 's'}"
+
+
+def _history_text(r: dict[str, Any]) -> str:
+    sessions = int(r.get("claude_sessions_removed") or 0)
+    prompts = int(r.get("claude_prompts_removed") or 0)
+    entries = int(r.get("claude_settings_entries_removed") or 0)
+    text = (
+        f"{_count(sessions, 'session transcript')} deleted, with their file backups and to-do lists"
+        if sessions
+        else "no session transcripts found"
+    )
+    text += f"; {_count(prompts, 'typed prompt')} removed from the prompt history"
+    text += f"; {_count(entries, 'settings entry', 'settings entries')} removed from Claude Code's settings file"
+    return text
+
+
+def _history_left(r: dict[str, Any]) -> list[str]:
+    """What is still on this computer after the rescan, each with what to do about it."""
+    out = []
+    left = int(r.get("claude_sessions_left") or 0)
+    if left:
+        out.append(
+            f"{_count(left, 'session transcript')} under {r.get('claude_config_dir')}/projects may belong to the "
+            "workspace but could not be told apart from other folders' transcripts: open each and delete it "
+            "if it is the company's"
+        )
+    entries = int(r.get("claude_settings_entries_left") or 0)
+    if r.get("claude_settings_skipped"):
+        out.append(
+            f"Claude Code was running, so its settings file ({r.get('claude_config_file')}) was left alone "
+            f"({_count(entries, 'entry', 'entries')} for the workspace): quit every Claude Code session and run "
+            "`gtm offboard` again"
+        )
+    elif entries:
+        out.append(
+            f"{_count(entries, 'settings entry', 'settings entries')} for the workspace still in "
+            f"{r.get('claude_config_file')}: remove them by hand"
+        )
+    if r.get("claude_settings_error"):
+        out.append(f"could not update {r['claude_settings_error']}: remove the workspace's entry by hand")
+    return out
+
+
+UNTOUCHED = (
+    "the company's own repository on its GitHub, which stays with the company",
+    "past versions in the shared brain's git history (a random code and aggregate numbers, never the "
+    "company's name), and any copy of the shared brain you pushed elsewhere before this release",
+    "other companies' workspaces keep their copy of the previous shared-brain version until their next `gtm sync`",
+    "transcripts of Claude Code sessions run from your review workspace, Claude Code's shell snapshots, and "
+    "backups of its settings file",
+)
 
 
 def render_receipt(r: dict[str, Any]) -> str:
@@ -402,18 +536,27 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"- Leak check: {scan}",
         f"- Local workspace: {workspace}",
         f"- Sending-tool API key: {KEY_STATUS_TEXT.get(r['sending_key'], r['sending_key'])}",
-        f"- Local session state: {_count(r['plugin_state_files_removed'], 'file')} removed",
+        f"- Local session state: {_count(r['plugin_state_files_removed'], 'file')} removed; "
+        f"{_count(int(r.get('audit_lines_removed') or 0), 'audit log line')} removed",
+        f"- Claude Code history: {_history_text(r)}",
         "- Registry: marked inactive; the company's names stay on the blocklist so they can never be written "
         "into the shared brain",
-        "",
-        "Anything pushed to the company's own GitHub stays with the company.",
     ]
+    left = _history_left(r)
+    if left:
+        lines += ["", "## Still on this computer", ""] + [f"- {item}" for item in left]
+    lines += ["", "## Not touched by this command", ""] + [f"- {item}" for item in UNTOUCHED]
+    if r["sending_key"] != "not-applicable":
+        lines += [
+            "",
+            "Ask the company to revoke the sending-tool key in its sending tool, even though your copy is gone.",
+        ]
     return "\n".join(lines) + "\n"
 
 
 def company_main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="offboard_company.py", description="Offboard a company you are leaving.")
-    ap.add_argument("action", choices=("plan", "run"))
+    ap.add_argument("action", choices=("plan", "run", "record-key"))
     ap.add_argument("--review", type=Path, required=True, help="your gtm-review workspace")
     ap.add_argument("--client-id", required=True)
     ap.add_argument("--workspace", type=Path, help="the company's local workspace, deleted on run")
@@ -424,6 +567,10 @@ def company_main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.action == "plan":
             print(json.dumps(plan_company(args.review, args.client_id, args.workspace), indent=2))
+            return 0
+        if args.action == "record-key":
+            # Called right after the keychain item is deleted, so a run that fails later still knows.
+            registry.update(args.review, args.client_id, sending_key_removed_on=utcnow().date().isoformat())
             return 0
         receipt = offboard_company(
             args.review,

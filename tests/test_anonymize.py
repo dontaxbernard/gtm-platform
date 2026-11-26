@@ -185,3 +185,20 @@ def test_anonymize_playbook_refuses_leaks() -> None:
     with pytest.raises(an.AnonymizeError):
         an.assert_clean("ok text", ["text"])
     an.assert_clean("ok", ["acme"])
+
+
+def test_denylist_includes_short_names() -> None:
+    terms = an.denylist_from_clients([{"id": "zeta-labs", "display_name": "Zeta Labs", "domains": ["zeta.io"]}])
+    assert "Zeta" in terms and "zeta" in terms
+    hits = an.find_identifiers("Seen when Zeta's VP replied fast", terms)
+    assert [h.match for h in hits] == ["Zeta"]
+    # Generic first words and stems are not denied on their own.
+    blue = an.denylist_from_clients([{"id": "blue-harbor", "display_name": "Blue Harbor", "domains": ["get.io"]}])
+    assert "Blue" not in blue and "get" not in blue and "Blue Harbor" in blue
+
+
+def test_redact_swallows_legal_suffixes() -> None:
+    terms = an.denylist_from_clients([{"id": "acme-health", "display_name": "Acme Health, Inc.", "domains": []}])
+    assert an.redact("Acme Health, Inc. ships weekly", terms) == "{{company}} ships weekly"
+    assert an.redact("Acme Health Inc ships", terms) == "{{company}} ships"
+    assert an.redact("Acme Corporate deal", terms) == "{{company}} Corporate deal"

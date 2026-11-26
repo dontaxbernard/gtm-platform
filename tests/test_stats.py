@@ -276,3 +276,19 @@ def test_sampler_moments() -> None:
     assert mean == pytest.approx(31 / 1002, rel=0.02)
     small = stats.posterior_draws([0], [0], draws=20_000)[0]  # Beta(1,1) = uniform
     assert sum(small) / len(small) == pytest.approx(0.5, abs=0.01)
+
+
+def test_zero_event_control_is_flagged() -> None:
+    r = stats.analyze(
+        {"A": counts(800, 0), "B": counts(800, 6)},
+        [{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}],
+        "positive_reply_rate",
+    )
+    assert r["lift"]["relative"] is None and r["confidence"] == "insufficient"
+    assert "no positive_replies" in r["warnings"][0]
+    plain = stats.analyze(
+        {"A": counts(800, 6), "B": counts(800, 9)},
+        [{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}],
+        "positive_reply_rate",
+    )
+    assert "warnings" not in plain

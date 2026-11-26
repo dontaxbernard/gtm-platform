@@ -62,7 +62,18 @@ from gtm import index as gindex
 from gtm import provenance
 from gtm.schema import validate as schema_validate
 from gtm.snapshots import NUMERIC_FIELDS, SnapshotError, normalize, store
-from gtm.util import dump_yaml, is_slug, parse_date, parse_ts, rand4, read_json, sha256_obj, utcnow
+from gtm.util import (
+    NOW_HELP,
+    dump_yaml,
+    is_slug,
+    override_clock,
+    parse_date,
+    parse_ts,
+    rand4,
+    read_json,
+    sha256_obj,
+    utcnow,
+)
 
 CONTRACT = "sending/1"
 SOURCE = "sending"
@@ -639,7 +650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     m.add_argument("--campaign-ref")
     m.add_argument("--channel", default="email")
     m.add_argument("--pulled-by", help="GitHub handle (default: $GTM_OPERATOR)")
-    m.add_argument("--now", help="ISO timestamp (testing)")
+    m.add_argument("--now", help=NOW_HELP)
     m.add_argument("--no-index", action="store_true")
     s = sub.add_parser(
         "sequence", help="a neutral sequence description -> a draft playbook plus bodies", allow_abbrev=False
@@ -663,7 +674,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 pulled_by=_operator(args.pulled_by),
                 campaign_ref=args.campaign_ref,
                 channel=args.channel,
-                now=args.now,
+                now=args.now if override_clock(args.now) else None,
                 reindex=not args.no_index,
             )
             out: dict[str, Any] = {

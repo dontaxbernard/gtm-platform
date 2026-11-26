@@ -99,12 +99,12 @@ def test_cli_stdin_and_file(
 ) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(RAW)))
     code = snapshots.main(
-        ["--root", str(client_repo), "--source", "sending", "--stdin", "--now", "2026-11-21T21:04:30Z"]
+        ["--root", str(client_repo), "--source", "manual", "--stdin", "--now", "2026-11-21T21:04:30Z"]
     )
     assert code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["id"] == "snap-20261121T2104Z-sending-camp7f3"
-    assert out["path"] == "snapshots/2026-11-21T2104Z-sending-camp7f3.json"
+    assert out["id"] == "snap-20261121T2104Z-manual-camp7f3"
+    assert out["path"] == "snapshots/2026-11-21T2104Z-manual-camp7f3.json"
     idx = read_json(client_repo / "index.json")
     assert idx["entries"]["snapshots"][0]["id"] == out["id"]
 
@@ -120,11 +120,14 @@ def test_cli_stdin_and_file(
 
 def test_cli_errors(client_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO("[1, 2]"))
-    assert snapshots.main(["--root", str(client_repo), "--source", "sending", "--stdin"]) == 1
+    with pytest.raises(SystemExit):  # tool numbers only arrive through sending_import.py
+        snapshots.main(["--root", str(client_repo), "--source", "sending", "--stdin"])
+    assert "invalid choice" in capsys.readouterr().err
+    assert snapshots.main(["--root", str(client_repo), "--source", "manual", "--stdin"]) == 1
     assert "JSON object" in capsys.readouterr().err
     monkeypatch.setattr("sys.stdin", io.StringIO("{not json"))
-    assert snapshots.main(["--root", str(client_repo), "--source", "sending", "--stdin"]) == 1
+    assert snapshots.main(["--root", str(client_repo), "--source", "manual", "--stdin"]) == 1
     monkeypatch.delenv("GTM_OPERATOR")
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(RAW)))
-    assert snapshots.main(["--root", str(client_repo), "--source", "sending", "--stdin"]) == 1
+    assert snapshots.main(["--root", str(client_repo), "--source", "manual", "--stdin"]) == 1
     assert "GitHub handle" in capsys.readouterr().err

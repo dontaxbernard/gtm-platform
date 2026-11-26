@@ -342,6 +342,12 @@ def analyze(
         outcome = "inconclusive"
 
     chosen_res = t_results[chosen]
+    warnings: list[str] = []
+    if succ[idx[control]] == 0:
+        warnings.append(
+            f"the control has no {metric.numerator}, so relative lift is undefined and the interval is very wide"
+        )
+    extra: dict[str, Any] = {"warnings": warnings} if warnings else {}
     return {
         "per_arm": per_arm,
         "treatments": t_results,
@@ -359,6 +365,7 @@ def analyze(
         "outcome": outcome,
         "validation_level": metric.validation_level,
         "method": {"engine": ENGINE, "prior": "beta(1,1)", "draws": DRAWS, "seed": SEED},
+        **extra,
     }
 
 

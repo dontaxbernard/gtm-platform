@@ -20,7 +20,7 @@ from typing import Any
 from gtm import anonymize, provenance
 from gtm import index as gindex
 from gtm.schema import validate as schema_validate
-from gtm.util import SCHEMA_VERSION, dump_json, fmt_ts, parse_ts, utcnow
+from gtm.util import NOW_HELP, SCHEMA_VERSION, dump_json, fmt_ts, override_clock, utcnow
 
 # Channel-agnostic aggregate counters (spec §0.1.7).
 NUMERIC_FIELDS = (
@@ -170,9 +170,18 @@ def store(root: Path, snapshot: Mapping[str, Any]) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="snapshot.py", description="Store a normalized, hashed metrics snapshot.")
+    ap = argparse.ArgumentParser(
+        prog="snapshot.py",
+        description="Store hand-entered numbers as a sealed snapshot. Numbers from the sending tool go through "
+        "sending_import.py metrics --pull <id>, never through this script.",
+    )
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="client repo root")
-    ap.add_argument("--source", required=True, help="connector name, e.g. sending, or 'manual'")
+    ap.add_argument(
+        "--source",
+        required=True,
+        choices=["manual"],
+        help="always 'manual': typed numbers are capped at low confidence until a second person verifies them",
+    )
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--stdin", action="store_true", help="read connector JSON from stdin")
     src.add_argument("--file", type=Path, help="read connector JSON from a file")
@@ -180,7 +189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--channel", default="email")
     ap.add_argument("--pulled-by", default=None, help="GitHub handle (default: $GTM_OPERATOR)")
     ap.add_argument("--connector-version", default="1.0.0")
-    ap.add_argument("--now", help="ISO timestamp (testing)")
+    ap.add_argument("--now", help=NOW_HELP)
     ap.add_argument("--no-index", action="store_true", help="skip rebuilding index.json")
     args = ap.parse_args(argv)
 
@@ -199,7 +208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             connector_version=args.connector_version,
             channel=args.channel,
             campaign_ref=args.campaign_ref,
-            pulled_at=parse_ts(args.now) if args.now else None,
+            pulled_at=override_clock(args.now),
         )
         root = args.root.resolve()
         path = store(root, snap)

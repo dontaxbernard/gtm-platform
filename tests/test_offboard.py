@@ -123,18 +123,20 @@ def test_remove_client(shared: Path) -> None:
     assert not [i for i in issues if i.path.endswith(".md") and "lessons" in i.path], issues
 
 
-def test_remove_client_deprecates_and_retires(shared: Path) -> None:
-    offboard.remove_client(shared, ref("northwind-pay"), TODAY)
-    cand = fm(shared, "candidate")
-    assert cand["status"] == "deprecated" and cand["evidence"] == []
-    assert "offboarded" in cand["deprecation_reason"] and "effect_range_relative" not in cand
+def test_remove_client_deletes_what_only_it_supported(shared: Path) -> None:
+    summary = offboard.remove_client(shared, ref("northwind-pay"), TODAY)
+    # A lesson and a playbook built only from this company are deleted, text and all.
+    assert not (shared / "lessons" / "candidate.md").exists()
+    assert not (shared / "playbooks" / "email" / "pb-1.yaml").exists()
+    deleted = [e for e in summary["entries"] if e["status_after"] == "deleted"]
+    assert [e["id"] for e in deleted] == ["les-20261128-candidate-c1c1"]
+    assert {p["id"]: p["status_after"] for p in summary["playbooks"]}["pb-1"] == "deleted"
     assert fm(shared, "segment")["status"] == "candidate"
-    pb1 = yaml.safe_load((shared / "playbooks" / "email" / "pb-1.yaml").read_text())
     pb2 = yaml.safe_load((shared / "playbooks" / "email" / "pb-2.yaml").read_text())
-    assert pb1["status"] == "retired" and pb1["source"]["client_refs"] == []
     assert pb2["status"] == "active" and pb2["source"]["client_refs"] == [ref("ledgerly")]
+    assert "deleted" in offboard.render_markdown(summary)
     index = json.loads((shared / "index.json").read_text())
-    assert {e["id"]: e["status"] for e in index["entries"]["lessons"]}["les-20261128-candidate-c1c1"] == "deprecated"
+    assert "les-20261128-candidate-c1c1" not in {e["id"] for e in index["entries"]["lessons"]}
 
 
 def test_unknown_ref_changes_nothing(shared: Path) -> None:
@@ -183,7 +185,9 @@ def test_cli_without_salt(shared: Path, monkeypatch: pytest.MonkeyPatch) -> None
 def test_promotion_helpers() -> None:
     evs = [ev("a", 0.2), ev("b", -0.1, conf="low"), {"client_ref": "c-1", "relative_lift": None}]
     assert promotion.effect_range(evs) == [-0.1, 0.2]
-    assert promotion.effect_ratio(evs[:2]) == 2.0
+    assert promotion.effect_ratio(evs[:2]) is None  # opposite signs: a direction problem, not a ratio
+    assert promotion.effect_ratio([ev("a", 0.2), ev("b", 0.1)]) == 2.0
+    assert promotion.effect_ratio([ev("a", -0.5), ev("b", -0.1)]) == 5.0
     assert promotion.effect_ratio([ev("a", 0.0)]) is None and promotion.effect_range([]) is None
     assert promotion.weakest_confidence(evs[:2]) == "low" and promotion.weakest_confidence([]) == "insufficient"
     promo = {
@@ -197,3 +201,11 @@ def test_promotion_helpers() -> None:
         [ev("a", 0.2), ev("b", 0.3), ev("c", 0.1)], "universal", promo
     )
     assert promotion.scope_problems(evs[:2], "segment", promo)[0].startswith("evidence below medium")
+    wide = [ev("a", 0.05), ev("b", 0.5, vertical="health"), ev("c", 0.3)]
+    assert any("differ 10x" in p for p in promotion.scope_problems(wide, "universal", {**promo, "max_effect_ratio": 5}))
+    assert "evidence points the opposite way to polarity 'negative'" in promotion.scope_problems(
+        [ev("a", 0.2), ev("b", 0.3)], "segment", promo, "negative"
+    )
+    assert any(
+        "no direction" in p for p in promotion.scope_problems([ev("a", 0.0) | {"outcome": None}], "segment", promo)
+    )
