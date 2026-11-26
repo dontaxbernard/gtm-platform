@@ -105,6 +105,8 @@ def _deterministic_ids(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest
     monkeypatch.delenv("GTM_SENDING_KEY", raising=False)
     # Offboarding deletes Claude Code's records of a workspace; never point it at the real ones.
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-config")))
+    # The suite itself may run inside Claude Code: pretend no Claude Code is running (subprocesses too).
+    monkeypatch.setenv("GTM_TEST_PROCESSES", "[]")
     yield
 
 

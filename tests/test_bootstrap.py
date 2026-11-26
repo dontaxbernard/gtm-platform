@@ -256,7 +256,7 @@ def _seed_lessons(home: Path) -> None:
     release.release(shared, "minor", ["Seed lesson."], TODAY)
 
 
-def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> None:
+def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_lessons(home)
     ws = home / "clients" / "gtm-client-northwind-pay"
     data = tmp_path / "plugin-data"
@@ -284,7 +284,15 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     config = Path(os.environ["CLAUDE_CONFIG_DIR"])
     transcripts = config / "projects" / claude_history.encode(os.path.realpath(ws))
     transcripts.mkdir(parents=True)
-    (transcripts / "abc.jsonl").write_text('{"cwd": "x"}\n')
+    (transcripts / "abc.jsonl").write_text(json.dumps({"cwd": os.path.realpath(ws)}) + "\n")
+    (transcripts.parent / (transcripts.name + "-old")).mkdir()
+    (transcripts.parent / (transcripts.name + "-old") / "def.jsonl").write_text('{"message": "no cwd"}\n')
+    monkeypatch.setenv("GTM_TEST_PROCESSES", json.dumps([[9, os.path.realpath(ws)]]))
+    with pytest.raises(offboard.OffboardError, match="still running inside"):
+        offboard.offboard_company(home, "northwind-pay", workspace=ws, plugin_data=data, today=TODAY)
+    assert ws.exists() and registry.get(home, "northwind-pay")["status"] != "inactive"  # type: ignore[index]
+    monkeypatch.setenv("GTM_TEST_PROCESSES", json.dumps([[9, "/elsewhere"]]))  # running, not in the workspace
+    (config / ".claude.json").write_text(json.dumps({"projects": {os.path.realpath(ws): {}}}))
     receipt = offboard.offboard_company(
         home, "northwind-pay", workspace=ws, key_status="removed", plugin_data=data, today=TODAY
     )
@@ -303,6 +311,9 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path) -> No
     text = Path(receipt["receipt_path"]).read_text()
     assert "Northwind Pay" in text and "deleted from your keychain" in text and "1 entry changed" in text
     assert "1 session transcript deleted" in text
+    assert receipt["claude_sessions_left"] == 1 and receipt["claude_settings_skipped"]
+    assert "## Still on this computer" in text and "could not be told apart" in text and "quit every Claude" in text
+    assert "## Not touched by this command" in text and "revoke the sending-tool key" in text
     logs = list((home / "shared" / "review-log").glob("offboarding-2026-12-04-*.md"))
     assert len(logs) == 1 and "Northwind" not in logs[0].read_text() and ref("northwind-pay") in logs[0].read_text()
     assert (

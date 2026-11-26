@@ -52,7 +52,7 @@ KEY_VAR = "GTM_SENDING_KEY"
 KEY_EXPOSURE_RE = re.compile(
     r"GTM_SENDING_KEY|/proc/[^\s/]+/environ|\benviron\b|process\.env\b|\bgetenv\b|\bENV\s*\[|\bENV\.(?:to_|each|keys|values)"
 )
-TEST_CLOCK_RE = re.compile(r"GTM_TEST_CLOCK")
+TEST_CLOCK_RE = re.compile(r"GTM_TEST_")
 ENV_DUMP_COMMANDS = {"env", "printenv"}
 CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json", "connectors/sending.json"})
 
@@ -810,7 +810,11 @@ def rule_g14_secrets(ctx: Ctx) -> Decision | None:
                 "Ask for the one value you need.",
             )
         if TEST_CLOCK_RE.search(command):
-            return Decision(DENY, "G14", "GTM_TEST_CLOCK is for the test suite only; it would fake the clock.")
+            return Decision(
+                DENY,
+                "G14",
+                "GTM_TEST_ settings are for the test suite only; they would fake the clock or running sessions.",
+            )
     return None
 
 

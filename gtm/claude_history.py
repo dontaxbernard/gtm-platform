@@ -6,13 +6,20 @@ Claude Code keeps, per working folder:
   isn't a letter or digit replaced by ``-``;
 - per-session side files named by session id (``file-history/<id>/``, ``todos/<id>*.json``,
   ``session-env/<id>/``, ``debug/<id>.txt``);
+- the prompts typed, in ``<config>/history.jsonl``, each tagged with its project folder;
 - an entry for the folder under ``projects`` in ``.claude.json``.
 
 ``<config>`` is ``$CLAUDE_CONFIG_DIR`` or ``~/.claude``; ``.claude.json`` lives in ``$CLAUDE_CONFIG_DIR``
 when that is set, otherwise in the home folder.
 
-The encoding is lossy (``a-b`` and ``a/b`` encode alike), so a folder whose name merely starts with the
-workspace's encoded name is removed only when its transcripts say they ran inside the workspace.
+The encoding is lossy (``a-b`` and ``a/b`` encode alike), so each transcript is judged by the ``cwd``
+it records: it is deleted if any line ran inside the workspace. A transcript with no ``cwd`` is deleted
+only from the folder whose name is exactly the workspace's encoded path; elsewhere it is counted as
+left behind. After deleting, the same scan runs again, so the receipt reports what is actually left.
+
+A running Claude Code keeps writing its transcript and rewrites ``.claude.json`` from memory, so
+offboarding refuses while a session runs inside the workspace, and leaves ``.claude.json`` alone
+(reporting it) while any Claude Code is running.
 """
 
 from __future__ import annotations
@@ -22,7 +29,9 @@ import json
 import os
 import re
 import shutil
-from dataclasses import dataclass, field
+import subprocess
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,9 +42,12 @@ SIDE_PREFIX_DIRS = ("todos", "debug")
 @dataclass
 class HistoryRemoval:
     sessions: int = 0
-    folders: list[str] = field(default_factory=list)
+    prompts: int = 0
     config_entries: int = 0
     config_error: str | None = None
+    config_skipped: bool = False
+    sessions_left: int = 0
+    config_entries_left: int = 0
 
 
 def _real_home() -> Path:
@@ -58,11 +70,13 @@ def encode(path: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def _spellings(workspace: Path) -> list[str]:
-    """The workspace path as Claude Code may have recorded it (as given and with symlinks resolved)."""
+def spellings(workspace: Path) -> list[str]:
+    """The workspace path as Claude Code may have recorded it: as given, with symlinks resolved, and,
+    once the folder is gone, with its parent's symlinks resolved."""
     out = [os.path.abspath(workspace)]
     with contextlib.suppress(OSError):
         out.append(os.path.realpath(workspace))
+        out.append(os.path.join(os.path.realpath(workspace.parent), workspace.name))
     return list(dict.fromkeys(out))
 
 
@@ -70,38 +84,90 @@ def _within(path: str, roots: list[str]) -> bool:
     return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
 
 
-def _transcript_cwds(folder: Path) -> set[str]:
+# --------------------------------------------------------------------------- #
+# Running Claude Code processes
+# --------------------------------------------------------------------------- #
+
+
+def _looks_like_claude(argv: list[str]) -> bool:
+    return any(
+        os.path.basename(a) == "claude" or (a.endswith(("/claude", "/cli.js")) and "claude" in a) for a in argv[:3]
+    )
+
+
+def claude_processes() -> list[tuple[int, str]]:
+    """(pid, cwd) of every running Claude Code process this user can see; empty if it can't tell."""
+    fake = os.environ.get("GTM_TEST_PROCESSES")
+    if fake is not None and os.environ.get("GTM_TEST_CLOCK") == "1":  # test suite only
+        return [(int(pid), str(cwd)) for pid, cwd in json.loads(fake)]
+    found: list[tuple[int, str]] = []
+    proc = Path("/proc")
+    if proc.is_dir():
+        for entry in proc.iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            with contextlib.suppress(OSError):
+                argv = (entry / "cmdline").read_bytes().split(b"\0")
+                if _looks_like_claude([a.decode("utf-8", "replace") for a in argv if a]):
+                    found.append((int(entry.name), os.readlink(entry / "cwd")))
+        return found
+    if sys.platform == "darwin":  # pragma: no cover - exercised on macOS only
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            pids = subprocess.run(["pgrep", "-x", "claude"], capture_output=True, text=True, check=False)
+            for pid in pids.stdout.split():
+                out = subprocess.run(
+                    ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True, check=False
+                ).stdout
+                cwd = next((line[1:] for line in out.splitlines() if line.startswith("n")), "")
+                found.append((int(pid), cwd))
+    return found
+
+
+def sessions_in(workspace: Path) -> list[int]:
+    roots = spellings(workspace)
+    return [pid for pid, cwd in claude_processes() if _within(cwd, roots)]
+
+
+# --------------------------------------------------------------------------- #
+# Transcripts
+# --------------------------------------------------------------------------- #
+
+
+def _transcript_cwds(transcript: Path) -> set[str]:
     cwds: set[str] = set()
-    for transcript in folder.glob("*.jsonl"):
-        with contextlib.suppress(OSError), transcript.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    cwd = json.loads(line).get("cwd")
-                except (ValueError, AttributeError):
-                    continue
-                if isinstance(cwd, str):
-                    cwds.add(cwd)
+    with contextlib.suppress(OSError), transcript.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                cwd = json.loads(line).get("cwd")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(cwd, str):
+                cwds.add(cwd)
     return cwds
 
 
-def project_folders(workspace: Path) -> list[Path]:
-    """Transcript folders for the workspace and for sessions started inside it."""
+def scan(workspace: Path) -> tuple[list[Path], int]:
+    """(transcripts that belong to the workspace, transcripts that may but can't be told apart)."""
     projects = config_dir() / "projects"
     if not projects.is_dir():
-        return []
-    roots = _spellings(workspace)
+        return [], 0
+    roots = spellings(workspace)
     exact = {encode(r) for r in roots}
-    found: list[Path] = []
+    mine: list[Path] = []
+    unsure = 0
     for folder in sorted(projects.iterdir()):
         if not folder.is_dir():
             continue
-        if folder.name in exact:
-            found.append(folder)
-        elif any(folder.name.startswith(e + "-") for e in exact):
-            cwds = _transcript_cwds(folder)
-            if cwds and all(_within(c, roots) for c in cwds):
-                found.append(folder)
-    return found
+        is_exact = folder.name in exact
+        if not (is_exact or any(folder.name.startswith(e + "-") for e in exact)):
+            continue
+        for transcript in sorted(folder.glob("*.jsonl")):
+            cwds = _transcript_cwds(transcript)
+            if any(_within(c, roots) for c in cwds) or (not cwds and is_exact):
+                mine.append(transcript)
+            elif not cwds:
+                unsure += 1
+    return mine, unsure
 
 
 def _remove_side_files(session_id: str) -> None:
@@ -122,37 +188,70 @@ def _remove_side_files(session_id: str) -> None:
                     item.unlink()
 
 
-def _remove_config_entries(roots: list[str]) -> int:
-    path = config_file()
+def _rewrite(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".gtm-tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, path.stat().st_mode & 0o777)
+    tmp.replace(path)
+
+
+def _remove_prompts(roots: list[str]) -> int:
+    """Drop the workspace's prompts from Claude Code's prompt history."""
+    path = config_dir() / "history.jsonl"
     if not path.is_file():
         return 0
+    kept: list[str] = []
+    removed = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            project = json.loads(line).get("project")
+        except (ValueError, AttributeError):
+            project = None
+        if isinstance(project, str) and _within(project, roots):
+            removed += 1
+        else:
+            kept.append(line)
+    if removed:
+        _rewrite(path, "".join(f"{line}\n" for line in kept))
+    return removed
+
+
+def _config_entries(roots: list[str]) -> tuple[Any, list[str]]:
+    path = config_file()
+    if not path.is_file():
+        return None, []
     data: Any = json.loads(path.read_text(encoding="utf-8"))
     projects = data.get("projects") if isinstance(data, dict) else None
     if not isinstance(projects, dict):
-        return 0
-    doomed = [key for key in projects if isinstance(key, str) and _within(key, roots)]
-    if not doomed:
-        return 0
-    for key in doomed:
-        del projects[key]
-    tmp = path.with_name(path.name + ".gtm-tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.chmod(tmp, path.stat().st_mode & 0o777)
-    tmp.replace(path)
-    return len(doomed)
+        return data, []
+    return data, [key for key in projects if isinstance(key, str) and _within(key, roots)]
 
 
 def remove(workspace: Path) -> HistoryRemoval:
-    """Delete Claude Code's transcripts, side files and settings entry for ``workspace``."""
+    """Delete Claude Code's transcripts, side files, prompts and settings entry for ``workspace``,
+    then scan again and report what is left."""
     result = HistoryRemoval()
-    for folder in project_folders(workspace):
-        for transcript in folder.glob("*.jsonl"):
-            _remove_side_files(transcript.stem)
-            result.sessions += 1
-        result.folders.append(folder.as_posix())
-        shutil.rmtree(folder)
+    roots = spellings(workspace)
+    transcripts, _ = scan(workspace)
+    for transcript in transcripts:
+        _remove_side_files(transcript.stem)
+        transcript.unlink()
+        result.sessions += 1
+        with contextlib.suppress(OSError):
+            transcript.parent.rmdir()  # only when nothing else is left in it
+    result.prompts = _remove_prompts(roots)
     try:
-        result.config_entries = _remove_config_entries(_spellings(workspace))
+        data, doomed = _config_entries(roots)
+        if doomed and claude_processes():
+            result.config_skipped = True  # a running Claude Code would write the entry back
+        elif doomed:
+            for key in doomed:
+                del data["projects"][key]
+            _rewrite(config_file(), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            result.config_entries = len(doomed)
+        result.config_entries_left = len(_config_entries(roots)[1])
     except (OSError, ValueError) as exc:
         result.config_error = f"{config_file()}: {exc}"
+    left, unsure = scan(workspace)
+    result.sessions_left = len(left) + unsure
     return result

@@ -54,6 +54,10 @@ PY
             "GTM_KEYCHAIN_BACKEND": "macos",
             "FAKE_KEYCHAIN": str(tmp_path / "keychain"),
             "CLAUDE_PLUGIN_DATA": str(tmp_path / "plugin-data"),
+            # Offboarding deletes Claude Code's records; keep it away from the real ones and running sessions.
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+            "GTM_TEST_CLOCK": "1",
+            "GTM_TEST_PROCESSES": "[]",
             "GIT_AUTHOR_NAME": "Test",
             "GIT_AUTHOR_EMAIL": "test@noreply.test",
             "GIT_COMMITTER_NAME": "Test",
@@ -379,8 +383,13 @@ def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     assert "withdraw every lesson" in aborted.stderr and "no upstream" in aborted.stderr
     assert "never opted in" in gtm(env, "offboard", "acme", "--keep-lessons", "--yes").stderr
 
+    live = gtm({**env, "GTM_TEST_PROCESSES": json.dumps([[77, str(ws)]])}, "offboard", "acme", "--yes")
+    assert live.returncode != 0 and "still running inside" in live.stderr and "process 77" in live.stderr
+    assert ws.exists() and "gtm-sending-acme" in keychain(env)  # stopped before deleting anything
+
     proc = gtm(env, "offboard", "acme", stdin="acme\n")
     assert proc.returncode == 0, proc.stderr
+    assert "Not touched by this command" in proc.stdout and "revoke the sending-tool key" in proc.stdout
     assert "# Offboarding receipt: Acme" in proc.stdout and "deleted from your keychain" in proc.stdout
     assert "none of the company's names or domains appear" in proc.stdout
     assert not ws.exists() and "gtm-sending-acme" not in keychain(env)

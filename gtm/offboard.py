@@ -242,6 +242,8 @@ def plan_company(review: Path, client_id: str, workspace: Path | None = None) ->
         "workspace": workspace.as_posix() if workspace else None,
         "workspace_exists": bool(workspace and workspace.exists()),
         "warnings": workspace_warnings(workspace) if workspace else [],
+        # Claude Code sessions running inside the workspace would write their transcript back.
+        "live_sessions": claude_history.sessions_in(workspace) if workspace else [],
     }
 
 
@@ -314,6 +316,12 @@ def _write_review_log(shared: Path, summary: dict[str, Any], mode: str, today: d
     return path
 
 
+LIVE_SESSIONS_TEXT = (
+    "Claude Code is still running inside the company's workspace (process {pids}); it would keep writing "
+    "the session's history. Quit every Claude Code session in that folder, then run this again."
+)
+
+
 def offboard_company(
     review: Path,
     client_id: str,
@@ -333,6 +341,8 @@ def offboard_company(
         raise OffboardError(
             f"'{client_id}' never opted in to sharing lessons, so its lessons can't be kept; run without --keep-lessons"
         )
+    if plan["live_sessions"]:
+        raise OffboardError(LIVE_SESSIONS_TEXT.format(pids=", ".join(str(p) for p in plan["live_sessions"])))
     if workspace is not None and workspace.exists():
         found = json.loads((workspace / "client.json").read_text(encoding="utf-8")).get("id")
         if found != client_id:
@@ -415,8 +425,14 @@ def offboard_company(
         "plugin_state_files_removed": state_removed,
         "audit_lines_removed": audit_removed,
         "claude_sessions_removed": history.sessions,
+        "claude_prompts_removed": history.prompts,
+        "claude_sessions_left": history.sessions_left,
         "claude_settings_entries_removed": history.config_entries,
+        "claude_settings_entries_left": history.config_entries_left,
+        "claude_settings_skipped": history.config_skipped,
         "claude_settings_error": history.config_error,
+        "claude_config_dir": claude_history.config_dir().as_posix(),
+        "claude_config_file": claude_history.config_file().as_posix(),
         "sending_key": key_status,
         "registry_status": "inactive",
     }
@@ -444,16 +460,53 @@ def _count(n: int, singular: str, plural: str | None = None) -> str:
 
 def _history_text(r: dict[str, Any]) -> str:
     sessions = int(r.get("claude_sessions_removed") or 0)
+    prompts = int(r.get("claude_prompts_removed") or 0)
     entries = int(r.get("claude_settings_entries_removed") or 0)
     text = (
         f"{_count(sessions, 'session transcript')} deleted, with their file backups and to-do lists"
         if sessions
         else "no session transcripts found"
     )
+    text += f"; {_count(prompts, 'typed prompt')} removed from the prompt history"
     text += f"; {_count(entries, 'settings entry', 'settings entries')} removed from Claude Code's settings file"
-    if r.get("claude_settings_error"):
-        text += f" (could not update {r['claude_settings_error']}: remove the workspace's entry by hand)"
     return text
+
+
+def _history_left(r: dict[str, Any]) -> list[str]:
+    """What is still on this computer after the rescan, each with what to do about it."""
+    out = []
+    left = int(r.get("claude_sessions_left") or 0)
+    if left:
+        out.append(
+            f"{_count(left, 'session transcript')} under {r.get('claude_config_dir')}/projects may belong to the "
+            "workspace but could not be told apart from other folders' transcripts: open each and delete it "
+            "if it is the company's"
+        )
+    entries = int(r.get("claude_settings_entries_left") or 0)
+    if r.get("claude_settings_skipped"):
+        out.append(
+            f"Claude Code was running, so its settings file ({r.get('claude_config_file')}) was left alone "
+            f"({_count(entries, 'entry', 'entries')} for the workspace): quit every Claude Code session and run "
+            "`gtm offboard` again"
+        )
+    elif entries:
+        out.append(
+            f"{_count(entries, 'settings entry', 'settings entries')} for the workspace still in "
+            f"{r.get('claude_config_file')}: remove them by hand"
+        )
+    if r.get("claude_settings_error"):
+        out.append(f"could not update {r['claude_settings_error']}: remove the workspace's entry by hand")
+    return out
+
+
+UNTOUCHED = (
+    "the company's own repository on its GitHub, which stays with the company",
+    "past versions in the shared brain's git history (a random code and aggregate numbers, never the "
+    "company's name), and any copy of the shared brain you pushed elsewhere before this release",
+    "other companies' workspaces keep their copy of the previous shared-brain version until their next `gtm sync`",
+    "transcripts of Claude Code sessions run from your review workspace, Claude Code's shell snapshots, and "
+    "backups of its settings file",
+)
 
 
 def render_receipt(r: dict[str, Any]) -> str:
@@ -488,9 +541,16 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"- Claude Code history: {_history_text(r)}",
         "- Registry: marked inactive; the company's names stay on the blocklist so they can never be written "
         "into the shared brain",
-        "",
-        "Anything pushed to the company's own GitHub stays with the company.",
     ]
+    left = _history_left(r)
+    if left:
+        lines += ["", "## Still on this computer", ""] + [f"- {item}" for item in left]
+    lines += ["", "## Not touched by this command", ""] + [f"- {item}" for item in UNTOUCHED]
+    if r["sending_key"] != "not-applicable":
+        lines += [
+            "",
+            "Ask the company to revoke the sending-tool key in its sending tool, even though your copy is gone.",
+        ]
     return "\n".join(lines) + "\n"
 
 

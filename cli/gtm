@@ -525,6 +525,9 @@ cmd_offboard() {
   share="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin)["share_lessons"] else "")')"
   secret_ref="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret_ref"] or "")')"
   warnings="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["warnings"]))')"
+  local live
+  live="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(", ".join(map(str, json.load(sys.stdin)["live_sessions"])))')"
+  [[ -z "$live" ]] || die "Claude Code is still running inside $dir (process $live); quit every Claude Code session in that folder, then run gtm offboard again. Nothing was changed."
   [[ -z "$keep" || -n "$share" ]] || die "$name never opted in to sharing lessons, so they can't be kept; run without --keep-lessons"
   [[ "$status" != inactive ]] || warn "$name is already offboarded; running again re-checks and cleans up"
 
@@ -539,6 +542,7 @@ cmd_offboard() {
     esac
     [[ ! -d "$dir" ]] || printf '  - delete your local copy of its workspace (%s)\n' "$dir"
     printf '  - mark it inactive in your registry (its names stay blocked from the shared brain)\n'
+    printf '  - delete Claude Code'"'"'s history of that workspace (transcripts, file backups, typed prompts, settings entry)\n'
     printf 'The company keeps its own workspace repository.\n\n'
   } >&2
   if [[ -n "$warnings" ]]; then
