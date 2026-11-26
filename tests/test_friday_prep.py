@@ -62,8 +62,9 @@ def experiment(
     lessons: tuple[str, ...] = (),
     start: datetime = START,
     conclude: bool = True,
+    root: Path | None = None,
 ) -> str:
-    repo = entries.ClientRepo(home / "clients" / f"gtm-client-{cid}")
+    repo = entries.ClientRepo(root or home / "clients" / f"gtm-client-{cid}")
     path = entries.plan(
         repo,
         slug=slug,

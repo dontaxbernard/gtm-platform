@@ -69,9 +69,9 @@ class Company:
     anti_patterns: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-def workspace_dir(workspace: Path, client_id: str) -> Path | None:
+def workspace_dir(workspace: Path, client_id: str, clients: Path | None = None) -> Path | None:
     for name in (f"gtm-client-{client_id}", client_id):
-        candidate = workspace / "clients" / name
+        candidate = (clients or workspace / "clients") / name
         if (candidate / "client.json").is_file():
             return candidate
     return None
@@ -92,7 +92,7 @@ def _frontmatters(folder: Path) -> list[dict[str, Any]]:
     return out
 
 
-def load_companies(workspace: Path) -> tuple[list[Company], int]:
+def load_companies(workspace: Path, clients: Path | None = None) -> tuple[list[Company], int]:
     """(contributing companies, count of active companies that did not opt in)."""
     registry_path = workspace / "registry" / "clients.json"
     if not registry_path.is_file():
@@ -106,9 +106,10 @@ def load_companies(workspace: Path) -> tuple[list[Company], int]:
         if not entry.get("share_lessons"):
             skipped += 1
             continue
-        root = workspace_dir(workspace, str(entry["id"]))
+        root = workspace_dir(workspace, str(entry["id"]), clients)
         if root is None:
-            raise PrepError(f"'{entry['id']}' shares lessons but its workspace is not under {workspace / 'clients'}")
+            where = clients or workspace / "clients"
+            raise PrepError(f"'{entry['id']}' shares lessons but its workspace is not under {where}")
         company = Company(str(entry["id"]), _ref(entry), root, read_json(root / "client.json"))
         company.decisions = sorted(_frontmatters(root / "decisions"), key=lambda d: str(d.get("id")))
         company.winners = {str(w.get("decision_ref")): w for w in _frontmatters(root / "winners")}
@@ -299,7 +300,12 @@ def entry_id(key: str, polarity: str, pattern_keys: Sequence[str], today: date) 
 
 
 def build_report(
-    workspace: Path, today: date, *, audit: Path | None = None, plugin_data: Path | None = None
+    workspace: Path,
+    today: date,
+    *,
+    audit: Path | None = None,
+    plugin_data: Path | None = None,
+    clients: Path | None = None,
 ) -> dict[str, Any]:
     shared = workspace / "shared"
     if not (shared / "config" / "gtm.json").is_file():
@@ -308,7 +314,7 @@ def build_report(
     promo = config["promotion"]
     banned = compliance.load_banned(shared)
     taxonomy = compliance.load_taxonomy_keys(shared)
-    companies, skipped = load_companies(workspace)
+    companies, skipped = load_companies(workspace, clients)
     entries = load_shared_entries(shared)
     by_key: dict[str, SharedEntry] = {}
     for e in entries:
@@ -475,7 +481,7 @@ def build_report(
                 }
             )
 
-    playbooks = _playbooks(companies, groups, shared, workspace)
+    playbooks = _playbooks(companies, groups, shared, workspace) if clients is None else []
     ops = _ops_metrics(companies, audit, plugin_data)
     changed_efficacy = any(row["status"] != row["previous_status"] for row in eff_rows)
     actionable = [g for g in groups if g["new_evidence"] and g["verdict"] != "reject"]

@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 
 from gtm import index as gindex
-from gtm.bootstrap import commit_all, git, is_repo, semver
+from gtm.bootstrap import BootstrapError, commit_all, git, is_repo, semver
 from gtm.util import read_frontmatter, write_frontmatter
 
 PARTS = ("major", "minor", "patch")
@@ -78,3 +78,43 @@ def release(shared: Path, part: str, notes: list[str], today: date, *, commit_me
         commit_all(shared, commit_message or f"release: shared brain {new}")
         git(shared, "tag", "-a", f"v{new}", "-m", f"Shared brain {new}")
     return new
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`gtm release`: validate the shared brain, then bump, tag and record a release."""
+    import argparse
+    import json
+    import sys
+
+    from gtm import anonymize
+    from gtm.util import NOW_HELP, override_clock, read_json, utcnow
+    from gtm.validation import validate_repo
+
+    ap = argparse.ArgumentParser(prog="release_shared.py", description=main.__doc__)
+    ap.add_argument("part", nargs="?", choices=PARTS, default="patch")
+    ap.add_argument("--shared", type=Path, required=True)
+    ap.add_argument("--registry", type=Path, help="registry/clients.json, the identity blocklist")
+    ap.add_argument("--note", action="append", default=[], help="a changelog line (repeatable)")
+    ap.add_argument("--now", help=NOW_HELP)
+    args = ap.parse_args(argv)
+    today = (override_clock(args.now) or utcnow()).date()
+    try:
+        if not is_repo(args.shared):
+            raise ReleaseError(f"{args.shared} is not a git repository")
+        if git(args.shared, "status", "--porcelain"):
+            raise ReleaseError("the shared brain has uncommitted changes; commit them (or gtm review --accept) first")
+        branch = git(args.shared, "rev-parse", "--abbrev-ref", "HEAD")
+        if branch.startswith("friday-review/"):
+            raise ReleaseError(f"the shared brain is on {branch}; accept it with gtm review --accept first")
+        denylist = anonymize.denylist_from_registry(read_json(args.registry)) if args.registry else []
+        issues = validate_repo(args.shared, denylist)
+        if issues:
+            raise ReleaseError(
+                "the shared brain does not validate:\n" + "\n".join(f"  {i.path}: {i.message}" for i in issues)
+            )
+        version = release(args.shared, args.part, args.note or [f"{args.part.capitalize()} release."], today)
+    except (ReleaseError, BootstrapError, ValueError, OSError) as exc:
+        print(f"release: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({"version": version, "tag": f"v{version}"}))
+    return 0
