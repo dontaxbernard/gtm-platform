@@ -13,7 +13,7 @@ I use a personal tool I built to run outbound more rigorously: every campaign ch
 
 ## How results stay honest
 
-Before a campaign change launches, its plan (the hypothesis, the variants, the metric, the sample size and when to stop) is sealed with a fingerprint, so it can't be quietly changed once results come in. Every stored number records a fingerprint of the sending-tool report it was read from, and results read before the planned end date are flagged rather than reported as final.
+Before a campaign change launches, its plan (the hypothesis, the variants, the metric, the sample size and when to stop) is sealed with a fingerprint, so it can't be quietly changed once results come in. Numbers read from your sending tool record a fingerprint of the report they came from, and an experiment whose numbers were read before its planned end date is flagged as peeked, not reported as a result.
 
 ## What I keep, and only with your permission
 
