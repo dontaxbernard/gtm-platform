@@ -30,7 +30,7 @@ gtm setup                      # once: your personal home and shared brain under
 gtm onboard <company-id>       # new company: key into your keychain, workspace, registry entry
 gtm start <company-id>         # work in that company's workspace with its key loaded
 gtm key <company-id>           # replace (or --remove) the company's sending-tool key
-gtm connect <company-id> <url> # connect its sending tool; --read-tool / --metrics-tool name report tools
+gtm connect <company-id> <url> # connect its sending tool (https address or local server path); --read-tool / --metrics-tool name report tools
 gtm sync <company-id>          # update the workspace's copy of your shared brain
 gtm status                     # open experiments, shared-brain version gap, lesson warnings
 gtm offboard <company-id>      # leaving: withdraw its lessons, delete its key and local data, print a receipt

@@ -575,3 +575,136 @@ def test_cli_client_without_a_registry(tmp_path: Path) -> None:
             "--shared", str(shared),
             "--registry", str(tmp_path / "missing.json")]  # fmt: skip
     assert bootstrap.main(args) == 0
+
+
+def test_connect_local_command_keeps_the_key_out_of_config_and_args(tmp_path: Path) -> None:
+    from gtm import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "client.json").write_text("{}")
+    bridge = tmp_path / "My Tools" / "sending-bridge"
+    bridge.parent.mkdir()
+    bridge.write_text("#!/bin/sh\n")
+    bridge.chmod(0o755)
+    path = bootstrap.connect_sending(ws, str(bridge))
+    server = json.loads(path.read_text())["mcpServers"]["sending"]
+    assert server == {
+        "type": "stdio",
+        "command": str(bridge),
+        "args": [],
+        "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}"},
+    }
+    assert "url" not in server and "headers" not in server
+    assert bootstrap.main(["connect", str(ws), "--url", str(bridge)]) == 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["bridge --api-key=abc", "bridge?api_key=abc", "${GTM_SENDING_KEY}", "bridge\nX: 1", "'quoted'", "a\\b"],
+)
+def test_connect_refuses_bad_local_paths_and_writes_nothing(tmp_path: Path, name: str) -> None:
+    from gtm import bootstrap
+
+    (tmp_path / "client.json").write_text("{}")
+    bridge = tmp_path / name  # a real executable, so only the path rule can refuse it
+    bridge.write_text("#!/bin/sh\n")
+    bridge.chmod(0o755)
+    (tmp_path / "sub").mkdir()
+    good = tmp_path / "bridge"
+    good.write_text("#!/bin/sh\n")
+    good.chmod(0o755)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    for target in (str(bridge), f"{tmp_path}/sub/../bridge", "relative/bridge"):
+        with pytest.raises(bootstrap.BootstrapError):
+            bootstrap.connect_sending(tmp_path, target)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before and not (tmp_path / ".mcp.json").exists()
+
+
+def test_connect_local_refuses_missing_or_non_executable_and_header_flags(tmp_path: Path) -> None:
+    from gtm import bootstrap
+
+    (tmp_path / "client.json").write_text("{}")
+    existing = {"mcpServers": {"sending": {"type": "http", "url": "https://mcp.sender.example/mcp"}}}
+    (tmp_path / ".mcp.json").write_text(json.dumps(existing))
+    plain = tmp_path / "bridge"
+    plain.write_text("#!/bin/sh\n")
+    plain.chmod(0o644)
+    runnable = tmp_path / "runnable"
+    runnable.write_text("#!/bin/sh\n")
+    runnable.chmod(0o755)
+    for target, kwargs in (
+        (str(tmp_path / "missing"), {}),
+        (str(plain), {}),
+        (str(tmp_path), {}),
+        (str(runnable), {"header": "X-Api-Key"}),
+        (str(runnable), {"scheme": "none"}),
+    ):
+        with pytest.raises(bootstrap.BootstrapError):
+            bootstrap.connect_sending(tmp_path, target, **kwargs)
+    assert json.loads((tmp_path / ".mcp.json").read_text()) == existing  # the old connection is untouched
+
+
+def _executable(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_connect_refuses_a_local_tool_the_assistant_could_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "client.json").write_text("{}")
+    inside = _executable(ws / "tools" / "bridge")
+    link = tmp_path / "outside-link"
+    link.symlink_to(inside)  # looks outside, runs a file inside
+    engine = tmp_path / "engine"
+    monkeypatch.setattr(bootstrap, "ENGINE_ROOT", engine)
+    in_engine = _executable(engine / "bridge")
+    before = {p: p.read_bytes() for p in ws.rglob("*") if p.is_file()}
+    for target in (inside, link, in_engine):
+        with pytest.raises(bootstrap.BootstrapError, match="where the assistant can edit it"):
+            bootstrap.connect_sending(ws, str(target))
+    assert {p: p.read_bytes() for p in ws.rglob("*") if p.is_file()} == before and not (ws / ".mcp.json").exists()
+
+
+def test_connect_stores_the_resolved_path(tmp_path: Path) -> None:
+    from gtm import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "client.json").write_text("{}")
+    real = _executable(tmp_path / "tools" / "bridge-1.0")
+    link = tmp_path / "bridge"
+    link.symlink_to(real)
+    path = bootstrap.connect_sending(ws, str(link))
+    assert json.loads(path.read_text())["mcpServers"]["sending"]["command"] == str(real.resolve())
+    bad = tmp_path / "bad"
+    bad.symlink_to(_executable(tmp_path / "t$x" / "bridge"))  # a safe-looking link to an unsafe path
+    with pytest.raises(bootstrap.BootstrapError, match="may hold only"):
+        bootstrap.connect_sending(ws, str(bad))
+
+
+def test_changing_the_sending_tool_clears_its_declared_reads(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from gtm import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = {"connectors": {"sending": {"secret_ref": "env:KEY", "read_tools": ["a"], "metrics_tools": ["a"]}}}
+    (ws / "client.json").write_text(json.dumps(doc))
+    bootstrap.connect_sending(ws, "https://mcp.sender.example/mcp")  # first connect: no earlier server
+    assert "read_tools" not in json.loads((ws / "client.json").read_text())["connectors"]["sending"]
+    doc["connectors"]["sending"] = {"secret_ref": "env:KEY", "read_tools": ["list_campaigns"]}
+    (ws / "client.json").write_text(json.dumps(doc))
+    bootstrap.connect_sending(ws, "https://mcp.sender.example/mcp", header="X-Api-Key", scheme="none")  # same tool
+    assert json.loads((ws / "client.json").read_text())["connectors"]["sending"]["read_tools"] == ["list_campaigns"]
+    capsys.readouterr()
+    bootstrap.connect_sending(ws, str(_executable(tmp_path / "bridge")))  # another tool
+    sending = json.loads((ws / "client.json").read_text())["connectors"]["sending"]
+    assert sending == {"secret_ref": "env:KEY"} and "were cleared" in capsys.readouterr().err
+    (ws / "client.json").write_text("[]")  # not an object: nothing to clear, connect still works
+    bootstrap.connect_sending(ws, "https://mcp.sender.example/v2")
+    assert json.loads((ws / "client.json").read_text()) == []
