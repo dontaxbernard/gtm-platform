@@ -598,24 +598,24 @@ def test_connect_local_command_keeps_the_key_out_of_config_and_args(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
-    "target",
-    [
-        "relative/bridge",
-        "/tools/bridge --api-key=abc",
-        "/tools/bridge?api_key=abc",
-        "/tools/${GTM_SENDING_KEY}",
-        "/tools/bridge\nX: 1",
-        "/tools/'quoted'",
-        "/tools/../etc/bridge",
-    ],
+    "name",
+    ["bridge --api-key=abc", "bridge?api_key=abc", "${GTM_SENDING_KEY}", "bridge\nX: 1", "'quoted'", "a\\b"],
 )
-def test_connect_refuses_bad_local_paths_and_writes_nothing(tmp_path: Path, target: str) -> None:
+def test_connect_refuses_bad_local_paths_and_writes_nothing(tmp_path: Path, name: str) -> None:
     from gtm import bootstrap
 
     (tmp_path / "client.json").write_text("{}")
+    bridge = tmp_path / name  # a real executable, so only the path rule can refuse it
+    bridge.write_text("#!/bin/sh\n")
+    bridge.chmod(0o755)
+    (tmp_path / "sub").mkdir()
+    good = tmp_path / "bridge"
+    good.write_text("#!/bin/sh\n")
+    good.chmod(0o755)
     before = sorted(p.name for p in tmp_path.iterdir())
-    with pytest.raises(bootstrap.BootstrapError):
-        bootstrap.connect_sending(tmp_path, target)
+    for target in (str(bridge), f"{tmp_path}/sub/../bridge", "relative/bridge"):
+        with pytest.raises(bootstrap.BootstrapError):
+            bootstrap.connect_sending(tmp_path, target)
     assert sorted(p.name for p in tmp_path.iterdir()) == before and not (tmp_path / ".mcp.json").exists()
 
 
@@ -628,12 +628,15 @@ def test_connect_local_refuses_missing_or_non_executable_and_header_flags(tmp_pa
     plain = tmp_path / "bridge"
     plain.write_text("#!/bin/sh\n")
     plain.chmod(0o644)
+    runnable = tmp_path / "runnable"
+    runnable.write_text("#!/bin/sh\n")
+    runnable.chmod(0o755)
     for target, kwargs in (
         (str(tmp_path / "missing"), {}),
         (str(plain), {}),
         (str(tmp_path), {}),
-        (str(plain), {"header": "X-Api-Key"}),
-        (str(plain), {"scheme": "none"}),
+        (str(runnable), {"header": "X-Api-Key"}),
+        (str(runnable), {"scheme": "none"}),
     ):
         with pytest.raises(bootstrap.BootstrapError):
             bootstrap.connect_sending(tmp_path, target, **kwargs)
