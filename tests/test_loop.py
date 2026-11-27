@@ -571,3 +571,110 @@ def test_accept_keeps_the_main_lines_version_on_a_conflict(home: Path, tmp_path:
     release.release(shared, "patch", ["by hand"], NOW.date())
     review.accept(home, NOW.date())
     assert (shared / "VERSION").read_text().strip() != "9.9.9" and git(shared, "status", "--porcelain") == ""
+
+
+# --------------------------------------------------------------------------- #
+# Stress trial 2: a review prepared before a company left must not bring its evidence back
+# --------------------------------------------------------------------------- #
+
+
+def _review_with_new_evidence(home: Path, dest: Path) -> str:
+    """A weekly review that writes a lesson from northwind-pay and ledgerly; returns its branch."""
+    for cid in ("northwind-pay", "ledgerly"):
+        experiment(home, cid, MEDIUM_WIN)
+        commit(home / "clients" / f"gtm-client-{cid}")
+    review.prepare(home, dest, NOW.date())
+    rep = friday_prep.build_report(dest, NOW.date())
+    friday_prep.apply(dest, rep, NOW.date())
+    finish(dest / rep["groups"][0]["entry_path"])
+    return review.branch_for(NOW.date())
+
+
+def _ref(home: Path, cid: str) -> str:
+    return str((registry.get(home, cid) or {})["client_ref"])
+
+
+def test_offboarding_deletes_a_collected_review_that_holds_the_companys_evidence(home: Path, tmp_path: Path) -> None:
+    from gtm import offboard
+
+    shared = home / "shared"
+    dest = tmp_path / "review-session"
+    branch = _review_with_new_evidence(home, dest)
+    review.collect(home, dest, NOW.date())
+    review.remove_session(dest)
+    ref = _ref(home, "northwind-pay")
+    assert review.branches_bringing_back(shared, ref) == [branch]
+    receipt = offboard.offboard_company(
+        home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay", today=NOW.date()
+    )
+    assert receipt["review_branches_deleted"] == [branch] and not git(shared, "branch", "--list", branch)
+    text = offboard.render_receipt(receipt)
+    assert f"Unaccepted weekly review: {branch} deleted" in text and "gtm review --fresh" in text
+    with pytest.raises(review.ReviewError, match="no weekly-review branch"):
+        review.accept(home, NOW.date())
+    assert ref not in "".join(p.read_text() for p in shared.rglob("*.md") if "review-log" not in p.parts)
+    # Another company's offboarding with no such branch says nothing about it.
+    other = offboard.offboard_company(home, "ledgerly", workspace=home / "clients" / "gtm-client-ledgerly")
+    assert other["review_branches_deleted"] == [] and "Unaccepted weekly review" not in offboard.render_receipt(other)
+
+
+def test_accept_refuses_and_deletes_a_review_collected_after_the_company_left(home: Path, tmp_path: Path) -> None:
+    from gtm import offboard
+
+    shared = home / "shared"
+    dest = tmp_path / "review-session"
+    branch = _review_with_new_evidence(home, dest)
+    ws = home / "clients" / "gtm-client-northwind-pay"
+    offboard.offboard_company(home, "northwind-pay", workspace=ws, review_session=dest, today=NOW.date())
+    review.collect(home, dest, NOW.date())  # the open session still held the evidence it had written
+    head = git(shared, "rev-parse", "HEAD")
+    with pytest.raises(
+        review.ReviewError, match=r"would put back evidence from a company that has left.*branch was deleted"
+    ):
+        review.accept(home, NOW.date())
+    assert git(shared, "rev-parse", "HEAD") == head and not git(shared, "branch", "--list", branch)
+
+
+def test_accept_still_merges_evidence_a_departed_company_agreed_to_keep(home: Path, tmp_path: Path) -> None:
+    from gtm import offboard
+
+    shared = home / "shared"
+    seed_active_lesson(home)
+    offboard.offboard_company(
+        home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay", keep_lessons=True
+    )
+    ref = _ref(home, "northwind-pay")
+    assert review.branches_bringing_back(shared, ref) == []  # the main line still holds it, by agreement
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "review-log" / "2026-12-04.md").write_text("# Weekly review\n\nNothing new.\n")
+    review.collect(home, dest, NOW.date())
+    assert review.accept(home, NOW.date())["merged"] == review.branch_for(NOW.date())
+
+
+def test_accept_checks_the_merged_result_whatever_the_route(home: Path, tmp_path: Path) -> None:
+    """A review written after the company left, with its evidence pasted back in by hand, is refused too."""
+    from gtm import offboard
+
+    shared = home / "shared"
+    seed_active_lesson(home)
+    ref = _ref(home, "northwind-pay")
+    lesson = next(p for p in shared.glob("lessons/*.md") if ref in p.read_text())
+    stolen = lesson.read_text()
+    offboard.offboard_company(home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay")
+    assert ref not in "".join(p.read_text() for p in shared.glob("lessons/*.md"))
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "lessons" / "pasted.md").write_text(stolen.replace("Question subjects", "Pasted"))
+    review.collect(home, dest, NOW.date())
+    head = git(shared, "rev-parse", "HEAD")
+    with pytest.raises(review.ReviewError, match=ref):
+        review.accept(home, NOW.date())
+    assert git(shared, "rev-parse", "HEAD") == head and git(shared, "status", "--porcelain") == ""
+    assert review._review_branches(shared) == []
+
+
+def test_the_privacy_search_fails_closed(home: Path, tmp_path: Path) -> None:
+    with pytest.raises(review.ReviewError, match="could not search"):
+        review._holds(home / "shared", "no-such-revision", "c-00000000")
+    assert review.branches_bringing_back(tmp_path, "c-00000000") == []
