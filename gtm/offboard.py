@@ -391,6 +391,12 @@ def offboard_company(
     company_terms = anonymize.denylist_from_clients([entry])
     findings = [i for i in leaks.scan(shared, company_terms) if i.rule == "identity"]
 
+    from gtm.review import branches_bringing_back
+
+    # A review prepared before this still holds the company's evidence: it can't be accepted, so delete it.
+    pending = branches_bringing_back(shared, ref)
+    for branch in pending:
+        git(shared, "branch", "-q", "-D", branch)
     history = claude_history.remove(workspace) if workspace is not None else claude_history.HistoryRemoval()
     workspace_deleted = False
     if workspace is not None and workspace.exists():
@@ -453,6 +459,7 @@ def offboard_company(
         "claude_settings_error": history.config_error,
         "claude_config_dir": claude_history.config_dir().as_posix(),
         "review_copy_removed": review_copy,
+        "review_branches_deleted": pending,
         "review_sessions_removed": review_history.sessions,
         "claude_config_file": claude_history.config_file().as_posix(),
         "sending_key": key_status,
@@ -570,6 +577,14 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"{_count(int(r.get('audit_lines_removed') or 0), 'audit log line')} removed",
         f"- Claude Code history: {_history_text(r)}",
         f"- Weekly review workspace: {_review_text(r)}",
+        *(
+            [
+                f"- Unaccepted weekly review: {', '.join(r['review_branches_deleted'])} deleted, because it was "
+                "prepared before this and still held the company's evidence; run gtm review --fresh"
+            ]
+            if r.get("review_branches_deleted")
+            else []
+        ),
         "- Registry: marked inactive; the company's names stay on the blocklist so they can never be written "
         "into the shared brain",
     ]

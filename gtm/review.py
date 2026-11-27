@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import date
@@ -172,6 +173,34 @@ def _merge(shared: Path, branch: str) -> None:
         git(shared, "commit", "-q", "--no-verify", "-m", f"accept weekly review {branch.removeprefix(BRANCH_PREFIX)}")
 
 
+# Files that record an offboarding by the company's anonymous ref, by design; everything else must not hold it.
+RECORDS = (":(exclude)CHANGELOG.md", ":(exclude)review-log")
+
+
+def _holds(shared: Path, rev: str, ref: str) -> bool:
+    """True if ``rev`` holds ``ref`` anywhere but the offboarding records. A privacy check, so any git error
+    other than "no match" stops instead of reading as clean."""
+    proc = subprocess.run(
+        ["git", "grep", "-q", "-F", ref, rev, "--", ".", *RECORDS], cwd=shared, capture_output=True, text=True
+    )
+    if proc.returncode > 1:
+        raise ReviewError(f"could not search {rev} for {ref} in {shared}: {proc.stderr.strip()}")
+    return proc.returncode == 0
+
+
+def _review_branches(shared: Path) -> list[str]:
+    out = git(shared, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{BRANCH_PREFIX}")
+    return sorted(out.splitlines())
+
+
+def branches_bringing_back(shared: Path, ref: str) -> list[str]:
+    """Unaccepted review branches that hold ``ref`` while the shared brain's main line does not:
+    accepting one would put a withdrawn company's evidence back."""
+    if not is_repo(shared) or _holds(shared, "HEAD", ref):
+        return []
+    return [b for b in _review_branches(shared) if _holds(shared, b, ref)]
+
+
 def accept(review: Path, today: date | None = None) -> dict[str, Any]:
     """Merge a reviewed branch into the shared brain's current branch (fast-forward when possible)."""
     shared = review / "shared"
@@ -186,8 +215,24 @@ def accept(review: Path, today: date | None = None) -> dict[str, Any]:
     current = git(shared, "rev-parse", "--abbrev-ref", "HEAD")
     if current.startswith(BRANCH_PREFIX):
         raise ReviewError(f"{shared} is on {current}; switch back to your main branch first")
+    registry = read_json(review / "registry" / "clients.json")
+    # Companies that left with their evidence withdrawn: their ref is not on the main line now.
+    withdrawn = sorted(
+        str(e["client_ref"])
+        for e in registry.get("clients", [])
+        if e.get("status") == "inactive" and e.get("client_ref") and not _holds(shared, "HEAD", str(e["client_ref"]))
+    )
     _merge(shared, branch)
-    issues = validate_repo(shared, anonymize.denylist_from_registry(read_json(review / "registry" / "clients.json")))
+    # Checked on the merged result, so no route (a stale branch, a late collect, a hand edit) can bring it back.
+    back = [ref for ref in withdrawn if _holds(shared, "HEAD", ref)]
+    if back:
+        git(shared, "reset", "-q", "--hard", "ORIG_HEAD")
+        git(shared, "branch", "-q", "-D", branch)  # it can never be accepted, and it holds a departed company's data
+        raise ReviewError(
+            f"{branch} would put back evidence from a company that has left ({', '.join(back)}); nothing was "
+            "merged and the branch was deleted. Run gtm review --fresh to redo the review."
+        )
+    issues = validate_repo(shared, anonymize.denylist_from_registry(registry))
     if issues:
         git(shared, "reset", "-q", "--hard", "ORIG_HEAD")
         raise ReviewError(
