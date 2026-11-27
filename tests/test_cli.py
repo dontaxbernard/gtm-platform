@@ -457,6 +457,14 @@ def test_connect(env: dict[str, str], tmp_path: Path) -> None:
     sending = json.loads((ws / "client.json").read_text())["connectors"]["sending"]
     assert sending["metrics_tools"] == ["campaign_metrics"]
     assert gtm(env, "connect", "acme").returncode != 0  # nothing to do
+    bridge = tmp_path / "sending-bridge"
+    bridge.write_text("#!/bin/sh\n")
+    bridge.chmod(0o755)
+    local = gtm(env, "connect", "acme", str(bridge))
+    assert local.returncode == 0, local.stderr
+    assert "GTM_SENDING_KEY in its environment" in local.stderr and INST_KEY not in local.stdout + local.stderr
+    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["command"] == str(bridge)
+    assert gtm(env, "connect", "acme", str(bridge), "--header", "X-Api-Key").returncode != 0
     assert gtm(env, "connect", "acme", "--read-tool", "get_api_key").returncode != 0
     for bad in (
         ("connect", "acme", "http://mcp.sender.example/mcp"),

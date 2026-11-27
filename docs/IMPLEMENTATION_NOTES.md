@@ -73,6 +73,12 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
       "headers": { "Authorization": "Bearer ${GTM_SENDING_KEY}" } } } }
   ```
   The URL must be https with no credentials, query or fragment. The assistant can't write `.mcp.json` (G5 protects it), so connecting is always the operator's command.
+- A local sending tool (an MCP server on the operator's computer, over stdio) is connected with `gtm connect <id> /absolute/path`. The path must be an existing executable made of `[A-Za-z0-9 ._~/+@-]` with no `..`, so it can't hold a key, a `${...}` expansion or a query. It takes no arguments; the key reaches it only through the environment:
+  ```json
+  { "mcpServers": { "sending": { "type": "stdio", "command": "/Users/you/tools/sending-bridge", "args": [],
+      "env": { "GTM_SENDING_KEY": "${GTM_SENDING_KEY}" } } } }
+  ```
+  Whether Claude Code expands `${GTM_SENDING_KEY}` in `env` can only be confirmed live: `/mcp` shows `sending` connected, and the server's own error says if the key is missing.
 - The guard never infers what a tool does from its name (D15): only tools listed in `connectors.sending.read_tools` run without a prompt.
 - The connector still uses capped, jittered 429 backoff whatever the tool documents.
 

@@ -366,7 +366,9 @@ def client_context(root: str, config: Mapping[str, Any]) -> str:
     if client.get("status", "active") != "active":
         warnings.append(f"Client status is '{client.get('status')}'; the sending tool is blocked.")
     if not os.path.isfile(os.path.join(root, ".mcp.json")):
-        warnings.append(f"The sending tool isn't connected. The operator runs `gtm connect {client['id']} <mcp-url>`.")
+        warnings.append(
+            f"The sending tool isn't connected. The operator runs `gtm connect {client['id']} <mcp-url or local path>`."
+        )
     elif not sending_read_tools(client):
         warnings.append(
             "No sending-tool reads are declared (connectors.sending.read_tools), so every sending-tool call asks the "

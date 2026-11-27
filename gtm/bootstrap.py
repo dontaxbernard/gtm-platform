@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -232,14 +233,31 @@ HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}\Z")
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}\Z")
 
 
-def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> dict[str, Any]:
-    """The workspace's `.mcp.json`: one remote server named `sending`, key in a header, never in the URL.
+LOCAL_COMMAND_RE = re.compile(r"^/[A-Za-z0-9 ._~/+@-]{1,1023}\Z")  # no $, quotes, ?, = or line breaks
 
+
+def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> dict[str, Any]:
+    """The workspace's `.mcp.json`: one server named `sending`, key in a header or env var, never in the URL.
+
+    `url` is a remote https address, or the absolute path of a local executable that speaks MCP over stdio.
+    A local server gets the key only as `GTM_SENDING_KEY` in its environment, never as an argument.
     `scheme` is the word before the key in the header (`Bearer` by default); `none` sends the key alone.
     """
+    if url.startswith("/"):
+        if not LOCAL_COMMAND_RE.match(url) or "/../" in url + "/":
+            raise BootstrapError(
+                "a local sending tool must be an absolute path of letters, digits, spaces and ._~/+@- only"
+            )
+        if (header, scheme) != ("Authorization", "Bearer"):
+            raise BootstrapError("--header and --scheme only apply to an https address, not a local command")
+        if not (Path(url).is_file() and os.access(url, os.X_OK)):
+            raise BootstrapError(f"{url} is not an executable file")
+        local = {"type": "stdio", "command": url, "args": [], "env": {SENDING_KEY_VAR: f"${{{SENDING_KEY_VAR}}}"}}
+        return {"mcpServers": {SENDING_SERVER: local}}
     if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?\Z", url):
         raise BootstrapError(
-            "the sending tool's MCP URL must be https://host/path with no credentials, query or fragment"
+            "the sending tool's MCP URL must be https://host/path with no credentials, query or fragment "
+            "(or the absolute path of a local MCP server)"
         )
     if not HEADER_NAME_RE.match(header):
         raise BootstrapError(f"invalid header name '{header}'")
@@ -372,7 +390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p = sub.add_parser("connect", help="write the workspace's .mcp.json for its sending tool")
     p.add_argument("workspace", type=Path)
-    p.add_argument("--url", required=True)
+    p.add_argument("--url", required=True, help="https address, or absolute path of a local MCP server")
     p.add_argument("--header", default="Authorization")
     p.add_argument("--scheme", default="Bearer")
 

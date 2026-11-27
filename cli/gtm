@@ -44,9 +44,10 @@ Usage: gtm <command> [args]
   start <company-id>      Open Claude Code in that company's workspace with its key loaded for this
                           session only (runs pre-flight checks first)
   key <company-id>        Add or replace the company's sending-tool key (--remove deletes it)
-  connect <company-id> [<mcp-url>]
+  connect <company-id> [<mcp-url>|<local-command-path>]
                           Connect the company's sending tool: writes the workspace's .mcp.json with the
-                          key sent in a header (default "Authorization: Bearer <key>"); with
+                          key sent in a header (default "Authorization: Bearer <key>"), or for a
+                          local server, in its environment as GTM_SENDING_KEY; with
                           --read-tool/--metrics-tool, names the tools that only read and the
                           campaign-report tools whose numbers are imported
   offboard <company-id>   Leaving a company: withdraws its lessons from your shared brain, deletes its
@@ -452,7 +453,7 @@ cmd_onboard() {
 cmd_connect() {
   local id="" url="" header="Authorization" scheme="Bearer"
   local -a tool_args=()
-  local usage="usage: gtm connect <company-id> [<mcp-url>] [--header NAME] [--scheme WORD|none] [--read-tool NAME]... [--metrics-tool NAME]..."
+  local usage="usage: gtm connect <company-id> [<mcp-url>|<local-command-path>] [--header NAME] [--scheme WORD|none] [--read-tool NAME]... [--metrics-tool NAME]..."
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --header) header="${2:?--header needs a value}"; shift 2 ;;
@@ -468,7 +469,11 @@ cmd_connect() {
   if [[ -n "$url" ]]; then
     python3 "$SCRIPTS/bootstrap.py" connect "$dir" --url "$url" --header "$header" --scheme "$scheme" >/dev/null \
       || die "could not connect the sending tool for $id"
-    info "connected the sending tool for $id ($header: $([[ "$scheme" == none ]] || printf '%s ' "$scheme")<key>)"
+    if [[ "$url" == /* ]]; then
+      info "connected the local sending tool for $id (it gets the key as GTM_SENDING_KEY in its environment, never as an argument)"
+    else
+      info "connected the sending tool for $id ($header: $([[ "$scheme" == none ]] || printf '%s ' "$scheme")<key>)"
+    fi
     info "the first time you run gtm start $id, Claude Code asks whether to trust the workspace's sending server"
   fi
   if [[ ${#tool_args[@]} -gt 0 ]]; then

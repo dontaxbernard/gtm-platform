@@ -575,3 +575,66 @@ def test_cli_client_without_a_registry(tmp_path: Path) -> None:
             "--shared", str(shared),
             "--registry", str(tmp_path / "missing.json")]  # fmt: skip
     assert bootstrap.main(args) == 0
+
+
+def test_connect_local_command_keeps_the_key_out_of_config_and_args(tmp_path: Path) -> None:
+    from gtm import bootstrap
+
+    (tmp_path / "client.json").write_text("{}")
+    bridge = tmp_path / "My Tools" / "sending-bridge"
+    bridge.parent.mkdir()
+    bridge.write_text("#!/bin/sh\n")
+    bridge.chmod(0o755)
+    path = bootstrap.connect_sending(tmp_path, str(bridge))
+    server = json.loads(path.read_text())["mcpServers"]["sending"]
+    assert server == {
+        "type": "stdio",
+        "command": str(bridge),
+        "args": [],
+        "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}"},
+    }
+    assert "url" not in server and "headers" not in server
+    assert bootstrap.main(["connect", str(tmp_path), "--url", str(bridge)]) == 0
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "relative/bridge",
+        "/tools/bridge --api-key=abc",
+        "/tools/bridge?api_key=abc",
+        "/tools/${GTM_SENDING_KEY}",
+        "/tools/bridge\nX: 1",
+        "/tools/'quoted'",
+        "/tools/../etc/bridge",
+    ],
+)
+def test_connect_refuses_bad_local_paths_and_writes_nothing(tmp_path: Path, target: str) -> None:
+    from gtm import bootstrap
+
+    (tmp_path / "client.json").write_text("{}")
+    before = sorted(p.name for p in tmp_path.iterdir())
+    with pytest.raises(bootstrap.BootstrapError):
+        bootstrap.connect_sending(tmp_path, target)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before and not (tmp_path / ".mcp.json").exists()
+
+
+def test_connect_local_refuses_missing_or_non_executable_and_header_flags(tmp_path: Path) -> None:
+    from gtm import bootstrap
+
+    (tmp_path / "client.json").write_text("{}")
+    existing = {"mcpServers": {"sending": {"type": "http", "url": "https://mcp.sender.example/mcp"}}}
+    (tmp_path / ".mcp.json").write_text(json.dumps(existing))
+    plain = tmp_path / "bridge"
+    plain.write_text("#!/bin/sh\n")
+    plain.chmod(0o644)
+    for target, kwargs in (
+        (str(tmp_path / "missing"), {}),
+        (str(plain), {}),
+        (str(tmp_path), {}),
+        (str(plain), {"header": "X-Api-Key"}),
+        (str(plain), {"scheme": "none"}),
+    ):
+        with pytest.raises(bootstrap.BootstrapError):
+            bootstrap.connect_sending(tmp_path, target, **kwargs)
+    assert json.loads((tmp_path / ".mcp.json").read_text()) == existing  # the old connection is untouched
