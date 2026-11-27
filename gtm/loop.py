@@ -109,6 +109,8 @@ def learning_loop(
     done = friday_prep.apply(review, report, today, mode="loop")
     out: dict[str, Any] = {
         "deprecated": done.deprecated,
+        "held": done.held,
+        "released": done.released,
         "efficacy_updated": done.efficacy_updated,
         "refreshed": done.refreshed,
         "contributing": len(report["contributing_clients"]),
@@ -121,6 +123,9 @@ def learning_loop(
     log.parent.mkdir(parents=True, exist_ok=True)
     lines = [f"# Learning loop ({today.isoformat()}, run {run_id})", ""]
     lines += [f"- Deprecated `{lid}`: {_reason(report, lid)}" for lid in done.deprecated]
+    lines += [f"- Held as candidate, results point both ways: `{lid}`" for lid in done.held]
+    lines += [f"- Hold ran out with one company against, back to its old status: `{lid}`" for lid in done.released]
+    lines += [f"- Hold kept (two companies against) or back on its clock: `{lid}`" for lid in done.hold_updated]
     lines += [f"- Efficacy updated: `{lid}`" for lid in done.efficacy_updated]
     lines += [f"- Still supported, review date moved: `{lid}`" for lid in done.refreshed]
     lines += ["", f"Companies read: {out['contributing']} (as client_ref only). New evidence waiting for "
@@ -133,7 +138,8 @@ def learning_loop(
         _discard(shared)
         raise LoopError("the loop's changes do not validate, so nothing was released:\n  " + "\n  ".join(problems))
     notes = [f"Learning loop {today.isoformat()}: {len(done.deprecated)} deprecated, "
-             f"{len(done.efficacy_updated)} efficacy updates, {len(done.refreshed)} review dates moved."]  # fmt: skip
+             f"{len(done.held)} held as contested, {len(done.efficacy_updated)} efficacy updates, "
+             f"{len(done.refreshed)} review dates moved."]  # fmt: skip
     out["version"] = release.release(
         shared,
         "patch",
@@ -496,7 +502,8 @@ def summary(result: RunResult, review: Path | None = None) -> str:
     if result.shared:
         s = result.shared
         lines.append(
-            f"  shared brain: {len(s['deprecated'])} deprecated, {len(s['efficacy_updated'])} efficacy updates, "
+            f"  shared brain: {len(s['deprecated'])} deprecated, {len(s.get('held', []))} held as contested, "
+            f"{len(s['efficacy_updated'])} efficacy updates, "
             f"{len(s['refreshed'])} review dates moved"
             + (f", released v{s['version']}" if s.get("version") else ", no change")
             + (f"; {s['pending_review']} group(s) waiting for gtm review" if s.get("pending_review") else "")

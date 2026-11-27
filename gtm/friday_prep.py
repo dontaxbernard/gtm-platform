@@ -259,6 +259,8 @@ def verdict_for(
     """(verdict, reason code, the evidence the entry is built from)."""
     if compliance.check_pattern_keys(list(pattern_keys), banned, taxonomy):
         return "reject", "banned_pattern", list(evidence)
+    if not evidence:
+        return "reject", "self_conflicted", []
     if any(c.get("confidence") == "high" for c in contradictions):
         return "reject", "high_contradiction", list(evidence)
     if polarity == "positive" and any(not ev.get("guardrails_ok", True) for ev in evidence):
@@ -271,6 +273,9 @@ def verdict_for(
             "manual_unverified" if weak and len(weak) == len(evidence) else "below_min_confidence",
             list(evidence),
         )
+    floor = str(promo.get("min_confidence", "medium"))
+    if any(stats.confidence_at_least(str(c.get("confidence")), floor) for c in contradictions):
+        return "candidate", "contested", list(evidence)
     universal = promotion.scope_problems(good, "universal", promo, polarity)
     if not universal:
         return "promote_universal", None, good
@@ -367,12 +372,32 @@ def build_report(
         )
         all_ev = sorted(carried + fresh, key=lambda ev: (str(ev["client_ref"]), str(ev["decision_id"])))
         opposite = "negative" if polarity == "positive" else "positive"
+        opposite_key = group_key(channel, pattern_keys, opposite)
+        against = list(by_group.get(opposite_key, []))
+        # A live entry pointing the other way counts against this group, even from companies no longer read.
+        if opposite_key in by_key:
+            seen = {ev["decision_id"] for ev in against}
+            against += [x for x in by_key[opposite_key].data.get("evidence") or [] if x.get("decision_id") not in seen]
+        # A company whose own results point both ways on this idea, the other way at the promotion floor or
+        # above, supports neither side; its results still count against both. A weak result elsewhere is no veto.
+        floor = str(promo.get("min_confidence", "medium"))
+        strong_against = [ev for ev in against if stats.confidence_at_least(str(ev.get("confidence")), floor)]
+        both = {str(ev["client_ref"]) for ev in all_ev} & {str(ev.get("client_ref")) for ev in strong_against}
+        counted = [ev for ev in all_ev if str(ev["client_ref"]) not in both]
+        # Results an entry already lists in contradicted_by count against it only while it is on hold: once
+        # the hold is released, or a reviewer sets the entry active again, those results have been ruled on.
+        excused = set()
+        if existing and not _on_hold(existing.data):
+            excused = {str(x) for x in existing.data.get("contradicted_by") or []}
         contradictions = [
             {"client_ref": ev["client_ref"], "decision_id": ev["decision_id"], "confidence": ev["confidence"]}
-            for ev in by_group.get(group_key(channel, pattern_keys, opposite), [])
+            for ev in against
         ]
-        verdict, reason, used = verdict_for(all_ev, contradictions, polarity, pattern_keys, promo, banned, taxonomy)
-        if existing and existing.data.get("status") == "active" and verdict == "candidate":
+        live = [c for c in contradictions if str(c["decision_id"]) not in excused or c["confidence"] == "high"]
+        verdict, reason, used = verdict_for(counted, live, polarity, pattern_keys, promo, banned, taxonomy)
+        strong = {str(ev["decision_id"]) for ev in strong_against} - excused
+        contested_by = sorted(strong) if reason in {"contested", "self_conflicted"} else []
+        if existing and existing.data.get("status") == "active" and verdict == "candidate" and reason != "contested":
             verdict, reason = "candidate", "single_client"
         entry = existing.data if existing else None
         path = (
@@ -389,9 +414,9 @@ def build_report(
                 "verdict": verdict,
                 "reason": reason,
                 "new_evidence": len(new),
-                "client_count": len(promotion.distinct_clients(all_ev)),
-                "vertical_count": len(promotion.distinct_verticals(all_ev)),
-                "verticals": sorted(promotion.distinct_verticals(all_ev)),
+                "client_count": len(promotion.distinct_clients(counted)),
+                "vertical_count": len(promotion.distinct_verticals(counted)),
+                "verticals": sorted(promotion.distinct_verticals(counted)),
                 "applies_to": applies_to(used),
                 "direction_agreement": _agreement(all_ev, polarity),
                 "confidence_distribution": {
@@ -403,6 +428,9 @@ def build_report(
                 "provenance_mix": {p: sum(1 for ev in all_ev if ev.get("provenance") == p) for p in ("api", "manual")},
                 "validation_level": _weakest_level(used),
                 "contradictions": contradictions,
+                "contested_by": contested_by,
+                "self_conflicted_clients": sorted(both),
+                "opposite_entry": by_key[opposite_key].data.get("id") if opposite_key in by_key else None,
                 "existing_entry": entry.get("id") if entry else None,
                 "existing_status": entry.get("status") if entry else None,
                 "entry_path": path.relative_to(workspace).as_posix(),
@@ -493,11 +521,38 @@ def build_report(
                 }
             )
 
+    # Contested: evidence at or above the promotion floor points both ways. Hold every active entry on
+    # either side as a candidate until a person decides; neither is served as settled.
+    gone = {d["lesson_id"] for d in deprecations}
+    status_of = {e.data.get("id"): e.data.get("status") for e in entries}
+    # Results already in an entry's contradicted_by were seen; a reviewer who set it active again has ruled on them.
+    seen_by = {e.data.get("id"): set(e.data.get("contradicted_by") or []) for e in entries}
+    holds: dict[str, set[str]] = {}
+    for g in groups:
+        # A self-conflicted group is held too: an active entry whose every supporter now points both ways.
+        if g["reason"] not in {"contested", "self_conflicted"}:
+            continue
+        for lid, by in ((g["existing_entry"], set(g["contested_by"])), (g["opposite_entry"], set(g["used_decisions"]))):
+            if lid and by - seen_by.get(lid, set()) and status_of.get(lid) == "active" and lid not in gone:
+                holds.setdefault(str(lid), set()).update(by)
+    hold_days = int(config["hold_days"])
+    until = (today + timedelta(days=hold_days)).isoformat()
+    held = [
+        {
+            "lesson_id": lid,
+            "reason": f"contested by evidence pointing the other way ({', '.join(sorted(by))})",
+            "contradicted_by": sorted(by),
+            "until": until,
+        }
+        for lid, by in sorted(holds.items())
+    ]
+    hold_reviews = _hold_reviews(entries, by_group, by_key, promo, today, hold_days)
+
     playbooks = _playbooks(companies, groups, shared, workspace) if clients is None else []
     ops = _ops_metrics(companies, audit, plugin_data)
     changed_efficacy = any(row["status"] != row["previous_status"] for row in eff_rows)
     actionable = [g for g in groups if g["new_evidence"] and g["verdict"] != "reject"]
-    noop = not (actionable or due or deprecations or changed_efficacy or playbooks)
+    noop = not (actionable or due or deprecations or held or hold_reviews or changed_efficacy or playbooks)
     report = {
         "schema_version": SCHEMA_VERSION,
         "generated_for": today.isoformat(),
@@ -512,12 +567,86 @@ def build_report(
         "groups": groups,
         "efficacy": eff_rows,
         "deprecations": sorted(deprecations, key=lambda d: str(d["lesson_id"])),
+        "held": held,
+        "hold_reviews": hold_reviews,
         "due_for_review": sorted(due, key=lambda d: str(d["lesson_id"])),
         "playbooks": playbooks,
         "ops_metrics": ops,
-        "version_bump": _version_bump(groups, deprecations, due, changed_efficacy, noop),
+        "version_bump": _version_bump(groups, [*deprecations, *held, *hold_reviews], due, changed_efficacy, noop),
     }
     return report
+
+
+def _on_hold(data: Mapping[str, Any]) -> bool:
+    return data.get("status") == "candidate" and isinstance(data.get("hold"), dict)
+
+
+def _hold_reviews(
+    entries: Sequence[SharedEntry],
+    by_group: Mapping[str, Sequence[Mapping[str, Any]]],
+    by_key: Mapping[str, SharedEntry],
+    promo: Mapping[str, Any],
+    today: date,
+    hold_days: int,
+) -> list[dict[str, Any]]:
+    """What happens to each hold this week.
+
+    One company's result at the promotion floor is enough to start a hold, which runs out on its `until`
+    date. A new result pointing the other way during the hold `extend`s it once: `hold_days` from that
+    week, but never past twice `hold_days` from the start. While at least `min_clients_segment` companies
+    point the other way it is `sustain`ed (kept past `until`, until a person decides); if it drops below
+    that it is `unsustain`ed and runs out on its date. A hold that runs out is `release`d, so one noisy
+    company can't freeze a lesson for good.
+    """
+    days = int(hold_days)
+    floor = str(promo.get("min_confidence", "medium"))
+    need = int(promo.get("min_clients_segment", 2))
+    out: list[dict[str, Any]] = []
+    for e in entries:
+        if not _on_hold(e.data):
+            continue
+        hold = e.data["hold"]
+        opposite = "negative" if e.data.get("polarity") == "positive" else "positive"
+        opp = group_key(str(e.data.get("channel")), e.data.get("pattern_keys") or [], opposite)
+        against = list(by_group.get(opp, []))
+        if opp in by_key:
+            seen = {ev["decision_id"] for ev in against}
+            against += [x for x in by_key[opp].data.get("evidence") or [] if x.get("decision_id") not in seen]
+        # Results released from an earlier hold were ruled on: they don't count towards this one.
+        ruled = {str(x) for x in e.data.get("contradicted_by") or []} - {str(x) for x in hold.get("by") or []}
+        strong = [
+            ev
+            for ev in against
+            if stats.confidence_at_least(str(ev.get("confidence")), floor) and str(ev["decision_id"]) not in ruled
+        ]
+        ids = sorted({str(ev["decision_id"]) for ev in strong} | set(hold.get("by") or []))
+        companies = len({str(ev.get("client_ref")) for ev in strong})
+        new = set(ids) - set(hold.get("by") or [])
+        cap = (date.fromisoformat(str(hold["since"])) + timedelta(days=2 * days)).isoformat()
+        until_now = str(hold.get("until"))
+        if companies >= need:
+            action = None if hold.get("sustained") else "sustain"
+        elif new and not hold.get("extended") and until_now > today.isoformat():
+            action = "extend"  # backed up by a new result during the hold: once, capped
+            until_now = min((today + timedelta(days=days)).isoformat(), cap)
+        elif until_now <= today.isoformat():
+            action = "release"
+        elif hold.get("sustained"):
+            action = "unsustain"  # lost its second company: back to running out on its date
+        else:
+            action = None
+        if action:
+            out.append(
+                {
+                    "lesson_id": e.data.get("id"),
+                    "action": action,
+                    "companies_against": companies,
+                    "by": ids,
+                    "until": until_now,
+                    "return_to": hold.get("return_to", "candidate"),
+                }
+            )
+    return out
 
 
 def _agreement(evidence: Sequence[Mapping[str, Any]], polarity: str) -> float:
@@ -636,7 +765,7 @@ def _version_bump(
         return {"level": "MINOR", "reason": "new active lesson(s)"}
     reasons = []
     if deprecations:
-        reasons.append("deprecations")
+        reasons.append("deprecations or contested holds")
     if any(g["verdict"] == "candidate" and g["new_evidence"] for g in groups):
         reasons.append("new or updated candidates")
     if any(g["verdict"].startswith("promote_") and g["new_evidence"] for g in groups):
@@ -661,6 +790,9 @@ def render_report(report: Mapping[str, Any]) -> str:
 class Applied:
     written: list[str] = field(default_factory=list)
     deprecated: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
+    released: list[str] = field(default_factory=list)
+    hold_updated: list[str] = field(default_factory=list)
     efficacy_updated: list[str] = field(default_factory=list)
     refreshed: list[str] = field(default_factory=list)
     playbooks: list[str] = field(default_factory=list)
@@ -672,11 +804,24 @@ class Applied:
         return bool(
             self.written
             or self.deprecated
+            or self.held
+            or self.released
+            or self.hold_updated
             or self.efficacy_updated
             or self.refreshed
             or self.playbooks
             or self.review_log
         )
+
+
+def _hold(by: Sequence[str], today: date, until: str, return_to: str) -> dict[str, Any]:
+    return {
+        "since": today.isoformat(),
+        "until": until,
+        "by": sorted(by),
+        "sustained": False,
+        "return_to": return_to,
+    }
 
 
 def _save(path: Path, data: Mapping[str, Any], body: str) -> None:
@@ -721,6 +866,7 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
     shared = workspace / "shared"
     config = load_config(shared)
     review_days = int(config["lesson_review_days"])
+    until = (today + timedelta(days=int(config["hold_days"]))).isoformat()
     done = Applied()
     entries = {str(e.data.get("id")): e for e in load_shared_entries(shared)}
 
@@ -755,6 +901,10 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
                 data["review_by"] = (today + timedelta(days=review_days)).isoformat()
                 if status == "active" and data.get("status") == "active" and existing.data.get("status") != "active":
                     data["first_promoted"] = today.isoformat()
+            if group.get("contested_by"):
+                data["contradicted_by"] = sorted(set(data.get("contradicted_by") or []) | set(group["contested_by"]))
+                if data.get("status") == "candidate" and not isinstance(data.get("hold"), dict):
+                    data["hold"] = _hold(group["contested_by"], today, until, "candidate")
             _save(path, data, body)
             entries[str(data["id"])] = SharedEntry(path, data, body)
             done.written.append(path.relative_to(workspace).as_posix())
@@ -782,6 +932,48 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
             e.data["contradicted_by"] = sorted(set(e.data.get("contradicted_by") or []) | set(dep["contradicted_by"]))
         _save(e.path, e.data, e.body)
         done.deprecated.append(str(dep["lesson_id"]))
+
+    for hold in report.get("held", []):
+        e = entries.get(str(hold["lesson_id"]))
+        if e is None or e.data.get("status") != "active":
+            continue
+        e.data["status"] = "candidate"
+        e.data["contradicted_by"] = sorted(set(e.data.get("contradicted_by") or []) | set(hold["contradicted_by"]))
+        e.data["hold"] = _hold(hold["contradicted_by"], today, str(hold.get("until") or until), "active")
+        _save(e.path, e.data, e.body)
+        done.held.append(str(hold["lesson_id"]))
+
+    for review in report.get("hold_reviews", []):
+        e = entries.get(str(review["lesson_id"]))
+        if e is None or not _on_hold(e.data):
+            continue
+        hold = dict(e.data["hold"])
+        if review["action"] == "release":
+            del e.data["hold"]
+            # Back to active only if what's left still clears the bar (a company may have left meanwhile).
+            scope, polarity = str(e.data.get("scope", "segment")), e.data.get("polarity")
+            if review["return_to"] == "active" and not promotion.scope_problems(
+                e.data.get("evidence") or [], scope, config["promotion"], polarity
+            ):
+                e.data["status"] = "active"
+            done.released.append(str(review["lesson_id"]))
+        else:
+            hold["by"] = list(review["by"])
+            hold["sustained"] = review["action"] == "sustain"
+            if review["action"] == "extend":
+                hold["extended"] = True
+                hold["until"] = review["until"]
+            e.data["hold"] = hold
+            e.data["contradicted_by"] = sorted(set(e.data.get("contradicted_by") or []) | set(review["by"]))
+            done.hold_updated.append(str(review["lesson_id"]))
+        _save(e.path, e.data, e.body)
+
+    # A hold only means something on a candidate: drop one left on an entry a person set active (or that a
+    # review promoted), so a later hand demotion can't be flipped back by an old hold.
+    for e in list(entries.values()):
+        if "hold" in e.data and e.data.get("status") != "candidate":
+            del e.data["hold"]
+            _save(e.path, e.data, e.body)
 
     for item in report.get("due_for_review", []):
         e = entries.get(str(item["lesson_id"]))
