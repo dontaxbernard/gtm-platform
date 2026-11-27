@@ -73,12 +73,15 @@ Minimum Claude Code version implied by the features used: **v2.1.332**. Pin it i
       "headers": { "Authorization": "Bearer ${GTM_SENDING_KEY}" } } } }
   ```
   The URL must be https with no credentials, query or fragment. The assistant can't write `.mcp.json` (G5 protects it), so connecting is always the operator's command.
-- A local sending tool (an MCP server on the operator's computer, over stdio) is connected with `gtm connect <id> /absolute/path`. The path must be an existing executable made of `[A-Za-z0-9 ._~/+@-]` with no `..`, so it can't hold a key, a `${...}` expansion or a query. It takes no arguments; the key reaches it only through the environment:
+- A local sending tool (an MCP server on the operator's computer, over stdio) is connected with `gtm connect <id> /absolute/path`. Symlinks are resolved and the real path is stored, so the file that runs is the one that was checked. It must be an executable outside the workspace and the engine (G1/G8 keep the assistant from editing files there); inside either, the assistant could rewrite a program that holds the key. Both paths may hold only `[A-Za-z0-9 ._~/+@-]` with no `/../`: that keeps out `${...}` expansions, quotes, queries and line breaks, not a key-like file name. It takes no arguments; the key reaches it only through the environment:
   ```json
   { "mcpServers": { "sending": { "type": "stdio", "command": "/Users/you/tools/sending-bridge", "args": [],
       "env": { "GTM_SENDING_KEY": "${GTM_SENDING_KEY}" } } } }
   ```
-  Whether Claude Code expands `${GTM_SENDING_KEY}` in `env` can only be confirmed live: `/mcp` shows `sending` connected, and the server's own error says if the key is missing.
+  Whether Claude Code expands `${GTM_SENDING_KEY}` in `env` can only be confirmed live: `/mcp` shows `sending` connected, and the server should refuse an empty value or one that starts with `${` (the session's environment is probably inherited too, so the key arriving alone proves nothing).
+- `.mcp.json` is committed, so a local path (with the operator's user name) goes into the company's repo, and the connection works only on that computer.
+- Changing the sending server (type, URL or command) clears `read_tools` and `metrics_tools`, since they were declared for the old server.
+- shortcut: the program is checked once, at connect; nothing pins its bytes, its interpreter or its libraries. Upgrade with a sha256 pin re-checked by `gtm start`, and a guard rule on `gtm connect` from inside a session.
 - The guard never infers what a tool does from its name (D15): only tools listed in `connectors.sending.read_tools` run without a prompt.
 - The connector still uses capped, jittered 429 backoff whatever the tool documents.
 

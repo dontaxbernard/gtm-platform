@@ -234,25 +234,30 @@ SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}\Z")
 
 
 LOCAL_COMMAND_RE = re.compile(r"^/[A-Za-z0-9 ._~/+@-]{1,1023}\Z")  # no $, quotes, ?, = or line breaks
+ENGINE_ROOT = Path(__file__).resolve().parent.parent
 
 
 def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> dict[str, Any]:
     """The workspace's `.mcp.json`: one server named `sending`, key in a header or env var, never in the URL.
 
     `url` is a remote https address, or the absolute path of a local executable that speaks MCP over stdio.
-    A local server gets the key only as `GTM_SENDING_KEY` in its environment, never as an argument.
+    A local server gets the key only as `GTM_SENDING_KEY` in its environment, never as an argument. Its path is
+    stored with symlinks resolved, so the file that runs is the file that was checked.
     `scheme` is the word before the key in the header (`Bearer` by default); `none` sends the key alone.
     """
     if url.startswith("/"):
-        if not LOCAL_COMMAND_RE.match(url) or "/../" in url + "/":
-            raise BootstrapError(
-                "a local sending tool must be an absolute path of letters, digits, spaces and ._~/+@- only"
-            )
+        real = os.path.realpath(url)
+        for candidate in (url, real):
+            if not LOCAL_COMMAND_RE.match(candidate) or "/../" in candidate + "/":
+                raise BootstrapError(
+                    f"{candidate}: a local sending tool's path may hold only letters, digits, spaces and ._~/+@-, "
+                    "with no /../"
+                )
         if (header, scheme) != ("Authorization", "Bearer"):
             raise BootstrapError("--header and --scheme only apply to an https address, not a local command")
-        if not (Path(url).is_file() and os.access(url, os.X_OK)):
+        if not (Path(real).is_file() and os.access(real, os.X_OK)):
             raise BootstrapError(f"{url} is not an executable file")
-        local = {"type": "stdio", "command": url, "args": [], "env": {SENDING_KEY_VAR: f"${{{SENDING_KEY_VAR}}}"}}
+        local = {"type": "stdio", "command": real, "args": [], "env": {SENDING_KEY_VAR: f"${{{SENDING_KEY_VAR}}}"}}
         return {"mcpServers": {SENDING_SERVER: local}}
     if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?\Z", url):
         raise BootstrapError(
@@ -267,10 +272,29 @@ def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer
     return {"mcpServers": {SENDING_SERVER: {"type": "http", "url": url, "headers": {header: value}}}}
 
 
+def _server_identity(server: Any) -> tuple[Any, ...]:
+    return (server.get("type"), server.get("url"), server.get("command")) if isinstance(server, dict) else ()
+
+
 def connect_sending(workspace: Path, url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> Path:
-    """Add or replace the `sending` server in the workspace's `.mcp.json` (other servers are kept); commit if a repo."""
-    if not (workspace / "client.json").is_file():
+    """Add or replace the `sending` server in the workspace's `.mcp.json` (other servers are kept); commit if a repo.
+
+    A local server must live outside the workspace and the engine, where the assistant can't edit it. When the
+    server changes (another address or program), its declared read and campaign-report tools are cleared,
+    because they were declared for the old one.
+    """
+    client_path = workspace / "client.json"
+    if not client_path.is_file():
         raise BootstrapError(f"{workspace} is not a company workspace (no client.json)")
+    new = mcp_config(url, header=header, scheme=scheme)["mcpServers"]
+    command = new[SENDING_SERVER].get("command")
+    if command:
+        for root in (workspace.resolve(), ENGINE_ROOT):
+            if Path(command).is_relative_to(root):
+                raise BootstrapError(
+                    f"{command} is inside {root}, where the assistant can edit it; keep the local sending tool "
+                    "outside the company workspace and the engine"
+                )
     path = workspace / ".mcp.json"
     config: dict[str, Any] = {}
     if path.is_file():
@@ -281,8 +305,20 @@ def connect_sending(workspace: Path, url: str, *, header: str = "Authorization",
         if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
             raise BootstrapError(f"{path} has no mcpServers object; fix or remove it first")
     servers = dict(config.get("mcpServers") or {})
-    servers.update(mcp_config(url, header=header, scheme=scheme)["mcpServers"])  # other servers are kept
+    changed = _server_identity(servers.get(SENDING_SERVER)) != _server_identity(new[SENDING_SERVER])
+    servers.update(new)  # other servers are kept
     config["mcpServers"] = servers
+    doc = json.loads(client_path.read_text(encoding="utf-8"))
+    sending = (doc.get("connectors") or {}).get("sending") if isinstance(doc, dict) else None
+    if changed and isinstance(sending, dict) and (sending.get("read_tools") or sending.get("metrics_tools")):
+        sending.pop("read_tools", None)
+        sending.pop("metrics_tools", None)
+        client_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")  # fails closed
+        print(
+            "bootstrap: the sending tool changed, so its read and campaign-report tools were cleared; declare the "
+            "new tool's with --read-tool / --metrics-tool",
+            file=sys.stderr,
+        )
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     if is_repo(workspace):
         commit_all(workspace, "chore: connect the sending tool")
