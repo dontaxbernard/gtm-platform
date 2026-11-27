@@ -45,6 +45,7 @@ _BEARER = re.compile(r"(?i)\bbearer\s+[^\s\"',}]+")
 _ACCOUNT = ("api key", "apikey", "unauthor", "forbidden", "access denied", "expired", "credential")
 
 
+# shortcut: a key echoed with no label (no "key=", "api_key:", "Bearer") is not caught; upgrade if a tool does that.
 def scrub(text: str) -> str:
     """Hide credential values: some tools put the key in the URL or echo it in errors."""
     return _BEARER.sub("Bearer [hidden]", _SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[hidden]", text))
