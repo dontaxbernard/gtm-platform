@@ -17,6 +17,7 @@ import then has nothing to read.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -182,7 +183,11 @@ def process(payload: Mapping[str, Any], root: str) -> str | None:
     )
 
 
+CRASH_NOTE = "The capture hook failed on this answer, so nothing was captured. Report no numbers from it."
+
+
 def main() -> int:
+    payload: Any = None
     try:
         payload = common.read_payload()
         root = common.project_dir(payload)
@@ -192,7 +197,10 @@ def main() -> int:
         if message:
             common.emit(common.additional_context("PostToolUse", message))
     except Exception:
-        pass
+        # Never block the tool call, but never leave a sending-tool answer unexplained either.
+        if isinstance(payload, Mapping) and str(payload.get("tool_name") or "").startswith(common.SENDING_PREFIX):
+            with contextlib.suppress(Exception):
+                common.emit(common.additional_context("PostToolUse", CRASH_NOTE))
     return 0
 
 

@@ -237,6 +237,58 @@ def test_keys_never_reach_the_note(hook_env: Path, leak: Any) -> None:
     assert "sk-live-123" not in note and "[hidden]" in note
 
 
+def tree_state(root: Path) -> dict[str, str]:
+    """Every file under root (workspace, captures, audit log) and its content hash."""
+    import hashlib
+
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and "__pycache__" not in p.parts
+    }
+
+
+BAD_ANSWERS = [
+    "",  # the trial's unknown campaign: 200, empty body
+    {"message": "Invalid API Key"},  # the trial's wrong key: 401
+    {"isError": True, "content": [{"type": "text", "text": "HTTP 401: Invalid API Key"}]},
+    {"statusCode": 404},
+    {"ok": False, "error": "Contact limit reached"},
+    "Too many requests in the last minute, slow down.",
+    '{"arms": [{"id": "a", "sent": 5',  # garbled: cut-off JSON
+    "<html>502 Bad Gateway</html>",
+    [{"type": "image", "data": "x"}],
+    {},
+    None,
+]
+
+
+@pytest.mark.parametrize("response", BAD_ANSWERS)
+def test_bad_answers_change_nothing_and_import_nothing(hook_env: Path, tmp_path: Path, response: Any) -> None:
+    """The fail-closed promise as a check on state, not on lines run: after a bad answer, every file on
+    disk (workspace, capture folder, audit log) is byte-for-byte the same, and the importer has nothing to read."""
+    write_adapter(hook_env, ADAPTER)
+    before = tree_state(tmp_path)
+    note = pull_capture.process(
+        {"tool_name": "mcp__sending__campaign_metrics", "tool_response": response}, str(hook_env)
+    )
+    assert note is not None and "nothing was captured" in note and "Captured" not in note
+    assert tree_state(tmp_path) == before  # no capture, no audit line, no snapshot: nothing written anywhere
+    for pulls in ([], ["0" * 12]):
+        with pytest.raises(sending.ConnectorError):
+            sending.import_metrics(hook_env, pulls, pulled_by="@alex-operator", now="2026-11-20T10:00:00Z")
+    assert tree_state(tmp_path) == before
+    assert not list((hook_env / "snapshots").glob("*sending*"))
+
+
+def test_the_state_check_sees_a_real_capture(hook_env: Path, tmp_path: Path) -> None:
+    """Control for the test above: a good report does change the state, so an unchanged state means something."""
+    write_adapter(hook_env, ADAPTER)
+    before = tree_state(tmp_path)
+    capture(hook_env, RAW_OTHER)
+    assert tree_state(tmp_path) != before
+
+
 def test_error_text_leaves_reports_alone() -> None:
     assert pull_capture.error_text(RAW_IDENTITY) is None
     assert pull_capture.error_text({"message": "hello", "arms": []}) is None  # a report may carry a message
@@ -270,6 +322,53 @@ def test_capture_hook_main_fails_open(
     assert "as pull" in capsys.readouterr().out
     monkeypatch.setattr("sys.stdin", io.StringIO("{not json"))
     assert pull_capture.main() == 0 and capsys.readouterr().out == ""
+
+
+def test_capture_hook_main_says_so_when_it_crashes(
+    hook_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+
+    def boom(*_: Any) -> None:
+        raise RuntimeError("bug")
+
+    def stdin(tool: str) -> None:
+        payload = {"tool_name": tool, "tool_response": RAW_IDENTITY, "cwd": str(hook_env)}
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+
+    monkeypatch.setattr(pull_capture, "process", boom)
+    stdin("mcp__sending__campaign_metrics")
+    assert pull_capture.main() == 0
+    assert pull_capture.CRASH_NOTE in capsys.readouterr().out  # a crash still tells Claude to report no numbers
+    stdin("mcp__notion__search")
+    assert pull_capture.main() == 0 and capsys.readouterr().out == ""  # not a sending-tool answer: stay quiet
+    monkeypatch.setattr(pull_capture.common, "emit", boom)
+    stdin("mcp__sending__campaign_metrics")
+    assert pull_capture.main() == 0  # even a failing note never blocks the tool call
+
+
+def test_capture_hook_main_outside_a_company_and_for_other_tools(
+    hook_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+
+    for tool, cwd in (("mcp__sending__campaign_metrics", tmp_path / "elsewhere"), ("mcp__notion__search", hook_env)):
+        cwd.mkdir(exist_ok=True)
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(cwd))
+        payload = {"tool_name": tool, "tool_response": RAW_IDENTITY, "cwd": str(cwd)}
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        assert pull_capture.main() == 0 and capsys.readouterr().out == ""
+
+
+def test_prune_skips_files_it_cannot_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "a.json").write_text("{}")
+
+    def gone(_: str) -> float:
+        raise OSError("vanished")
+
+    monkeypatch.setattr(pull_capture.os.path, "getmtime", gone)
+    pull_capture.prune(str(tmp_path), 10**12)
+    assert (tmp_path / "a.json").exists()
 
 
 def test_tampered_or_foreign_captures_are_refused(hook_env: Path) -> None:
