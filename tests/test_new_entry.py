@@ -415,7 +415,29 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
     )  # fmt: skip
     assert code == 0
     dec_id = out["id"]
-    assert _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)[1]["status"] == "running"
+    code, out = _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)
+    # 200/day over 2 arms: alarms armed after 100/arm (1 day); sending reaches 500/arm in 5 days, but the
+    # 7-day minimum sets the result date. One challenger: the bar stays at 90%.
+    assert out == {
+        "id": dec_id,
+        "status": "running",
+        "earliest": {
+            "daily_sends": 200,
+            "arms": 2,
+            "alarms_armed": {"delivered_per_arm": 100, "days": 1, "date": "2026-11-05"},
+            "normal_result": {
+                "delivered_per_arm": 500,
+                "days": 7,
+                "date": "2026-11-11",
+                "send_days": 5,
+                "waits_on": "min_days",
+                "min_positive_per_arm": 5,
+                "required_p_beat": 0.9,
+            },
+            "note": out["earliest"]["note"],
+        },
+    }
+    assert out["earliest"]["note"].startswith("earliest dates, not forecasts")
     snap = add_snapshot(client_repo, {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)}, ts(8))
     code, out = _cli(client_repo, "attach-snapshot", dec_id, "--arm", f"A={snap['id']}:a", "--arm", f"B={snap['id']}:b")
     assert code == 0 and out["arm_map"]["B"]["arm_ref"] == "b"
@@ -426,6 +448,13 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
         "outcome": "win",
         "confidence": "medium",
         "p_beat_control": 0.9374,
+        "sample": {
+            "unit": "delivered",
+            "required_per_arm": 500,
+            "normal_result_per_arm": 500,
+            "had_per_arm": {"A": 1170, "B": 1150},
+            "required_p_beat": 0.9,
+        },
     }
     code, out = _cli(
         client_repo, "promote-winner", dec_id, "--mechanism", "m" * 90, "--falsifier", "falsifier text",
@@ -627,3 +656,40 @@ def test_validation_flags_overlapping_experiments_set_running_by_hand(repo: entr
     path, d, body = repo.decision(second)
     write_frontmatter(path, prereg.lock(d, T0), body)  # skips the lock-time check
     assert any("overlapping experiment" in i.message for i in validate_repo(repo.root))
+
+
+def test_cli_non_experiment_has_no_dates_or_sample(client_repo: Path) -> None:
+    """A strategy decision has no arms, so lock prints no expected dates and conclude no sample check."""
+    code, out = _cli(
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--type", "strategy", "--daily-sends", "10",
+        "--slug", "icp-shift", "--hypothesis", "Move to mid-market.",
+    )  # fmt: skip
+    assert code == 0
+    dec_id = out["id"]
+    assert _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)[1] == {"id": dec_id, "status": "running"}
+    code, out = _cli(client_repo, "--now", "2026-11-05T17:00:00Z", "conclude", dec_id)
+    assert out == {"id": dec_id, "status": "concluded", "outcome": None, "confidence": None, "p_beat_control": None}
+
+
+def test_cli_lock_display_never_fails_a_sealed_plan(client_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan at the 300 floor: lock and conclude name the same two numbers (300 to call it, 500 for a
+    normal result). And if the date display breaks, lock still reports the plan as sealed."""
+    code, out = _cli(
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "floor-test",
+        "--hypothesis", "Short subjects lift replies.", "--arm", "A:control", "--arm", "B:treatment",
+        "--pattern-key", "subject_line.statement", "--min-delivered", "300",
+    )  # fmt: skip
+    dec_id = out["id"]
+
+    def broken(*_: object) -> None:
+        raise KeyError("medium")
+
+    monkeypatch.setattr(prereg, "milestones", broken)
+    code, out = _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)
+    assert code == 0 and out["status"] == "running"
+    assert out["earliest"] == {"none": "no estimate (KeyError('medium')); the plan is sealed"}
+    snap = add_snapshot(client_repo, {"a": arm_counts(320, 9), "b": arm_counts(330, 12)}, ts(8))
+    _cli(client_repo, "attach-snapshot", dec_id, "--arm", f"A={snap['id']}:a", "--arm", f"B={snap['id']}:b")
+    sample = _cli(client_repo, "--now", "2026-11-12T18:00:00Z", "conclude", dec_id)[1]["sample"]
+    assert sample["required_per_arm"] == 300 and sample["normal_result_per_arm"] == 500
+    assert sample["had_per_arm"] == {"A": 320, "B": 330}
