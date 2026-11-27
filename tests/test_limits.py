@@ -41,7 +41,8 @@ def test_small_sample_breach_is_a_warning_not_a_stop() -> None:
     counts = {"A": {"delivered": 50}, "B": {"delivered": 50, "bounces": 4, "spam_complaints": 1}}
     blockers, breach = prereg.conclude_blockers(d, counts, ts(1))
     assert not breach
-    assert any("warning: arm B breaks a guardrail on only 50 delivered; an early stop needs 100" in b for b in blockers)
+    want = "warning: arm B is over a guardrail limit on 50 delivered, but that is not yet a clear breach"
+    assert any(want in b and "an early stop needs 100" in b for b in blockers)
     assert prereg.early_conclusion_error(blockers, breach, "loss").startswith("peeking")
 
 
@@ -51,6 +52,17 @@ def test_breach_after_the_minimum_still_stops_as_a_loss() -> None:
     blockers, breach = prereg.conclude_blockers(d, counts, ts(1))
     assert breach and not any("warning" in b for b in blockers)
     assert prereg.early_conclusion_error(blockers, breach, "loss") is None
+
+
+def test_one_complaint_past_the_minimum_is_no_early_stop() -> None:
+    # 1 in 150 is over 0.1%, but chance gives that 14% of the time: a warning, never an early loss.
+    d = _locked(100)
+    counts = {"A": {"delivered": 150}, "B": {"delivered": 150, "spam_complaints": 1}}
+    blockers, breach = prereg.conclude_blockers(d, counts, ts(1))
+    assert not breach
+    warning = next(b for b in blockers if "not yet a clear breach" in b)
+    assert "too few events" in warning and "needs 100 delivered" not in warning
+    assert prereg.early_conclusion_error(blockers, breach, "loss").startswith("peeking")
 
 
 def test_extreme_bounces_stop_at_once() -> None:

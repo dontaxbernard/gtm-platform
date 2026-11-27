@@ -20,7 +20,9 @@ Positive reply rate (leading) → meetings per 1,000 delivered → qualified pip
 A positive reply expresses interest, asks a qualifying question or refers you to the right person. Out-of-office, unsubscribe and "not interested" replies are not positive.
 
 ## Guardrails
-Any breach makes the arm a loss, whatever its reply rate: bounce rate above `max_bounce_rate` (3%), spam complaint rate above `max_spam_complaint_rate` (0.1%), unsubscribe rate above `max_unsubscribe_rate` (1%).
+Any breach makes the arm a loss, whatever its reply rate. A breach is a rate clearly over its limit (defined below): bounce rate above `max_bounce_rate` (3%), spam complaint rate above `max_spam_complaint_rate` (0.1%), unsubscribe rate above `max_unsubscribe_rate` (1%).
+
+A rate over its limit is a breach only when it is clearly over: if the true rate were exactly at the limit, chance would give that many events (or more) at most 5% of the time (exact binomial tail). One spam complaint in 690 delivered is 0.14%, but chance at 0.1% gives that about half the time, so it is not a breach; two in 690 (tail 15%) are not either, three in 690 (3%) are. A rate over its limit that is not yet clear is listed under the arm's `guardrail_watch` with a warning. It does not make the arm a loss, but a win on that arm is capped at `low` confidence, so it never reaches the shared brain: its safety is unproven.
 
 ## Inference
 - Beta(1,1) prior on each arm's rate. Probability that a treatment beats control by Monte Carlo (fixed seed, 40,000 draws), with a 95% interval on relative lift from the same draws.

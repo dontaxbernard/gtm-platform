@@ -301,7 +301,7 @@ def conclude_blockers(
     small = [
         a
         for a in treatments
-        if a in counts and stats.guardrail_breaches(counts[a], th) and not _breach_counts(counts[a], th, floor)
+        if a in counts and stats.guardrail_over_limit(counts[a], th) and not _breach_counts(counts[a], th, floor)
     ]
     breach = bool(treatments) and all(arm in counts and _breach_counts(counts[arm], th, floor) for arm in treatments)
     blockers: list[str] = []
@@ -322,9 +322,14 @@ def conclude_blockers(
             blockers.append(f"arm {arm_id} has {got} {metric.denominator}, needs {need}")
     if blockers and small:
         blockers.extend(
-            f"warning: arm {a} breaks a guardrail on only {int(counts[a].get('delivered') or 0)}"
-            f" delivered; an early stop needs {floor} (the plan's guardrail_min_delivered). If the rate is real,"
-            " pause or slow the campaign in the sending tool and abandon the test"
+            f"warning: arm {a} is over a guardrail limit on {int(counts[a].get('delivered') or 0)} delivered,"
+            " but that is not yet a clear breach ("
+            + (
+                f"an early stop needs {floor} delivered, the plan's guardrail_min_delivered"
+                if int(counts[a].get("delivered") or 0) < floor
+                else "too few events: chance at the limit gives this many more than 5% of the time"
+            )
+            + "). If the rate is real, pause or slow the campaign in the sending tool and abandon the test"
             for a in small
         )
     return blockers, breach

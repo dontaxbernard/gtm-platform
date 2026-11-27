@@ -71,6 +71,10 @@ GUARDRAILS = (
 )
 
 
+# A rate over a guardrail limit is a breach only if chance at the limit gives that many events at most this often.
+GUARDRAIL_ALPHA = 0.05
+
+
 class StatsError(ValueError):
     pass
 
@@ -178,22 +182,66 @@ def exposure(counts: Mapping[str, Any], metric: Metric) -> int:
     return _int(counts, metric.denominator)
 
 
-def guardrail_rates(counts: Mapping[str, Any]) -> dict[str, float]:
-    rates: dict[str, float] = {}
+def _guardrail_counts(counts: Mapping[str, Any]) -> dict[str, tuple[int, int]]:
+    """Rate name -> (events, out of)."""
+    out: dict[str, tuple[int, int]] = {}
     for name, num_key, den_key, _ in GUARDRAILS:
-        num = _int(counts, num_key)
         den = _int(counts, den_key)
         if den_key == "contacted" and den == 0:
             den = _int(counts, "delivered") + _int(counts, "bounces")
-        rates[name] = num / den if den else 0.0
-    return rates
+        out[name] = (_int(counts, num_key), den)
+    return out
+
+
+def guardrail_rates(counts: Mapping[str, Any]) -> dict[str, float]:
+    return {name: num / den if den else 0.0 for name, (num, den) in _guardrail_counts(counts).items()}
+
+
+def guardrail_tail(events: int, trials: int, limit: float) -> float:
+    """P(at least `events` of `trials` if the true rate were exactly `limit`), the exact binomial upper tail.
+
+    Small means the rate is clearly over the limit; large means chance alone easily gives this many.
+    """
+    if events <= 0 or limit >= 1.0:
+        return 1.0
+    if limit <= 0.0 or events > trials:  # any event over a zero limit, or more events than sends (bad data)
+        return 0.0
+    log_p, log_q, base = math.log(limit), math.log1p(-limit), math.lgamma(trials + 1)
+    total = 0.0
+    for i in range(events, trials + 1):  # events > trials * limit here, so the terms only shrink
+        term = math.exp(base - math.lgamma(i + 1) - math.lgamma(trials - i + 1) + i * log_p + (trials - i) * log_q)
+        total += term
+        if term <= total * 1e-12:
+            break
+    return min(1.0, total)
+
+
+def _guardrail_checks(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None) -> list[tuple[str, float]]:
+    """(rate name, chance tail) for every guardrail whose raw rate is over its limit."""
+    th = dict(DEFAULT_CONFIG["thresholds"])
+    th.update(thresholds or {})
+    limits = {name: float(th[key]) for name, _, _, key in GUARDRAILS}
+    return [
+        (name, guardrail_tail(num, den, limits[name]))
+        for name, (num, den) in _guardrail_counts(counts).items()
+        if den and num / den > limits[name]
+    ]
+
+
+def guardrail_over_limit(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
+    """Guardrails whose raw rate is over the limit, clear or not."""
+    return [name for name, _ in _guardrail_checks(counts, thresholds)]
 
 
 def guardrail_breaches(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
-    th = dict(DEFAULT_CONFIG["thresholds"])
-    th.update(thresholds or {})
-    rates = guardrail_rates(counts)
-    return [name for name, _, _, key in GUARDRAILS if rates[name] > float(th[key])]
+    """Guardrails clearly over their limit: over it, and chance at the limit gives this many events at most
+    GUARDRAIL_ALPHA of the time. One complaint in a few hundred sends is over 0.1% but is not a breach."""
+    return [name for name, tail in _guardrail_checks(counts, thresholds) if tail <= GUARDRAIL_ALPHA]
+
+
+def guardrail_watch(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
+    """Guardrails over their limit but not clearly (too few events to tell from chance): reported, not a loss."""
+    return [name for name, tail in _guardrail_checks(counts, thresholds) if tail > GUARDRAIL_ALPHA]
 
 
 def cap_confidence(confidence: str, cap: str) -> str:
@@ -293,6 +341,9 @@ def analyze(
         entry.update({name: _r(v) for name, v in guardrail_rates(c).items()})
         entry["guardrails_ok"] = not breaches
         entry["guardrail_breaches"] = breaches
+        watch = guardrail_watch(c, th)
+        if watch:
+            entry["guardrail_watch"] = watch
         entry["p_best"] = _r(best_counts[arm] / DRAWS)
         per_arm[arm] = entry
 
@@ -340,6 +391,9 @@ def analyze(
         outcome = "loss"
     else:
         outcome = "inconclusive"
+    watched = outcome == "win" and bool(per_arm[chosen].get("guardrail_watch"))
+    if watched:  # a win whose safety is unproven is reported, but stays below the promotion floor
+        confidence = cap_confidence(confidence, "low")
 
     chosen_res = t_results[chosen]
     warnings: list[str] = []
@@ -347,6 +401,15 @@ def analyze(
         warnings.append(
             f"the control has no {metric.numerator}, so relative lift is undefined and the interval is very wide"
         )
+    for arm in arm_ids:
+        for name in per_arm[arm].get("guardrail_watch", []):
+            warnings.append(
+                f"arm {arm}: {name} is over its limit, but on too few events to tell from chance, so it does not"
+                " count as a breach yet; watch it in the sending tool"
+            )
+    if watched:
+        warnings.append(f"arm {chosen} won, but a guardrail is on watch, so confidence is capped at low and the"
+                        " result can't be promoted to a lesson")
     extra: dict[str, Any] = {"warnings": warnings} if warnings else {}
     return {
         "per_arm": per_arm,

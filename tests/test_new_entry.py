@@ -183,6 +183,19 @@ def test_guardrail_breach_allows_early_loss(run_experiment: RunExperiment) -> No
     assert d["results"]["guardrails_ok"] is False
 
 
+def test_one_complaint_on_a_winner_is_a_win_that_cannot_be_promoted(
+    run_experiment: RunExperiment, repo: entries.ClientRepo
+) -> None:
+    dec_id, d = run_experiment(a=(700, 8), b=(690, 30), b_extra={"spam_complaints": 1})
+    assert d["results"]["outcome"] == "win"
+    assert d["results"]["guardrails_ok"] is True
+    assert d["results"]["per_arm"]["B"]["guardrail_watch"] == ["spam_complaint_rate"]
+    assert d["results"]["confidence"] == "low"
+    with pytest.raises(entries.EntryError, match="below 'medium'"):
+        entries.promote_winner(repo, dec_id, mechanism="m" * 90, falsifier="falsifier text", boundary="boundary text")
+    assert not list((repo.root / "winners").glob("*.md"))
+
+
 def test_guardrail_breach_on_control_only_cannot_conclude_early(run_experiment: RunExperiment, repo) -> None:
     dec_id, _ = run_experiment(a=(200, 2), b=(200, 3), days=2, conclude=False)
     # Re-attach with a control that breaches: the treatment is not a loss, so no early stop.

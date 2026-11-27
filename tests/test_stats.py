@@ -178,8 +178,9 @@ def test_manual_provenance_caps_confidence_unless_verified() -> None:
     ("extra", "breach"),
     [
         ({"contacted": 1100, "bounces": 100}, "bounce_rate"),
-        ({"spam_complaints": 3}, "spam_complaint_rate"),
-        ({"unsubscribes": 20}, "unsubscribe_rate"),
+        # Counts clearly over each limit (chance tail under 5%); 3 in 1,000 and 20 in 1,000 are now only a watch.
+        ({"spam_complaints": 5}, "spam_complaint_rate"),
+        ({"unsubscribes": 25}, "unsubscribe_rate"),
     ],
 )
 def test_guardrail_breach_makes_treatment_a_loss(extra: dict[str, int], breach: str) -> None:
@@ -188,6 +189,86 @@ def test_guardrail_breach_makes_treatment_a_loss(extra: dict[str, int], breach: 
     assert r["per_arm"]["B"]["guardrail_breaches"] == [breach]
     assert r["guardrails_ok"] is False
     assert r["outcome"] == "loss"
+
+
+def test_one_spam_complaint_does_not_flip_a_clear_winner() -> None:
+    # Stress trial 2, problem 4: one complaint in ~690 delivered is 0.14%, over the 0.1% limit by chance alone.
+    c = {"A": counts(690, 8), "B": counts(690, 53, spam_complaints=1)}
+    r = stats.analyze(c, AB, "positive_reply_rate")
+    assert r["outcome"] == "win"
+    assert r["guardrails_ok"] is True
+    assert r["per_arm"]["B"]["guardrail_breaches"] == []
+    assert r["per_arm"]["B"]["guardrails_ok"] is True
+    assert r["per_arm"]["B"]["guardrail_watch"] == ["spam_complaint_rate"]
+    assert "guardrail_watch" not in r["per_arm"]["A"]
+    assert any("arm B: spam_complaint_rate is over its limit" in w for w in r["warnings"])
+    # Its safety is unproven, so the win stays below the promotion floor (medium).
+    assert r["confidence"] == "low"
+    assert any("capped at low" in w for w in r["warnings"])
+
+
+def test_three_complaints_in_a_thousand_is_never_a_medium_win() -> None:
+    # 0.3% is three times the limit but not yet a clear breach (tail 0.08): never a promotable win.
+    c = {"A": counts(1000, 10), "B": counts(1000, 40, spam_complaints=3)}
+    r = stats.analyze(c, AB, "positive_reply_rate")
+    assert r["per_arm"]["B"]["guardrail_watch"] == ["spam_complaint_rate"]
+    assert r["outcome"] == "win"
+    assert not stats.confidence_at_least(r["confidence"], "medium")
+
+
+def test_a_watch_on_a_losing_arm_does_not_change_confidence() -> None:
+    c = {"A": counts(1000, 40), "B": counts(1000, 10, spam_complaints=2)}
+    r = stats.analyze(c, AB, "positive_reply_rate")
+    assert r["outcome"] == "loss" and r["confidence"] == "high"
+    assert not any("capped at low" in w for w in r["warnings"])
+
+
+def test_clearly_high_complaints_still_make_a_loss() -> None:
+    c = {"A": counts(690, 8), "B": counts(690, 53, spam_complaints=4)}
+    r = stats.analyze(c, AB, "positive_reply_rate")
+    assert r["outcome"] == "loss"
+    assert r["per_arm"]["B"]["guardrail_breaches"] == ["spam_complaint_rate"]
+    assert "guardrail_watch" not in r["per_arm"]["B"]
+
+
+def test_a_clean_test_has_no_watch_or_warning() -> None:
+    r = stats.analyze({"A": counts(690, 8), "B": counts(690, 53)}, AB, "positive_reply_rate")
+    assert "warnings" not in r
+    assert r["outcome"] == "win" and r["confidence"] == "medium"
+    assert all("guardrail_watch" not in arm for arm in r["per_arm"].values())
+
+
+def test_one_complaint_does_not_throw_out_the_best_of_three() -> None:
+    # Stress trial 2, S7: the best arm was dropped for one complaint and the test came back inconclusive.
+    arms = [*AB, {"id": "C", "role": "treatment"}]
+    c = {"A": counts(880, 10), "B": counts(882, 57, spam_complaints=1), "C": counts(880, 12)}
+    r = stats.analyze(c, arms, "positive_reply_rate")
+    assert r["lift"]["arm"] == "B"
+    assert r["treatments"]["B"]["guardrails_ok"] is True
+    assert r["outcome"] == "win" and r["confidence"] == "low"
+
+
+@pytest.mark.parametrize(
+    ("events", "trials", "limit"),
+    [(1, 690, 0.001), (3, 690, 0.001), (3, 1000, 0.001), (25, 1000, 0.01), (40, 1100, 0.03), (2, 100, 0.001),
+     (500, 10_000, 0.03), (7, 7, 0.5)],
+)
+def test_guardrail_tail_matches_scipy(events: int, trials: int, limit: float) -> None:
+    from scipy.stats import binom
+
+    assert stats.guardrail_tail(events, trials, limit) == pytest.approx(binom.sf(events - 1, trials, limit), rel=1e-9)
+
+
+def test_guardrail_tail_edges() -> None:
+    assert stats.guardrail_tail(0, 100, 0.001) == 1.0
+    assert stats.guardrail_tail(5, 100, 1.0) == 1.0
+    assert stats.guardrail_tail(1, 100, 0.0) == 0.0
+    assert stats.guardrail_tail(101, 100, 0.001) == 0.0  # more events than sends is bad data: treated as a breach
+    zero_limit = stats.analyze(
+        {"A": counts(690, 8), "B": counts(690, 53, spam_complaints=1)}, AB, "positive_reply_rate",
+        {"thresholds": {"max_spam_complaint_rate": 0.0}},
+    )
+    assert zero_limit["outcome"] == "loss"
 
 
 def test_guardrail_failing_treatment_is_skipped_in_multivariate() -> None:
@@ -206,7 +287,8 @@ def test_bounce_rate_falls_back_when_contacted_missing() -> None:
 
 
 def test_custom_thresholds_from_config() -> None:
-    c = {"A": counts(1000, 10), "B": counts(1000, 40, unsubscribes=15)}
+    # 25 in 1,000 is clearly over 1% (a breach) but not clearly over 2%; 15 was only a watch at 1%.
+    c = {"A": counts(1000, 10), "B": counts(1000, 40, unsubscribes=25)}
     strict = stats.analyze(c, AB, "positive_reply_rate")
     lenient = stats.analyze(c, AB, "positive_reply_rate", {"thresholds": {"max_unsubscribe_rate": 0.02}})
     assert strict["outcome"] == "loss"
@@ -262,7 +344,9 @@ def test_helpers() -> None:
     assert stats.cap_confidence("insufficient", "low") == "insufficient"
     assert stats.confidence_at_least("medium", "medium")
     assert not stats.confidence_at_least("low", "medium")
-    assert stats.any_guardrail_breach({"A": counts(100, 1, spam_complaints=1)})
+    # 1 in 100 happens ~10% of the time at 0.1%, so it is only a watch; 2 in 100 is clear.
+    assert stats.any_guardrail_breach({"A": counts(100, 1, spam_complaints=2)})
+    assert not stats.any_guardrail_breach({"A": counts(100, 1, spam_complaints=1)})
     assert stats.guardrail_breaches({"delivered": 100, "unsubscribes": None}) == []  # type: ignore[dict-item]
     with pytest.raises(stats.StatsError):
         stats.primary_metric_for_channel("fax")
