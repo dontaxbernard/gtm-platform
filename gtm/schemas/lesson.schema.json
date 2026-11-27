@@ -306,6 +306,7 @@
         "until": {"type": ["string", "null"], "format": "date"},
         "by": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
         "sustained": {"type": "boolean"},
+        "extended": {"type": "boolean"},
         "return_to": {"enum": ["active", "candidate"]}
       }
     },

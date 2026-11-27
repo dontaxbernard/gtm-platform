@@ -83,17 +83,18 @@ Reason codes: `single_client`, `below_min_confidence`, `mixed_direction`, `high_
 - `held`: active lessons on either side of a `contested` group, each with `lesson_id`, `reason` and `contradicted_by`. Applying the report (also in loop mode) moves them back to `status: candidate` and records `contradicted_by`, so neither side is served as settled until you decide. The hold rule, in plain words:
   - One company with a medium-confidence (or stronger) result pointing the other way puts the lesson on hold. A held lesson is a candidate, so it isn't served as settled. Holding never deletes anything.
   - A hold lasts at least 14 days. It is checked at each weekly run, so it can run a few days longer.
-  - More results from that same company don't make it longer. If a second company points the other way too, the hold stays until a person decides.
+  - A new result pointing the other way during the hold extends it once, to 14 days from that week. It can never run past 28 days from its start, so one company can't keep it going. If a second company points the other way too, the hold is "sustained": it stays until a person decides.
   - When a hold runs out with fewer than two companies against, it ends on its own. An active lesson goes back to active, but only if its remaining evidence still clears the promotion bar. The results behind the hold never hold it or block it again, even though no person looked at them. Only new results can.
   - You can end a hold yourself by setting the entry back to `status: active`. The engine then removes the hold block.
   - New lessons that are contested before they were ever active get the same hold. When the hold ends, the next review can promote them.
   - `seed` entries are never held; review them by hand.
-  - The numbers are settings: "medium" is `promotion.min_confidence`, "two companies" is `promotion.min_clients_segment` and "14 days" is `hold_days`. Changing a setting changes the rule.
+  - The numbers are settings: "medium" is `promotion.min_confidence`, "two companies" is `promotion.min_clients_segment`, and "14 days" is `hold_days` (the cap is twice that). Changing a setting changes the rule. The default of 14 days is two weekly learning-loop runs, so a hold always gets at least two looks before it ends on its own.
 
   In the files:
-  - The entry gets a `hold` block: `since`, `until`, `by` (the tests behind it), `sustained` (true while two companies are against it) and `return_to` (`active` or `candidate`).
+  - The entry gets a `hold` block: `since`, `until`, `by` (the tests behind it), `sustained` (true while two companies are against it), `extended` (true once it has used its one extension) and `return_to` (`active` or `candidate`).
   - `contradicted_by` lists every test that has pointed the other way.
   - Each week `hold_reviews` lists what happens to each hold:
+    - `extend`: a new result came in during the hold, so it runs to the new `until` (once only).
     - `sustain`: two companies are against it, so it is kept past `until`.
     - `unsustain`: it fell back to one company, so it runs out on its original `until`.
     - `release`: it ran out.

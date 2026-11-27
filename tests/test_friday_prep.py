@@ -362,33 +362,56 @@ def test_one_noisy_result_cannot_freeze_a_good_lesson_for_good(home: Path) -> No
     assert group(after)["verdict"] == "promote_segment"
 
 
-def test_one_company_never_extends_a_hold_and_two_companies_keep_it(home: Path) -> None:
+def test_a_new_result_extends_a_hold_once_and_two_companies_keep_it(home: Path) -> None:
     path, lesson_id = _active_lesson(home)
     first = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
     friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11), mode="loop")
-    # More results from the same company don't move the clock.
-    experiment(
+    assert read_frontmatter(path)[0]["hold"]["until"] == "2026-12-25"
+    # A new loss from the same company during the hold extends it once: 14 days from this week.
+    again = experiment(
         home, "carewell-clinics", MEDIUM_LOSS_ONLY, slug="question-third", start=parse_ts("2026-11-27T17:00:00Z")
     )
-    assert report(home, date(2026, 12, 18))["hold_reviews"] == []
+    week2 = report(home, date(2026, 12, 18))
+    assert [(r["action"], r["until"]) for r in week2["hold_reviews"]] == [("extend", "2027-01-01")]
+    friday_prep.apply(home, week2, date(2026, 12, 18), mode="loop")
+    hold = read_frontmatter(path)[0]["hold"]
+    assert hold["extended"] and hold["until"] == "2027-01-01" and hold["by"] == sorted([first, again])
+    # Only once: another loss from the same company doesn't move it again (and never past 28 days).
+    experiment(
+        home, "carewell-clinics", MEDIUM_LOSS_ONLY, slug="question-fourth", start=parse_ts("2026-11-29T17:00:00Z")
+    )
+    assert report(home, date(2026, 12, 20))["hold_reviews"] == []
     # A second company points the other way too: the hold is kept past its date until a person decides.
     second = experiment(
         home, "ledgerly", MEDIUM_LOSS_ONLY, slug="question-again", start=parse_ts("2026-11-28T17:00:00Z")
     )
-    week3 = report(home, date(2026, 12, 18))
+    week3 = report(home, date(2026, 12, 25))
     assert [(r["action"], r["companies_against"]) for r in week3["hold_reviews"]] == [("sustain", 2)]
-    friday_prep.apply(home, week3, date(2026, 12, 18), mode="loop")
+    friday_prep.apply(home, week3, date(2026, 12, 25), mode="loop")
     hold = read_frontmatter(path)[0]["hold"]
-    assert hold["sustained"] and hold["until"] == "2026-12-25" and {first, second} <= set(hold["by"])
+    assert hold["sustained"] and second in hold["by"]
     assert report(home, date(2027, 3, 1))["hold_reviews"] == []  # never runs out on its own
-    # If the second company stops sharing before the date, the hold runs out on its original date.
+    # If the second company stops sharing, the hold runs out on its date.
     registry.update(home, "ledgerly", share_lessons=False)
-    friday_prep.apply(home, report(home, date(2026, 12, 20)), date(2026, 12, 20), mode="loop")
+    friday_prep.apply(home, report(home, date(2026, 12, 28)), date(2026, 12, 28), mode="loop")
     hold = read_frontmatter(path)[0]["hold"]
-    assert not hold["sustained"] and hold["until"] == "2026-12-25"
-    expiry = report(home, date(2026, 12, 25))
+    assert not hold["sustained"] and hold["until"] == "2027-01-01"
+    expiry = report(home, date(2027, 1, 1))
     assert [r["action"] for r in expiry["hold_reviews"]] == ["release"]
-    assert friday_prep.apply(home, expiry, date(2026, 12, 25), mode="loop").released == [lesson_id]
+    assert friday_prep.apply(home, expiry, date(2027, 1, 1), mode="loop").released == [lesson_id]
+
+
+def test_an_extension_never_runs_past_twice_the_hold(home: Path) -> None:
+    path, _ = _active_lesson(home)
+    experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11), mode="loop")
+    data, body = read_frontmatter(path)
+    data["hold"]["since"] = "2026-11-30"  # a hold that started earlier
+    path.write_text(render_frontmatter(data, body))
+    experiment(
+        home, "carewell-clinics", MEDIUM_LOSS_ONLY, slug="question-third", start=parse_ts("2026-11-27T17:00:00Z")
+    )
+    assert [r["until"] for r in report(home, date(2026, 12, 24))["hold_reviews"]] == ["2026-12-28"]
 
 
 def test_a_release_restores_active_only_if_the_lesson_still_clears_the_bar(home: Path) -> None:

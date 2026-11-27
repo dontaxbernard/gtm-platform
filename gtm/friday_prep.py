@@ -546,7 +546,7 @@ def build_report(
         }
         for lid, by in sorted(holds.items())
     ]
-    hold_reviews = _hold_reviews(entries, by_group, by_key, promo, today)
+    hold_reviews = _hold_reviews(entries, by_group, by_key, promo, today, hold_days)
 
     playbooks = _playbooks(companies, groups, shared, workspace) if clients is None else []
     ops = _ops_metrics(companies, audit, plugin_data)
@@ -587,15 +587,18 @@ def _hold_reviews(
     by_key: Mapping[str, SharedEntry],
     promo: Mapping[str, Any],
     today: date,
+    hold_days: int,
 ) -> list[dict[str, Any]]:
     """What happens to each hold this week.
 
     One company's result at the promotion floor is enough to start a hold, which runs out on its `until`
-    date. More results from that same company never extend it. While at least `min_clients_segment`
-    companies point the other way it is `sustain`ed (kept past `until`, until a person decides); if it
-    drops below that it is `unsustain`ed and runs out on its original date. A hold that runs out is
-    `release`d, so one noisy company can't freeze a lesson for good.
+    date. A new result pointing the other way during the hold `extend`s it once: `hold_days` from that
+    week, but never past twice `hold_days` from the start. While at least `min_clients_segment` companies
+    point the other way it is `sustain`ed (kept past `until`, until a person decides); if it drops below
+    that it is `unsustain`ed and runs out on its date. A hold that runs out is `release`d, so one noisy
+    company can't freeze a lesson for good.
     """
+    days = int(hold_days)
     floor = str(promo.get("min_confidence", "medium"))
     need = int(promo.get("min_clients_segment", 2))
     out: list[dict[str, Any]] = []
@@ -618,12 +621,18 @@ def _hold_reviews(
         ]
         ids = sorted({str(ev["decision_id"]) for ev in strong} | set(hold.get("by") or []))
         companies = len({str(ev.get("client_ref")) for ev in strong})
+        new = set(ids) - set(hold.get("by") or [])
+        cap = (date.fromisoformat(str(hold["since"])) + timedelta(days=2 * days)).isoformat()
+        until_now = str(hold.get("until"))
         if companies >= need:
             action = None if hold.get("sustained") else "sustain"
-        elif str(hold.get("until")) <= today.isoformat():
+        elif new and not hold.get("extended") and until_now > today.isoformat():
+            action = "extend"  # backed up by a new result during the hold: once, capped
+            until_now = min((today + timedelta(days=days)).isoformat(), cap)
+        elif until_now <= today.isoformat():
             action = "release"
         elif hold.get("sustained"):
-            action = "unsustain"  # lost its second company: back to running out on its original date
+            action = "unsustain"  # lost its second company: back to running out on its date
         else:
             action = None
         if action:
@@ -633,7 +642,7 @@ def _hold_reviews(
                     "action": action,
                     "companies_against": companies,
                     "by": ids,
-                    "until": hold.get("until"),
+                    "until": until_now,
                     "return_to": hold.get("return_to", "candidate"),
                 }
             )
@@ -951,6 +960,9 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
         else:
             hold["by"] = list(review["by"])
             hold["sustained"] = review["action"] == "sustain"
+            if review["action"] == "extend":
+                hold["extended"] = True
+                hold["until"] = review["until"]
             e.data["hold"] = hold
             e.data["contradicted_by"] = sorted(set(e.data.get("contradicted_by") or []) | set(review["by"]))
             done.hold_updated.append(str(review["lesson_id"]))
