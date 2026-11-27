@@ -22,6 +22,8 @@ Open rates are never a success metric.
 
 ## Guardrails (any breach makes the arm a loss)
 
+A breach is a rate clearly over its limit: if the true rate were exactly the limit, a count this high would happen 5% of the time or less. Over the limit but not clearly is `guardrail_watch`: not a loss, and a win on it is capped at `low` confidence. See the measurement standard.
+
 | Rate | Definition | Default limit |
 |---|---|---|
 | Bounce | bounces / contacted | 3% |
