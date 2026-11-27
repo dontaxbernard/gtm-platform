@@ -31,7 +31,7 @@ For each group in `report.groups` with a `promote_*` or `candidate` verdict, ope
 - **mechanism**: synthesize from the evidence's `why_it_won.mechanism` (or `failure_mode` / `suspected_cause` for negative polarity). Generalize: name the buyer-side cause, use `{{placeholders}}` (`{{company}}`, `{{trigger_event}}`, `{{persona}}`), and include no client names, domains, products, numbers that identify a client, or verbatim client copy.
 - **how_to_apply**: concrete steps an operator in the segment can follow, citing pattern keys.
 - **boundary**: where it probably does not apply, merged from the evidence boundaries and the segment the evidence actually covers.
-- `candidate` lessons: say plainly in `how_to_apply` that the lesson is unproven and should be tested, not adopted.
+- `candidate` lessons: say plainly in `how_to_apply` that the lesson is unproven and should be tested, not adopted. For reason `contested`, name both sides in the body (the group's evidence and its `contradictions`) and say what test would settle it.
 
 Never edit `evidence`, `effect_range_relative`, `confidence`, `validation_level`, `scope`, `efficacy` or ids: they come from the report. The guard blocks company identifiers (G7) and PII (G6) in shared files.
 

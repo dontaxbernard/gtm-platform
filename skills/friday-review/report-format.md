@@ -69,17 +69,19 @@ Written by `scripts/friday_prep.py --workspace <review workspace> --out report.j
 
 | Verdict | Meaning |
 |---|---|
-| `promote_universal` | ≥ `min_clients_universal` clients across ≥ `min_verticals_universal` verticals, same direction, each ≥ `min_confidence`, no `high` contradiction, effect ratio ≤ `max_effect_ratio`. The log flags it for a second look before merge. |
-| `promote_segment` | ≥ `min_clients_segment` clients, same direction, each ≥ `min_confidence`, no `high` contradiction (includes universal-eligible groups downgraded for heterogeneity). |
-| `candidate` | Promising but short of the bar (for example, one qualifying company plus weaker support). Written as `status: candidate`. |
+| `promote_universal` | ≥ `min_clients_universal` clients across ≥ `min_verticals_universal` verticals, same direction, each ≥ `min_confidence`, no contradiction at or above `min_confidence`, effect ratio ≤ `max_effect_ratio`. The log flags it for a second look before merge. |
+| `promote_segment` | ≥ `min_clients_segment` clients, same direction, each ≥ `min_confidence`, no contradiction at or above `min_confidence` (includes universal-eligible groups downgraded for heterogeneity). |
+| `candidate` | Promising but short of the bar (for example, one qualifying company plus weaker support), or `contested`: results at or above `min_confidence` point the other way. Written as `status: candidate`. |
 | `reject` | Listed in the log only. |
 
-Reason codes: `single_client`, `below_min_confidence`, `mixed_direction`, `high_contradiction`, `guardrail_failures`, `manual_unverified`, `heterogeneous_effect` (on a downgrade from universal to segment), `banned_pattern`.
+Reason codes: `single_client`, `below_min_confidence`, `mixed_direction`, `high_contradiction`, `guardrail_failures`, `manual_unverified`, `heterogeneous_effect` (on a downgrade from universal to segment), `banned_pattern`, `contested` (a contradiction at or above `min_confidence` but below `high`; the group is held as a candidate), `self_conflicted` (every company in the group also has results pointing the other way).
 
 ## Other fields
 
 - Each group also carries `new_evidence` (items not yet in its entry), `existing_status`, `validation_level` (the weakest across the evidence the entry is built from) and `used_decisions` (the evidence the entry is built from: for `promote_*`, only items at `min_confidence` or above). Groups are keyed by channel, the set of pattern keys and polarity (wins are `positive`, losses `negative`); inconclusive results don't form groups. Evidence already in an entry counts, even from a company no longer read.
+- Groups also carry `self_conflicted_clients` (companies whose own results point both ways on this idea: they count as support for neither side, but their results still count as contradictions) and `opposite_entry` (the live entry on the same pattern keys pointing the other way, whose evidence counts as contradictions even from companies no longer read).
+- `held`: active lessons on either side of a `contested` group, each with `lesson_id`, `reason` and `contradicted_by`. Applying the report (also in loop mode) moves them back to `status: candidate` and records `contradicted_by`, so neither side is served as settled until you decide. One company's result at `min_confidence` is enough to hold an active lesson (holding never deletes anything; promotion still needs `min_clients_segment` companies). To overrule a hold, set the entry back to `status: active`: results already listed in its `contradicted_by` never hold it again, only new ones do. `seed` entries are never held; review them by hand.
 - `deprecations`: lessons to deprecate, each with `lesson_id`, `reason` and `contradicted_by` (high-confidence decisions pointing the other way). They come from efficacy (`hurting`) and from high-confidence contradictions.
 - `efficacy` rows also carry `baseline_tests` and `reason`.
 - `due_for_review` reasons: `new_evidence`, `efficacy_helping` (supported), `no_new_evidence`, `contradicted`.
-- The automated learning loop applies only `efficacy`, `deprecations` and supported `due_for_review` items (`friday_prep.py --apply report.json --mode loop`). New and updated lessons, candidates and playbook drafts wait for your review.
+- The automated learning loop applies only `efficacy`, `deprecations`, `held` and supported `due_for_review` items (`friday_prep.py --apply report.json --mode loop`). New and updated lessons, candidates and playbook drafts wait for your review.

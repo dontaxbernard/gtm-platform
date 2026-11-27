@@ -259,6 +259,8 @@ def verdict_for(
     """(verdict, reason code, the evidence the entry is built from)."""
     if compliance.check_pattern_keys(list(pattern_keys), banned, taxonomy):
         return "reject", "banned_pattern", list(evidence)
+    if not evidence:
+        return "reject", "self_conflicted", []
     if any(c.get("confidence") == "high" for c in contradictions):
         return "reject", "high_contradiction", list(evidence)
     if polarity == "positive" and any(not ev.get("guardrails_ok", True) for ev in evidence):
@@ -271,6 +273,9 @@ def verdict_for(
             "manual_unverified" if weak and len(weak) == len(evidence) else "below_min_confidence",
             list(evidence),
         )
+    floor = str(promo.get("min_confidence", "medium"))
+    if any(stats.confidence_at_least(str(c.get("confidence")), floor) for c in contradictions):
+        return "candidate", "contested", list(evidence)
     universal = promotion.scope_problems(good, "universal", promo, polarity)
     if not universal:
         return "promote_universal", None, good
@@ -367,12 +372,26 @@ def build_report(
         )
         all_ev = sorted(carried + fresh, key=lambda ev: (str(ev["client_ref"]), str(ev["decision_id"])))
         opposite = "negative" if polarity == "positive" else "positive"
+        opposite_key = group_key(channel, pattern_keys, opposite)
+        against = list(by_group.get(opposite_key, []))
+        # A live entry pointing the other way counts against this group, even from companies no longer read.
+        if opposite_key in by_key:
+            seen = {ev["decision_id"] for ev in against}
+            against += [x for x in by_key[opposite_key].data.get("evidence") or [] if x.get("decision_id") not in seen]
+        # A company whose own results point both ways on this idea, the other way at the promotion floor or
+        # above, supports neither side; its results still count against both. A weak result elsewhere is no veto.
+        floor = str(promo.get("min_confidence", "medium"))
+        strong_against = [ev for ev in against if stats.confidence_at_least(str(ev.get("confidence")), floor)]
+        both = {str(ev["client_ref"]) for ev in all_ev} & {str(ev.get("client_ref")) for ev in strong_against}
+        counted = [ev for ev in all_ev if str(ev["client_ref"]) not in both]
         contradictions = [
             {"client_ref": ev["client_ref"], "decision_id": ev["decision_id"], "confidence": ev["confidence"]}
-            for ev in by_group.get(group_key(channel, pattern_keys, opposite), [])
+            for ev in against
         ]
-        verdict, reason, used = verdict_for(all_ev, contradictions, polarity, pattern_keys, promo, banned, taxonomy)
-        if existing and existing.data.get("status") == "active" and verdict == "candidate":
+        verdict, reason, used = verdict_for(counted, contradictions, polarity, pattern_keys, promo, banned, taxonomy)
+        strong = {str(ev["decision_id"]) for ev in strong_against}
+        contested_by = sorted(strong) if reason in {"contested", "self_conflicted"} else []
+        if existing and existing.data.get("status") == "active" and verdict == "candidate" and reason != "contested":
             verdict, reason = "candidate", "single_client"
         entry = existing.data if existing else None
         path = (
@@ -389,9 +408,9 @@ def build_report(
                 "verdict": verdict,
                 "reason": reason,
                 "new_evidence": len(new),
-                "client_count": len(promotion.distinct_clients(all_ev)),
-                "vertical_count": len(promotion.distinct_verticals(all_ev)),
-                "verticals": sorted(promotion.distinct_verticals(all_ev)),
+                "client_count": len(promotion.distinct_clients(counted)),
+                "vertical_count": len(promotion.distinct_verticals(counted)),
+                "verticals": sorted(promotion.distinct_verticals(counted)),
                 "applies_to": applies_to(used),
                 "direction_agreement": _agreement(all_ev, polarity),
                 "confidence_distribution": {
@@ -403,6 +422,9 @@ def build_report(
                 "provenance_mix": {p: sum(1 for ev in all_ev if ev.get("provenance") == p) for p in ("api", "manual")},
                 "validation_level": _weakest_level(used),
                 "contradictions": contradictions,
+                "contested_by": contested_by,
+                "self_conflicted_clients": sorted(both),
+                "opposite_entry": by_key[opposite_key].data.get("id") if opposite_key in by_key else None,
                 "existing_entry": entry.get("id") if entry else None,
                 "existing_status": entry.get("status") if entry else None,
                 "entry_path": path.relative_to(workspace).as_posix(),
@@ -493,11 +515,34 @@ def build_report(
                 }
             )
 
+    # Contested: evidence at or above the promotion floor points both ways. Hold every active entry on
+    # either side as a candidate until a person decides; neither is served as settled.
+    gone = {d["lesson_id"] for d in deprecations}
+    status_of = {e.data.get("id"): e.data.get("status") for e in entries}
+    # Results already in an entry's contradicted_by were seen; a reviewer who set it active again has ruled on them.
+    seen_by = {e.data.get("id"): set(e.data.get("contradicted_by") or []) for e in entries}
+    holds: dict[str, set[str]] = {}
+    for g in groups:
+        # A self-conflicted group is held too: an active entry whose every supporter now points both ways.
+        if g["reason"] not in {"contested", "self_conflicted"}:
+            continue
+        for lid, by in ((g["existing_entry"], set(g["contested_by"])), (g["opposite_entry"], set(g["used_decisions"]))):
+            if lid and by - seen_by.get(lid, set()) and status_of.get(lid) == "active" and lid not in gone:
+                holds.setdefault(str(lid), set()).update(by)
+    held = [
+        {
+            "lesson_id": lid,
+            "reason": f"contested by evidence pointing the other way ({', '.join(sorted(by))})",
+            "contradicted_by": sorted(by),
+        }
+        for lid, by in sorted(holds.items())
+    ]
+
     playbooks = _playbooks(companies, groups, shared, workspace) if clients is None else []
     ops = _ops_metrics(companies, audit, plugin_data)
     changed_efficacy = any(row["status"] != row["previous_status"] for row in eff_rows)
     actionable = [g for g in groups if g["new_evidence"] and g["verdict"] != "reject"]
-    noop = not (actionable or due or deprecations or changed_efficacy or playbooks)
+    noop = not (actionable or due or deprecations or held or changed_efficacy or playbooks)
     report = {
         "schema_version": SCHEMA_VERSION,
         "generated_for": today.isoformat(),
@@ -512,10 +557,11 @@ def build_report(
         "groups": groups,
         "efficacy": eff_rows,
         "deprecations": sorted(deprecations, key=lambda d: str(d["lesson_id"])),
+        "held": held,
         "due_for_review": sorted(due, key=lambda d: str(d["lesson_id"])),
         "playbooks": playbooks,
         "ops_metrics": ops,
-        "version_bump": _version_bump(groups, deprecations, due, changed_efficacy, noop),
+        "version_bump": _version_bump(groups, [*deprecations, *held], due, changed_efficacy, noop),
     }
     return report
 
@@ -636,7 +682,7 @@ def _version_bump(
         return {"level": "MINOR", "reason": "new active lesson(s)"}
     reasons = []
     if deprecations:
-        reasons.append("deprecations")
+        reasons.append("deprecations or contested holds")
     if any(g["verdict"] == "candidate" and g["new_evidence"] for g in groups):
         reasons.append("new or updated candidates")
     if any(g["verdict"].startswith("promote_") and g["new_evidence"] for g in groups):
@@ -661,6 +707,7 @@ def render_report(report: Mapping[str, Any]) -> str:
 class Applied:
     written: list[str] = field(default_factory=list)
     deprecated: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
     efficacy_updated: list[str] = field(default_factory=list)
     refreshed: list[str] = field(default_factory=list)
     playbooks: list[str] = field(default_factory=list)
@@ -672,6 +719,7 @@ class Applied:
         return bool(
             self.written
             or self.deprecated
+            or self.held
             or self.efficacy_updated
             or self.refreshed
             or self.playbooks
@@ -755,6 +803,8 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
                 data["review_by"] = (today + timedelta(days=review_days)).isoformat()
                 if status == "active" and data.get("status") == "active" and existing.data.get("status") != "active":
                     data["first_promoted"] = today.isoformat()
+            if group.get("contested_by"):
+                data["contradicted_by"] = sorted(set(data.get("contradicted_by") or []) | set(group["contested_by"]))
             _save(path, data, body)
             entries[str(data["id"])] = SharedEntry(path, data, body)
             done.written.append(path.relative_to(workspace).as_posix())
@@ -782,6 +832,15 @@ def apply(workspace: Path, report: Mapping[str, Any], today: date, *, mode: str 
             e.data["contradicted_by"] = sorted(set(e.data.get("contradicted_by") or []) | set(dep["contradicted_by"]))
         _save(e.path, e.data, e.body)
         done.deprecated.append(str(dep["lesson_id"]))
+
+    for hold in report.get("held", []):
+        e = entries.get(str(hold["lesson_id"]))
+        if e is None or e.data.get("status") != "active":
+            continue
+        e.data["status"] = "candidate"
+        e.data["contradicted_by"] = sorted(set(e.data.get("contradicted_by") or []) | set(hold["contradicted_by"]))
+        _save(e.path, e.data, e.body)
+        done.held.append(str(hold["lesson_id"]))
 
     for item in report.get("due_for_review", []):
         e = entries.get(str(item["lesson_id"]))

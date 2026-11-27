@@ -21,6 +21,7 @@ MEDIUM_WIN = ((1170, 14), (1150, 23))
 HIGH_WIN = ((2000, 20), (2000, 48))
 MEDIUM_LOSS = ((1150, 23), (1170, 9))
 HIGH_LOSS = ((2000, 48), (2000, 20))
+MEDIUM_LOSS_ONLY = ((1150, 23), (1170, 14))  # MEDIUM_LOSS concludes at high
 
 
 @pytest.fixture(autouse=True)
@@ -193,6 +194,120 @@ def test_high_confidence_contradiction_rejects_and_deprecates(home: Path) -> Non
     assert done.deprecated == [lesson_id] and done.written == []
     data, _ = read_frontmatter(home / group(rep)["entry_path"])
     assert data["status"] == "deprecated" and data["contradicted_by"] == dep["contradicted_by"]
+
+
+def test_a_medium_contradiction_holds_both_sides_as_contested(home: Path) -> None:
+    # Stress trial 2, problem 1: two medium wins used to promote over a medium loss elsewhere.
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    loss_id = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY)
+    rep = report(home)
+    win, loss = group(rep), group(rep, polarity="negative")
+    assert (win["verdict"], win["reason"]) == ("candidate", "contested")
+    assert [c["decision_id"] for c in win["contradictions"]] == [loss_id]
+    assert (loss["verdict"], loss["reason"]) == ("candidate", "contested")
+    assert rep["held"] == []  # nothing active yet
+    assert win["contested_by"] == [loss_id] and loss["contested_by"] == sorted(win["used_decisions"])
+    friday_prep.apply(home, rep, TODAY)
+    for g in (win, loss):  # both held, each linked to the tests on the other side
+        data = read_frontmatter(home / g["entry_path"])[0]
+        assert data["status"] == "candidate" and data["contradicted_by"] == g["contested_by"]
+
+
+def test_an_active_lesson_and_its_opposite_are_held_when_results_disagree(home: Path) -> None:
+    # Stress trial 2, problem 2: a lesson and its exact opposite could both be active.
+    experiment(home, "northwind-pay", MEDIUM_LOSS_ONLY)
+    experiment(home, "ledgerly", MEDIUM_LOSS_ONLY)
+    week1 = report(home)
+    anti = group(week1, polarity="negative")
+    assert anti["verdict"] == "promote_segment"
+    friday_prep.apply(home, week1, TODAY)
+    finish(home / anti["entry_path"])
+    anti_id = anti["entry_path"].split("/")[-1][:-3]
+    # The losing companies stop sharing; their anti-pattern stays active and still counts.
+    for cid in ("northwind-pay", "ledgerly"):
+        registry.update(home, cid, share_lessons=False)
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    win_id = experiment(home, "carewell-clinics", MEDIUM_WIN, start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2026, 12, 11))
+    win = group(later)
+    assert (win["verdict"], win["reason"], win["opposite_entry"]) == ("candidate", "contested", anti_id)
+    assert {c["client_ref"] for c in win["contradictions"]} == {ref("northwind-pay"), ref("ledgerly")}
+    assert later["held"] == [
+        {"lesson_id": anti_id, "reason": f"contested by evidence pointing the other way ({win_id})",
+         "contradicted_by": [win_id]}
+    ]  # fmt: skip
+    assert later["version_bump"]["level"] == "PATCH" and not later["noop"]
+    done = friday_prep.apply(home, later, date(2026, 12, 11), mode="loop")
+    assert done.held == [anti_id] and done.written == []
+    data, _ = read_frontmatter(home / anti["entry_path"])
+    assert data["status"] == "candidate" and data["contradicted_by"] == [win_id]
+    # Holding is idempotent: an entry already held is left alone.
+    assert friday_prep.apply(home, later, date(2026, 12, 11), mode="loop").held == []
+    # A reviewer who sets it active again has ruled on those results: they don't hold it a second time.
+    data["status"] = "active"
+    (home / anti["entry_path"]).write_text(render_frontmatter(data, read_frontmatter(home / anti["entry_path"])[1]))
+    assert report(home, date(2026, 12, 11))["held"] == []
+
+
+def test_an_active_lessons_own_group_is_held_when_contested(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    finish(home / group(rep)["entry_path"])
+    lesson_id = group(rep)["entry_path"].split("/")[-1][:-3]
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    loss_id = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2026, 12, 11))
+    win = group(later)
+    assert (win["verdict"], win["reason"], win["existing_status"]) == ("candidate", "contested", "active")
+    assert [h["lesson_id"] for h in later["held"]] == [lesson_id]
+    friday_prep.apply(home, later, date(2026, 12, 11))
+    data, _ = read_frontmatter(home / group(rep)["entry_path"])
+    assert data["status"] == "candidate" and data["contradicted_by"] == [loss_id]
+
+
+def test_a_company_that_won_and_lost_on_the_same_idea_supports_neither_side(home: Path) -> None:
+    # Stress trial 2, problem 3: such a company used to count as one of the two supporting companies.
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "northwind-pay", MEDIUM_LOSS_ONLY, slug="question-again", start=parse_ts("2026-11-12T17:00:00Z"))
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    win, loss = group(rep), group(rep, polarity="negative")
+    assert win["self_conflicted_clients"] == [ref("northwind-pay")] and win["client_count"] == 1
+    assert win["verdict"] == "candidate"
+    assert ref("northwind-pay") not in {
+        ev["client_ref"] for ev in win["evidence"] if ev["decision_id"] in win["used_decisions"]
+    }
+    assert (loss["verdict"], loss["reason"], loss["used_decisions"]) == ("reject", "self_conflicted", [])
+
+
+def test_an_active_lesson_whose_supporters_all_turn_both_ways_is_held(home: Path) -> None:
+    # Council: with every supporter self-conflicted the group is rejected, and the entry must not stay active.
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    finish(home / group(rep)["entry_path"])
+    lesson_id = group(rep)["entry_path"].split("/")[-1][:-3]
+    later_start = parse_ts("2026-11-20T17:00:00Z")
+    losses = sorted(
+        experiment(home, cid, MEDIUM_LOSS_ONLY, slug="question-again", start=later_start)
+        for cid in ("northwind-pay", "ledgerly")
+    )
+    later = report(home, date(2026, 12, 11))
+    win, loss = group(later), group(later, polarity="negative")
+    assert (win["verdict"], win["reason"], win["contested_by"]) == ("reject", "self_conflicted", losses)
+    assert (loss["verdict"], loss["reason"], loss["opposite_entry"]) == ("reject", "self_conflicted", lesson_id)
+    assert later["held"] == [
+        {"lesson_id": lesson_id, "reason": f"contested by evidence pointing the other way ({', '.join(losses)})",
+         "contradicted_by": losses}
+    ]  # fmt: skip
+    assert friday_prep.apply(home, later, date(2026, 12, 11), mode="loop").held == [lesson_id]
+    assert read_frontmatter(home / group(rep)["entry_path"])[0]["status"] == "candidate"
 
 
 def test_efficacy_and_review_dates(home: Path) -> None:
