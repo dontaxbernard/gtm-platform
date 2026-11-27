@@ -297,6 +297,18 @@
       },
       "uniqueItems": true
     },
+    "hold": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["since", "until", "by", "sustained", "return_to"],
+      "properties": {
+        "since": {"type": "string", "format": "date"},
+        "until": {"type": ["string", "null"], "format": "date"},
+        "by": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "sustained": {"type": "boolean"},
+        "return_to": {"enum": ["active", "candidate"]}
+      }
+    },
     "released_in": {
       "oneOf": [
         {

@@ -80,8 +80,24 @@ Reason codes: `single_client`, `below_min_confidence`, `mixed_direction`, `high_
 
 - Each group also carries `new_evidence` (items not yet in its entry), `existing_status`, `validation_level` (the weakest across the evidence the entry is built from) and `used_decisions` (the evidence the entry is built from: for `promote_*`, only items at `min_confidence` or above). Groups are keyed by channel, the set of pattern keys and polarity (wins are `positive`, losses `negative`); inconclusive results don't form groups. Evidence already in an entry counts, even from a company no longer read.
 - Groups also carry `self_conflicted_clients` (companies whose own results point both ways on this idea: they count as support for neither side, but their results still count as contradictions) and `opposite_entry` (the live entry on the same pattern keys pointing the other way, whose evidence counts as contradictions even from companies no longer read).
-- `held`: active lessons on either side of a `contested` group, each with `lesson_id`, `reason` and `contradicted_by`. Applying the report (also in loop mode) moves them back to `status: candidate` and records `contradicted_by`, so neither side is served as settled until you decide. One company's result at `min_confidence` is enough to hold an active lesson (holding never deletes anything; promotion still needs `min_clients_segment` companies). To overrule a hold, set the entry back to `status: active`: results already listed in its `contradicted_by` never hold it again, only new ones do. `seed` entries are never held; review them by hand.
+- `held`: active lessons on either side of a `contested` group, each with `lesson_id`, `reason` and `contradicted_by`. Applying the report (also in loop mode) moves them back to `status: candidate` and records `contradicted_by`, so neither side is served as settled until you decide. The hold rule, in plain words:
+  - One company with a medium-confidence (or stronger) result pointing the other way puts the lesson on hold. A held lesson is a candidate, so it isn't served as settled. Holding never deletes anything.
+  - A hold lasts at least 14 days. It is checked at each weekly run, so it can run a few days longer.
+  - More results from that same company don't make it longer. If a second company points the other way too, the hold stays until a person decides.
+  - When a hold runs out with fewer than two companies against, it ends on its own. An active lesson goes back to active, but only if its remaining evidence still clears the promotion bar. The results behind the hold never hold it or block it again, even though no person looked at them. Only new results can.
+  - You can end a hold yourself by setting the entry back to `status: active`. The engine then removes the hold block.
+  - New lessons that are contested before they were ever active get the same hold. When the hold ends, the next review can promote them.
+  - `seed` entries are never held; review them by hand.
+  - The numbers are settings: "medium" is `promotion.min_confidence`, "two companies" is `promotion.min_clients_segment` and "14 days" is `hold_days`. Changing a setting changes the rule.
+
+  In the files:
+  - The entry gets a `hold` block: `since`, `until`, `by` (the tests behind it), `sustained` (true while two companies are against it) and `return_to` (`active` or `candidate`).
+  - `contradicted_by` lists every test that has pointed the other way.
+  - Each week `hold_reviews` lists what happens to each hold:
+    - `sustain`: two companies are against it, so it is kept past `until`.
+    - `unsustain`: it fell back to one company, so it runs out on its original `until`.
+    - `release`: it ran out.
 - `deprecations`: lessons to deprecate, each with `lesson_id`, `reason` and `contradicted_by` (high-confidence decisions pointing the other way). They come from efficacy (`hurting`) and from high-confidence contradictions.
 - `efficacy` rows also carry `baseline_tests` and `reason`.
 - `due_for_review` reasons: `new_evidence`, `efficacy_helping` (supported), `no_new_evidence`, `contradicted`.
-- The automated learning loop applies only `efficacy`, `deprecations`, `held` and supported `due_for_review` items (`friday_prep.py --apply report.json --mode loop`). New and updated lessons, candidates and playbook drafts wait for your review.
+- The automated learning loop applies only `efficacy`, `deprecations`, `held`, `hold_reviews` and supported `due_for_review` items (`friday_prep.py --apply report.json --mode loop`). New and updated lessons, candidates and playbook drafts wait for your review.
