@@ -52,6 +52,7 @@ def _remove_from_entry(path: Path, ref: str, promo: dict[str, Any], today: date)
         "id": data.get("id"),
         "path": path.as_posix(),
         "removed": len(evidence) - len(kept),
+        "removed_ids": sorted(str(ev.get("decision_id")) for ev in evidence if ev.get("client_ref") == ref),
         "status_before": data.get("status"),
         "scope_before": data.get("scope"),
     }
@@ -116,6 +117,18 @@ def remove_client(shared: Path, ref: str, today: date | None = None) -> dict[str
             if change:
                 change["path"] = path.relative_to(shared).as_posix()
                 entries.append(change)
+    # Other entries may name this company's tests in contradicted_by or a hold: take those out too.
+    gone = {i for change in entries for i in change.pop("removed_ids")}
+    for d in ENTRY_DIRS:
+        for path in sorted((shared / d).glob("*.md")) if gone else []:
+            data, body = read_frontmatter(path)
+            before = (list(data.get("contradicted_by") or []), dict(data.get("hold") or {}))
+            if data.get("contradicted_by"):
+                data["contradicted_by"] = [x for x in data["contradicted_by"] if x not in gone]
+            if isinstance(data.get("hold"), dict):
+                data["hold"]["by"] = [x for x in data["hold"]["by"] if x not in gone]
+            if (list(data.get("contradicted_by") or []), dict(data.get("hold") or {})) != before:
+                write_frontmatter(path, data, body)
     playbooks = []
     for path in sorted((shared / "playbooks").rglob("*.y*ml")):
         change = _remove_from_playbook(path, ref)

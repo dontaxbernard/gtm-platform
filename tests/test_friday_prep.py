@@ -11,7 +11,7 @@ import pytest
 from conftest import ARMS_AB, add_snapshot, arm_counts, ts
 from test_bootstrap import COMPANIES, SALT, doc
 
-from gtm import anonymize, bootstrap, entries, friday_prep, registry
+from gtm import anonymize, bootstrap, entries, friday_prep, offboard, registry
 from gtm.util import parse_ts, read_frontmatter, read_json, render_frontmatter
 from gtm.validation import validate_repo
 
@@ -21,6 +21,7 @@ MEDIUM_WIN = ((1170, 14), (1150, 23))
 HIGH_WIN = ((2000, 20), (2000, 48))
 MEDIUM_LOSS = ((1150, 23), (1170, 9))
 HIGH_LOSS = ((2000, 48), (2000, 20))
+MEDIUM_LOSS_ONLY = ((1150, 23), (1170, 14))  # MEDIUM_LOSS concludes at high
 
 
 @pytest.fixture(autouse=True)
@@ -193,6 +194,284 @@ def test_high_confidence_contradiction_rejects_and_deprecates(home: Path) -> Non
     assert done.deprecated == [lesson_id] and done.written == []
     data, _ = read_frontmatter(home / group(rep)["entry_path"])
     assert data["status"] == "deprecated" and data["contradicted_by"] == dep["contradicted_by"]
+
+
+def test_a_medium_contradiction_holds_both_sides_as_contested(home: Path) -> None:
+    # Stress trial 2, problem 1: two medium wins used to promote over a medium loss elsewhere.
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    loss_id = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY)
+    rep = report(home)
+    win, loss = group(rep), group(rep, polarity="negative")
+    assert (win["verdict"], win["reason"]) == ("candidate", "contested")
+    assert [c["decision_id"] for c in win["contradictions"]] == [loss_id]
+    assert (loss["verdict"], loss["reason"]) == ("candidate", "contested")
+    assert rep["held"] == []  # nothing active yet
+    assert win["contested_by"] == [loss_id] and loss["contested_by"] == sorted(win["used_decisions"])
+    friday_prep.apply(home, rep, TODAY)
+    for g in (win, loss):  # both held, each linked to the tests on the other side
+        data = read_frontmatter(home / g["entry_path"])[0]
+        assert data["status"] == "candidate" and data["contradicted_by"] == g["contested_by"]
+        assert data["hold"] == {
+            "since": "2026-12-04", "until": "2026-12-18", "by": g["contested_by"], "sustained": False,
+            "return_to": "candidate",
+        }  # fmt: skip
+    # Two companies stand behind the win, so the loss's hold is kept; one stands behind the loss, so the
+    # win's hold runs out and the next review promotes it.
+    week2 = report(home, date(2026, 12, 18))
+    assert {r["lesson_id"]: r["action"] for r in week2["hold_reviews"]} == {
+        win["entry_path"].split("/")[-1][:-3]: "release",
+        loss["entry_path"].split("/")[-1][:-3]: "sustain",
+    }
+    done = friday_prep.apply(home, week2, date(2026, 12, 18))
+    assert len(done.released) == 1 and len(done.hold_updated) == 1
+    assert group(report(home, date(2026, 12, 25)))["verdict"] == "promote_segment"
+
+
+def test_an_active_lesson_and_its_opposite_are_held_when_results_disagree(home: Path) -> None:
+    # Stress trial 2, problem 2: a lesson and its exact opposite could both be active.
+    experiment(home, "northwind-pay", MEDIUM_LOSS_ONLY)
+    experiment(home, "ledgerly", MEDIUM_LOSS_ONLY)
+    week1 = report(home)
+    anti = group(week1, polarity="negative")
+    assert anti["verdict"] == "promote_segment"
+    friday_prep.apply(home, week1, TODAY)
+    finish(home / anti["entry_path"])
+    anti_id = anti["entry_path"].split("/")[-1][:-3]
+    # The losing companies stop sharing; their anti-pattern stays active and still counts.
+    for cid in ("northwind-pay", "ledgerly"):
+        registry.update(home, cid, share_lessons=False)
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    win_id = experiment(home, "carewell-clinics", MEDIUM_WIN, start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2026, 12, 11))
+    win = group(later)
+    assert (win["verdict"], win["reason"], win["opposite_entry"]) == ("candidate", "contested", anti_id)
+    assert {c["client_ref"] for c in win["contradictions"]} == {ref("northwind-pay"), ref("ledgerly")}
+    assert later["held"] == [
+        {"lesson_id": anti_id, "reason": f"contested by evidence pointing the other way ({win_id})",
+         "contradicted_by": [win_id], "until": "2026-12-25"}
+    ]  # fmt: skip
+    assert later["version_bump"]["level"] == "PATCH" and not later["noop"]
+    done = friday_prep.apply(home, later, date(2026, 12, 11), mode="loop")
+    assert done.held == [anti_id] and done.written == []
+    data, _ = read_frontmatter(home / anti["entry_path"])
+    assert data["status"] == "candidate" and data["contradicted_by"] == [win_id]
+    # Holding is idempotent: an entry already held is left alone.
+    assert friday_prep.apply(home, later, date(2026, 12, 11), mode="loop").held == []
+    # A reviewer who sets it active again has ruled on those results: they don't hold it a second time.
+    data["status"] = "active"
+    (home / anti["entry_path"]).write_text(render_frontmatter(data, read_frontmatter(home / anti["entry_path"])[1]))
+    assert report(home, date(2026, 12, 11))["held"] == []
+
+
+def test_an_active_lessons_own_group_is_held_when_contested(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    finish(home / group(rep)["entry_path"])
+    lesson_id = group(rep)["entry_path"].split("/")[-1][:-3]
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    loss_id = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    later = report(home, date(2026, 12, 11))
+    win = group(later)
+    assert (win["verdict"], win["reason"], win["existing_status"]) == ("candidate", "contested", "active")
+    assert [h["lesson_id"] for h in later["held"]] == [lesson_id]
+    friday_prep.apply(home, later, date(2026, 12, 11))
+    data, _ = read_frontmatter(home / group(rep)["entry_path"])
+    assert data["status"] == "candidate" and data["contradicted_by"] == [loss_id]
+
+
+def test_a_company_that_won_and_lost_on_the_same_idea_supports_neither_side(home: Path) -> None:
+    # Stress trial 2, problem 3: such a company used to count as one of the two supporting companies.
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "northwind-pay", MEDIUM_LOSS_ONLY, slug="question-again", start=parse_ts("2026-11-12T17:00:00Z"))
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    win, loss = group(rep), group(rep, polarity="negative")
+    assert win["self_conflicted_clients"] == [ref("northwind-pay")] and win["client_count"] == 1
+    assert win["verdict"] == "candidate"
+    assert ref("northwind-pay") not in {
+        ev["client_ref"] for ev in win["evidence"] if ev["decision_id"] in win["used_decisions"]
+    }
+    assert (loss["verdict"], loss["reason"], loss["used_decisions"]) == ("reject", "self_conflicted", [])
+
+
+def test_an_active_lesson_whose_supporters_all_turn_both_ways_is_held(home: Path) -> None:
+    # Council: with every supporter self-conflicted the group is rejected, and the entry must not stay active.
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    finish(home / group(rep)["entry_path"])
+    lesson_id = group(rep)["entry_path"].split("/")[-1][:-3]
+    later_start = parse_ts("2026-11-20T17:00:00Z")
+    losses = sorted(
+        experiment(home, cid, MEDIUM_LOSS_ONLY, slug="question-again", start=later_start)
+        for cid in ("northwind-pay", "ledgerly")
+    )
+    later = report(home, date(2026, 12, 11))
+    win, loss = group(later), group(later, polarity="negative")
+    assert (win["verdict"], win["reason"], win["contested_by"]) == ("reject", "self_conflicted", losses)
+    assert (loss["verdict"], loss["reason"], loss["opposite_entry"]) == ("reject", "self_conflicted", lesson_id)
+    assert later["held"] == [
+        {"lesson_id": lesson_id, "reason": f"contested by evidence pointing the other way ({', '.join(losses)})",
+         "contradicted_by": losses, "until": "2026-12-25"}
+    ]  # fmt: skip
+    assert friday_prep.apply(home, later, date(2026, 12, 11), mode="loop").held == [lesson_id]
+    assert read_frontmatter(home / group(rep)["entry_path"])[0]["status"] == "candidate"
+
+
+def _active_lesson(home: Path) -> tuple[Path, str]:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    rep = report(home)
+    friday_prep.apply(home, rep, TODAY)
+    path = home / group(rep)["entry_path"]
+    finish(path)
+    registry.update(home, "carewell-clinics", share_lessons=True)
+    return path, path.stem
+
+
+def test_one_noisy_result_cannot_freeze_a_good_lesson_for_good(home: Path) -> None:
+    # The hold rule: one company can start a hold; it runs out unless a second company backs it up.
+    path, lesson_id = _active_lesson(home)
+    noisy = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    week1 = report(home, date(2026, 12, 11))
+    assert [h["lesson_id"] for h in week1["held"]] == [lesson_id]
+    friday_prep.apply(home, week1, date(2026, 12, 11), mode="loop")
+    data, _ = read_frontmatter(path)
+    assert data["status"] == "candidate" and data["hold"]["until"] == "2026-12-25"
+    # A week on, nothing new: the hold stands. No report change, so the loop has nothing to do.
+    assert report(home, date(2026, 12, 18))["hold_reviews"] == []
+    # When it runs out with only one company against, the lesson goes back to active by itself.
+    expiry = report(home, date(2026, 12, 25))
+    assert expiry["hold_reviews"] == [
+        {"lesson_id": lesson_id, "action": "release", "companies_against": 1, "by": [noisy],
+         "until": "2026-12-25", "return_to": "active"}
+    ]  # fmt: skip
+    done = friday_prep.apply(home, expiry, date(2026, 12, 25), mode="loop")
+    assert done.released == [lesson_id]
+    data, _ = read_frontmatter(path)
+    assert data["status"] == "active" and "hold" not in data and data["contradicted_by"] == [noisy]
+    # The same result never holds it again, and no longer blocks it.
+    after = report(home, date(2026, 12, 26))
+    assert after["held"] == [] and after["hold_reviews"] == []
+    assert group(after)["verdict"] == "promote_segment"
+
+
+def test_a_new_result_extends_a_hold_once_and_two_companies_keep_it(home: Path) -> None:
+    path, lesson_id = _active_lesson(home)
+    first = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11), mode="loop")
+    assert read_frontmatter(path)[0]["hold"]["until"] == "2026-12-25"
+    # A new loss from the same company during the hold extends it once: 14 days from this week.
+    again = experiment(
+        home, "carewell-clinics", MEDIUM_LOSS_ONLY, slug="question-third", start=parse_ts("2026-11-27T17:00:00Z")
+    )
+    week2 = report(home, date(2026, 12, 18))
+    assert [(r["action"], r["until"]) for r in week2["hold_reviews"]] == [("extend", "2027-01-01")]
+    friday_prep.apply(home, week2, date(2026, 12, 18), mode="loop")
+    hold = read_frontmatter(path)[0]["hold"]
+    assert hold["extended"] and hold["until"] == "2027-01-01" and hold["by"] == sorted([first, again])
+    # Only once: another loss from the same company doesn't move it again (and never past 28 days).
+    experiment(
+        home, "carewell-clinics", MEDIUM_LOSS_ONLY, slug="question-fourth", start=parse_ts("2026-11-29T17:00:00Z")
+    )
+    assert report(home, date(2026, 12, 20))["hold_reviews"] == []
+    # A second company points the other way too: the hold is kept past its date until a person decides.
+    second = experiment(
+        home, "ledgerly", MEDIUM_LOSS_ONLY, slug="question-again", start=parse_ts("2026-11-28T17:00:00Z")
+    )
+    week3 = report(home, date(2026, 12, 25))
+    assert [(r["action"], r["companies_against"]) for r in week3["hold_reviews"]] == [("sustain", 2)]
+    friday_prep.apply(home, week3, date(2026, 12, 25), mode="loop")
+    hold = read_frontmatter(path)[0]["hold"]
+    assert hold["sustained"] and second in hold["by"]
+    assert report(home, date(2027, 3, 1))["hold_reviews"] == []  # never runs out on its own
+    # If the second company stops sharing, the hold runs out on its date.
+    registry.update(home, "ledgerly", share_lessons=False)
+    friday_prep.apply(home, report(home, date(2026, 12, 28)), date(2026, 12, 28), mode="loop")
+    hold = read_frontmatter(path)[0]["hold"]
+    assert not hold["sustained"] and hold["until"] == "2027-01-01"
+    expiry = report(home, date(2027, 1, 1))
+    assert [r["action"] for r in expiry["hold_reviews"]] == ["release"]
+    assert friday_prep.apply(home, expiry, date(2027, 1, 1), mode="loop").released == [lesson_id]
+
+
+def test_an_extension_never_runs_past_twice_the_hold(home: Path) -> None:
+    path, _ = _active_lesson(home)
+    experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11), mode="loop")
+    data, body = read_frontmatter(path)
+    data["hold"]["since"] = "2026-11-30"  # a hold that started earlier
+    path.write_text(render_frontmatter(data, body))
+    experiment(
+        home, "carewell-clinics", MEDIUM_LOSS_ONLY, slug="question-third", start=parse_ts("2026-11-27T17:00:00Z")
+    )
+    assert [r["until"] for r in report(home, date(2026, 12, 24))["hold_reviews"]] == ["2026-12-28"]
+
+
+def test_a_release_restores_active_only_if_the_lesson_still_clears_the_bar(home: Path) -> None:
+    path, lesson_id = _active_lesson(home)
+    noisy = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11), mode="loop")
+    # A supporting company offboards while the lesson is on hold: its evidence and test ids go.
+    summary = offboard.remove_client(home / "shared", ref("ledgerly"), date(2026, 12, 12))
+    registry.update(home, "ledgerly", share_lessons=False)
+    data, _ = read_frontmatter(path)
+    assert summary["entries_changed"] and [ev["client_ref"] for ev in data["evidence"]] == [ref("northwind-pay")]
+    assert data["hold"]["by"] == [noisy]
+    expiry = report(home, date(2026, 12, 25))
+    assert friday_prep.apply(home, expiry, date(2026, 12, 25), mode="loop").released == [lesson_id]
+    data, _ = read_frontmatter(path)
+    assert data["status"] == "candidate" and "hold" not in data  # one company left: not active again
+
+
+def test_offboarding_takes_its_tests_out_of_other_entries_holds(home: Path) -> None:
+    path, _ = _active_lesson(home)
+    noisy = experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11))
+    anti = next((home / "shared" / "anti-patterns").glob("anti-*.md"))
+    assert read_frontmatter(anti)[0]["evidence"][0]["decision_id"] == noisy
+    offboard.remove_client(home / "shared", ref("carewell-clinics"), date(2026, 12, 12))
+    data, _ = read_frontmatter(path)
+    assert data["contradicted_by"] == [] and data["hold"]["by"] == []
+    assert not anti.exists()  # built only from the company that left
+
+
+def test_new_support_for_a_held_lesson_keeps_its_hold_and_a_stale_report_changes_nothing(home: Path) -> None:
+    path, lesson_id = _active_lesson(home)
+    experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11))
+    hold = read_frontmatter(path)[0]["hold"]
+    # More support while on hold: the entry is updated but the hold stays as it was.
+    experiment(home, "northwind-pay", MEDIUM_WIN, slug="question-more", start=parse_ts("2026-11-21T17:00:00Z"))
+    week2 = report(home, date(2026, 12, 18))
+    assert group(week2)["reason"] == "contested" and group(week2)["new_evidence"] == 1
+    friday_prep.apply(home, week2, date(2026, 12, 18))
+    data, _ = read_frontmatter(path)
+    assert data["hold"] == hold and len(data["evidence"]) == 3
+    # Applying the expiry report twice releases once.
+    expiry = report(home, date(2026, 12, 25))
+    assert friday_prep.apply(home, expiry, date(2026, 12, 25), mode="loop").released == [lesson_id]
+    assert friday_prep.apply(home, expiry, date(2026, 12, 25), mode="loop").released == []
+
+
+def test_setting_a_held_lesson_active_by_hand_ends_the_hold(home: Path) -> None:
+    path, _ = _active_lesson(home)
+    experiment(home, "carewell-clinics", MEDIUM_LOSS_ONLY, start=parse_ts("2026-11-20T17:00:00Z"))
+    friday_prep.apply(home, report(home, date(2026, 12, 11)), date(2026, 12, 11), mode="loop")
+    data, body = read_frontmatter(path)
+    data["status"] = "active"  # the reviewer's call
+    path.write_text(render_frontmatter(data, body))
+    later = report(home, date(2026, 12, 18))
+    assert later["held"] == [] and later["hold_reviews"] == [] and group(later)["verdict"] == "promote_segment"
+    friday_prep.apply(home, later, date(2026, 12, 18), mode="loop")
+    data, _ = read_frontmatter(path)
+    assert data["status"] == "active" and "hold" not in data
 
 
 def test_efficacy_and_review_dates(home: Path) -> None:

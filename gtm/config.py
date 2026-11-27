@@ -35,6 +35,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "efficacy_min_applications": 8,
     "lesson_review_days": 90,
+    # Days a hold started by one company lasts unless new results back it up (two companies keep it until decided).
+    "hold_days": 14,
     "session_context_max_lessons": 8,
     "allowed_mcp_servers": ["sending"],
 }
