@@ -248,8 +248,18 @@ def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None =
     """The tool's output -> `{campaign_ref, arms}` holding only contract counters."""
     m = adapter["metrics"]
     arms_path = m.get("arms", "arms")
-    if isinstance(raw, Mapping) and _get(raw, arms_path) is _MISSING and (raw.get("error") or raw.get("errors")):
-        raise ConnectorError("the tool returned an error instead of a campaign report; call the tool again")
+    if (
+        isinstance(raw, Mapping)
+        and _get(raw, arms_path) is _MISSING
+        and (
+            raw.get("error")
+            or raw.get("errors")
+            or raw.get("message")
+            or raw.get("ok") is False
+            or raw.get("success") is False
+        )
+    ):
+        raise ConnectorError("the tool returned an error instead of a campaign report; report no numbers from it")
     rows = _need(raw, arms_path, "arms")
     if not isinstance(rows, list) or not rows:
         raise ConnectorError(f"'{arms_path}' must be a non-empty list of arms")
