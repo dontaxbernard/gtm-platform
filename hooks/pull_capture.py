@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Mapping
@@ -32,6 +33,50 @@ import common
 MAX_BYTES = 5 * 1024 * 1024
 MAX_AGE_SECONDS = 24 * 3600
 CAPTURE_VERSION = 1
+# Keys a sending tool's error body is made of; a report never consists of these alone (D24).
+ERROR_KEYS = frozenset({"message", "error", "errors", "ok", "success", "statusCode", "status", "code", "validation"})
+_SECRET = re.compile(
+    r"(?i)\b(api[_-]?key|apikey|access[_-]?token|token|key|secret|password|authorization)"
+    r"(\"?'?\s*(?:[:=]|%3D)\s*\"?'?)(?:bearer\s+)?[^&\s\"',}]+"
+)
+_BEARER = re.compile(r"(?i)\bbearer\s+[^\s\"',}]+")
+# Words that mark a key or plan problem: only a person can fix those, so retrying won't help.
+_ACCOUNT = ("api key", "apikey", "unauthor", "forbidden", "access denied", "expired", "credential")
+
+
+def scrub(text: str) -> str:
+    """Hide credential values: some tools put the key in the URL or echo it in errors."""
+    return _BEARER.sub("Bearer [hidden]", _SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[hidden]", text))
+
+
+def error_text(data: Any) -> str | None:
+    """The error a body carries, or None if it isn't an error body.
+
+    An error body is `ok`/`success` false, or an object made only of error keys (a report never is).
+    """
+    if not isinstance(data, Mapping) or not data:
+        return None
+    if not (data.get("ok") is False or data.get("success") is False or data.keys() <= ERROR_KEYS):
+        return None
+    for key in ("message", "error", "errors", "status", "code", "statusCode"):
+        value = data.get(key)
+        if isinstance(value, Mapping) and value.get("message"):
+            value = value["message"]
+        if value not in (None, "", [], {}):
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            return scrub(text)[:200]
+    return "no error text"
+
+
+def text_of(response: Any) -> str:
+    """A tool response's plain text (its text blocks joined), or "" if it has none."""
+    if isinstance(response, str):
+        return response
+    if isinstance(response, Mapping):
+        return text_of(response.get("content"))
+    if isinstance(response, list) and all(isinstance(b, Mapping) and b.get("type") == "text" for b in response):
+        return "".join(str(b.get("text", "")) for b in response)
+    return ""
 
 
 def response_payload(response: Any) -> Any:
@@ -87,11 +132,31 @@ def process(payload: Mapping[str, Any], root: str) -> str | None:
     folder = common.capture_root(str(client["id"]))
     prune(folder, time.time())
     response = payload.get("tool_response")
-    if isinstance(response, Mapping) and response.get("isError") is True:
-        return f"The {tool} call returned an error, so nothing was captured; call the tool again."
     data = response_payload(response)
-    if not isinstance(data, (Mapping, list)):
-        return None
+    text = text_of(response).strip()
+    problem = error_text(data)
+    if problem is None and isinstance(response, Mapping) and response.get("isError") is True:
+        problem = scrub(text)[:200] or "no error text"
+    if problem is not None:
+        if any(word in problem.lower() for word in _ACCOUNT):
+            return (
+                f"The {tool} call returned an error ({problem}), so nothing was captured. This is a key or plan "
+                "problem that only the user can fix: tell them, and don't retry."
+            )
+        return (
+            f"The {tool} call returned an error ({problem}), so nothing was captured. Report no numbers from it, "
+            "and fix the request before calling again."
+        )
+    if not isinstance(data, (Mapping, list)) and text:
+        return (
+            f"The {tool} call returned text instead of a report ({scrub(text)[:200]}), so nothing was captured. "
+            "Report no numbers from it. If it asks you to wait, wait, then try once more."
+        )
+    if not isinstance(data, (Mapping, list)) or not data:
+        return (
+            f"The {tool} call returned an empty answer, so nothing was captured. Treat it as not found and report "
+            "no numbers from it. Check the campaign id with the user before calling again."
+        )
     when = common.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     blob = capture_bytes(tool, when, data)
     if len(blob) > MAX_BYTES:
