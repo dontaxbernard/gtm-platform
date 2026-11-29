@@ -737,6 +737,14 @@ def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     inside = gtm(env, "offboard", "acme", "--yes", "--breakdown", str(ws / "x.md"))
     assert inside.returncode != 0 and "nothing was deleted" in inside.stderr
     assert ws.exists() and "gtm-sending-acme" in keychain(env) and not (ws / "x.md").exists()
+    # So does a damaged shared-brain file (stress trial S5), named in a plain message.
+    damaged = Path(env["GTM_REVIEW_DIR"]) / "shared" / "lessons" / "half.md"
+    damaged.write_text("---\nid: les-half\nevidence:\n  - client_ref: c-1")
+    bad = gtm(env, "offboard", "acme", "--yes")
+    assert bad.returncode != 0 and "lessons/half.md: it has no complete frontmatter block" in bad.stderr
+    assert "Traceback" not in bad.stderr
+    assert ws.exists() and "gtm-sending-acme" in keychain(env)
+    damaged.unlink()
     proc = gtm(env, "offboard", "acme", stdin="acme\n")
     assert proc.returncode == 0, proc.stderr
     # The company's data breakdown goes to Downloads by default, named in the plan and at the end.

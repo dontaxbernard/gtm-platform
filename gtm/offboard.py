@@ -33,7 +33,7 @@ from gtm.bootstrap import BootstrapError, commit_all, git, is_repo
 from gtm.config import load_config
 from gtm.connectors import sending
 from gtm.index import write_index
-from gtm.util import read_frontmatter, utcnow, write_frontmatter
+from gtm.util import read_frontmatter, render_frontmatter, utcnow
 
 ENTRY_DIRS = ("lessons", "patterns", "anti-patterns")
 
@@ -42,15 +42,45 @@ class OffboardError(ValueError):
     pass
 
 
-def _remove_from_entry(path: Path, ref: str, promo: dict[str, Any], today: date) -> dict[str, Any] | None:
-    data, body = read_frontmatter(path)
+# What a damaged file can raise while its withdrawal is worked out in memory.
+_PLAN_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError)
+
+
+def _reason(exc: BaseException) -> str:
+    """A one-line reason a person can act on, not a parser's multi-line dump."""
+    text = str(exc).strip()
+    if "missing YAML frontmatter" in text:
+        return "it has no complete frontmatter block (a line of --- at the start and another after the fields)"
+    mark = getattr(exc, "problem_mark", None) or getattr(exc.__cause__, "problem_mark", None)
+    first = text.splitlines()[0] if text else type(exc).__name__
+    return f"it can't be read ({first}" + (f", near line {mark.line + 1})" if mark else ")")
+
+
+def _entry_shape(data: dict[str, Any]) -> str | None:
+    """Fields withdrawal would silently get wrong rather than crash on."""
+    # shortcut: any damaged file stops offboarding, even one with nothing of the leaving company in it, and a
+    # `hold` or playbook that isn't a mapping now refuses where it used to be skipped; the message names the fix.
+    evidence = data.get("evidence")
+    if evidence is not None and not (isinstance(evidence, list) and all(isinstance(e, dict) for e in evidence)):
+        return "its evidence field isn't a list of results"
+    if data.get("contradicted_by") is not None and not isinstance(data["contradicted_by"], list):
+        return "its contradicted_by field isn't a list of tests"
+    hold = data.get("hold")
+    if hold is not None and not (isinstance(hold, dict) and isinstance(hold.get("by"), list)):
+        return "its hold field has no list of tests under by"
+    return None
+
+
+def _withdraw_entry(
+    data: dict[str, Any], body: str, ref: str, promo: dict[str, Any], today: date
+) -> dict[str, Any] | None:
+    """The company's evidence taken out of one entry, in memory (``data`` and ``body`` are updated in place)."""
     evidence = list(data.get("evidence") or [])
     kept = [ev for ev in evidence if ev.get("client_ref") != ref]
     if len(kept) == len(evidence):
         return None
     change: dict[str, Any] = {
         "id": data.get("id"),
-        "path": path.as_posix(),
         "removed": len(evidence) - len(kept),
         "removed_ids": sorted(str(ev.get("decision_id")) for ev in evidence if ev.get("client_ref") == ref),
         "status_before": data.get("status"),
@@ -58,7 +88,6 @@ def _remove_from_entry(path: Path, ref: str, promo: dict[str, Any], today: date)
     }
     if not kept:
         # Everything in it came from this company: delete it, don't leave its text behind.
-        path.unlink()
         change.update(status_after="deleted", scope_after=None, remaining=0)
         return change
     data["evidence"] = kept
@@ -80,62 +109,117 @@ def _remove_from_entry(path: Path, ref: str, promo: dict[str, Any], today: date)
                 reason = "remaining evidence no longer meets the promotion bar after a client offboarded"
     if reason:
         # The lesson schema has no field for this; keep the note in the body.
-        body = body.rstrip() + f"\n\n> Demoted to candidate on {today.isoformat()}: {reason}.\n"
+        change["body"] = body.rstrip() + f"\n\n> Demoted to candidate on {today.isoformat()}: {reason}.\n"
     data["last_validated"] = today.isoformat()
-    write_frontmatter(path, data, body)
     change.update(status_after=data.get("status"), scope_after=data.get("scope"), remaining=len(kept))
     return change
 
 
-def _remove_from_playbook(path: Path, ref: str) -> dict[str, Any] | None:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+def _withdraw_playbook(data: Any, ref: str) -> dict[str, Any] | None:
     if not isinstance(data, dict):
-        return None
+        raise ValueError("it isn't a YAML mapping")
     source = data.get("source") or {}
     refs = list(source.get("client_refs") or [])
     if ref not in refs:
         return None
     source["client_refs"] = [r for r in refs if r != ref]
     data["source"] = source
-    before = data.get("status")
-    if not source["client_refs"]:
-        path.unlink()  # built only from this company's campaigns: delete it, copy and all
-        return {"id": data.get("id"), "path": path.as_posix(), "status_before": before, "status_after": "deleted"}
-    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    return {"id": data.get("id"), "path": path.as_posix(), "status_before": before, "status_after": data.get("status")}
+    # Built only from this company's campaigns: delete it, copy and all.
+    after = "deleted" if not source["client_refs"] else data.get("status")
+    return {"id": data.get("id"), "status_before": data.get("status"), "status_after": after}
 
 
-def remove_client(shared: Path, ref: str, today: date | None = None) -> dict[str, Any]:
+def _refuse(shared: Path, problems: list[str]) -> OffboardError:
+    return OffboardError(
+        "\n".join(
+            [
+                f"stopped before changing anything: {_count(len(problems), 'file')} in the shared brain ({shared}) "
+                "can't be used.",
+                *(f"  - {p}" for p in problems),
+                f"To fix each one: if you saved it before, `git -C {shared} diff -- <file>` shows what changed and "
+                f"`git -C {shared} checkout -- <file>` puts back the saved version (this throws away edits to that "
+                "file). If it is new and half-written, finish it or delete it. `gtm validate shared` checks every file "
+                "in full. Commit the fix in the shared brain before you run the offboarding again: anything left "
+                "uncommitted there goes out with the offboarding release.",
+            ]
+        )
+    )
+
+
+def remove_client(shared: Path, ref: str, today: date | None = None, *, dry_run: bool = False) -> dict[str, Any]:
+    """Take one company's evidence out of every shared entry and playbook. Every file is read and every change
+    worked out in memory first; one damaged file stops it with nothing written (stress trial S5: it used to stop
+    after rewriting others). ``dry_run`` only checks."""
     if not ref.startswith("c-") or len(ref) != 10:
         raise OffboardError(f"'{ref}' is not a client_ref")
     today = today or utcnow().date()
     promo = load_config(shared)["promotion"]
+    problems: list[str] = []
+    loaded: dict[Path, tuple[dict[str, Any], str]] = {}
     entries = []
+    writes: dict[Path, str | None] = {}  # None deletes the file
     for d in ENTRY_DIRS:
         for path in sorted((shared / d).glob("*.md")):
-            change = _remove_from_entry(path, ref, promo, today)
+            rel = path.relative_to(shared).as_posix()
+            try:
+                data, body = read_frontmatter(path)
+            except (OSError, ValueError) as exc:
+                problems.append(f"{rel}: {_reason(exc)}")
+                continue
+            shape = _entry_shape(data)
+            try:
+                change = None if shape else _withdraw_entry(data, body, ref, promo, today)
+            except _PLAN_ERRORS as exc:
+                shape = f"one of its results can't be used ({type(exc).__name__}: {str(exc).splitlines()[0]})"
+            if shape:
+                problems.append(f"{rel}: {shape}")
+                continue
             if change:
-                change["path"] = path.relative_to(shared).as_posix()
+                change["path"] = rel
                 entries.append(change)
+                body = change.pop("body", body)
+                writes[path] = None if change["status_after"] == "deleted" else render_frontmatter(data, body)
+            if writes.get(path, "") is not None:
+                loaded[path] = (data, body)
     # Other entries may name this company's tests in contradicted_by or a hold: take those out too.
     gone = {i for change in entries for i in change.pop("removed_ids")}
-    for d in ENTRY_DIRS:
-        for path in sorted((shared / d).glob("*.md")) if gone else []:
-            data, body = read_frontmatter(path)
+    for path, (data, body) in loaded.items() if gone else []:
+        try:
             before = (list(data.get("contradicted_by") or []), dict(data.get("hold") or {}))
             if data.get("contradicted_by"):
                 data["contradicted_by"] = [x for x in data["contradicted_by"] if x not in gone]
-            if isinstance(data.get("hold"), dict):
+            if data.get("hold"):
                 data["hold"]["by"] = [x for x in data["hold"]["by"] if x not in gone]
-            if (list(data.get("contradicted_by") or []), dict(data.get("hold") or {})) != before:
-                write_frontmatter(path, data, body)
+        except _PLAN_ERRORS as exc:
+            problems.append(f"{path.relative_to(shared).as_posix()}: a test it lists can't be used ({exc})")
+            continue
+        if (list(data.get("contradicted_by") or []), dict(data.get("hold") or {})) != before:
+            writes[path] = render_frontmatter(data, body)
     playbooks = []
     for path in sorted((shared / "playbooks").rglob("*.y*ml")):
-        change = _remove_from_playbook(path, ref)
+        rel = path.relative_to(shared).as_posix()
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            change = _withdraw_playbook(data, ref)
+        except _PLAN_ERRORS as exc:
+            problems.append(f"{rel}: {_reason(exc)}")
+            continue
         if change:
-            change["path"] = path.relative_to(shared).as_posix()
+            change["path"] = rel
             playbooks.append(change)
-    write_index(shared)
+            deleted = change["status_after"] == "deleted"
+            writes[path] = None if deleted else yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    if problems:
+        raise _refuse(shared, problems)
+    if not dry_run:
+        # shortcut: a disk error part way through this loop can still leave it half-done (#8 makes each write
+        # atomic; a rerun finishes the job), and a file damaged between `plan` and `run` is caught only at `run`.
+        for path, text in writes.items():
+            if text is None:
+                path.unlink()
+            else:
+                path.write_text(text, encoding="utf-8")
+        write_index(shared)
     demoted = [e for e in entries if (e["status_before"], e["scope_before"]) != (e["status_after"], e["scope_after"])]
     return {
         "client_ref": ref,
@@ -250,10 +334,15 @@ def plan_company(
     if not secret_ref:
         # The workspace may already be gone: fall back to the registry, then to where onboarding stores keys.
         secret_ref = entry.get("secret_ref") or f"keychain:{KEYCHAIN_PREFIX}{client_id}"
+    ref = _company_ref(entry)
+    shared = review / "shared"
+    if (shared / "config" / "gtm.json").is_file():
+        # Before the plan is shown, so a damaged file stops offboarding before the key or anything else goes.
+        remove_client(shared, ref, dry_run=True)
     return {
         "client_id": client_id,
         "display_name": entry.get("display_name"),
-        "client_ref": _company_ref(entry),
+        "client_ref": ref,
         "status": entry.get("status"),
         "share_lessons": bool(entry.get("share_lessons")),
         "secret_ref": secret_ref,

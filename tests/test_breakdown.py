@@ -79,7 +79,11 @@ def test_the_breakdown_is_written_before_anything_is_deleted(home: Path, tmp_pat
     out = tmp_path / "ledgerly.md"
     ws = _ws(home, "ledgerly")
 
-    def boom(*_: object, **__: object) -> None:
+    real = offboard.remove_client
+
+    def boom(*args: object, dry_run: bool = False, **kw: object) -> object:
+        if dry_run:  # the check before anything is deleted still runs
+            return real(*args, dry_run=True, **kw)  # type: ignore[arg-type]
         raise OSError("disk full")
 
     monkeypatch.setattr(offboard, "remove_client", boom)

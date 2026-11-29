@@ -221,8 +221,6 @@ def test_remove_client_edge_cases(shared: Path) -> None:
     # A candidate stays a candidate; the remaining evidence has no lift, so the range is dropped.
     no_lift = {**ev(b, 0.6, n=2), "relative_lift": None}
     write("cand2", lesson("les-20261128-cand-two-k2k2", "segment", [ev(c, 0.5, n=1), no_lift], status="candidate"))
-    (shared / "playbooks" / "email").mkdir(parents=True, exist_ok=True)
-    (shared / "playbooks" / "email" / "list.yaml").write_text("- not a mapping\n")
     offboard.remove_client(shared, ref(c), TODAY)
     assert fm(shared, "strong")["status"] == "active" and fm(shared, "strong")["scope"] == "segment"
     assert fm(shared, "cand2")["status"] == "candidate" and "effect_range_relative" not in fm(shared, "cand2")
