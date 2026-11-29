@@ -306,6 +306,7 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 - `gtm start` checks the id, `status: active`, `min_plugin_version` (G-4), the submodule, index freshness and a dirty tree, resolves `secret_ref` (`op read`, `vault kv get -field=…` from `vault:<path>#<field>`, or `env:VAR`), then `exec`s Claude Code with `GTM_SENDING_KEY`, `GTM_CLIENT` and `GTM_OPERATOR` (G-5) set only in that process. `GTM_MODE` is cleared. The key is never echoed or written.
 - `gtm new` arrives with `bootstrap.py` in Phase 5, `gtm offboard` with the skill in Phase 4, and `gtm review` with `friday_prep.py` in Phase 7. Commands appear in `gtm help` only once they work.
 - Bash 3.2 compatible (macOS default shell).
+- The hidden key question (`read_secret`) drops lines pasted before it through `python3`, because bash 3.2's `read -t 0` never reports waiting input. CI tests it on Linux with a pseudo-terminal. On a Mac, check it by hand after changing it: `/bin/bash scripts/paste_check.sh` should print PASS (manual smoke step, not a CI gate).
 
 ### Deviations
 - None beyond D1 to D15. Design choices above fill gaps the spec leaves open.

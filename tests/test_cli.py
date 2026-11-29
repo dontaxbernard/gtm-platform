@@ -428,6 +428,84 @@ def test_onboard_with_external_secret_ref(env: dict[str, str]) -> None:
     assert "change it there" in gtm(env, "key", "omega").stderr
 
 
+def gtm_tty(env: dict[str, str], *args: str, pasted_ahead: str, answer: str, echo: bool = False) -> tuple[int, str]:
+    """Run gtm on a terminal. `pasted_ahead` is typed before gtm asks anything (a multi-line paste);
+    `answer` is typed once the hidden key question shows. Echo is off, so the output is only what gtm prints."""
+    import pty
+    import select
+    import termios
+    import time
+
+    pid, fd = pty.fork()
+    if pid == 0:  # child: becomes gtm
+        os.execvpe("bash", ["bash", str(CLI), *args], env)
+    if not echo:
+        attrs = termios.tcgetattr(fd)  # echo off before typing anything (the pair shares one setting)
+        attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    if pasted_ahead:
+        os.write(fd, pasted_ahead.encode())
+    out, sent, deadline = b"", False, time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if not sent and b"input hidden" in out:
+            os.write(fd, answer.encode())
+            sent = True
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:  # the terminal closes when gtm exits
+                break
+            if not chunk:
+                break
+            out += chunk
+    _, status = os.waitpid(pid, 0)
+    os.close(fd)
+    return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
+
+
+PASTED = "gtm connect acme /opt/next-command\n"
+
+
+def test_key_question_ignores_lines_pasted_before_it(env: dict[str, str]) -> None:
+    # What happened in the live run: the next pasted command was read as the key.
+    code, out = gtm_tty(env, "onboard", "acme", "--yes", "--domain", "acme.test", "--no-interview",
+                        pasted_ahead=PASTED, answer=f"{INST_KEY}\n")
+    assert code == 0, out
+    assert keychain(env)["gtm-sending-acme"] == INST_KEY and "ignored 1 pasted line: not used as the key, not run" in out
+    assert "/opt/next-command" not in out and "unexpected characters" not in out  # never shown, never used
+    code, out = gtm_tty(env, "key", "acme", pasted_ahead=PASTED + "second line\n", answer="replacement-key-2222\n")
+    assert code == 0 and keychain(env)["gtm-sending-acme"] == "replacement-key-2222" and "ignored 2 pasted lines:" in out
+    assert "second line" not in out and "/opt/next-command" not in keychain(env)["gtm-sending-acme"]
+
+
+def test_key_question_clears_half_a_pasted_line(env: dict[str, str]) -> None:
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", "--no-interview").returncode == 0
+    code, out = gtm_tty(env, "key", "acme", pasted_ahead="gtm connect acme /opt/no-enter-yet", answer=f"{INST_KEY}\n")
+    assert code == 0 and keychain(env)["gtm-sending-acme"] == INST_KEY, out  # not glued onto the key
+
+
+def test_key_question_is_skipped_when_pasted_input_cannot_be_cleared(env: dict[str, str], tmp_path: Path) -> None:
+    broken = tmp_path / "broken-termios"
+    broken.mkdir()
+    (broken / "termios.py").write_text("raise ImportError('no terminal control here')\n")
+    e = {**env, "PYTHONPATH": str(broken)}
+    code, out = gtm_tty(e, "onboard", "acme", "--yes", "--domain", "acme.test", "--no-interview",
+                        pasted_ahead=PASTED, answer=f"{INST_KEY}\n")
+    assert code == 0 and "key question was skipped and nothing was saved" in out and "input hidden" not in out
+    assert "gtm-sending-acme" not in keychain(env) and "add the sending-tool key when you have it: gtm key acme" in out
+    code, out = gtm_tty(e, "key", "acme", pasted_ahead="", answer=f"{INST_KEY}\n")
+    assert code != 0 and "no key entered" in out and "gtm-sending-acme" not in keychain(env)
+
+
+def test_key_question_with_nothing_pasted_says_nothing_extra(env: dict[str, str]) -> None:
+    code, out = gtm_tty(env, "onboard", "acme", "--yes", "--domain", "acme.test", "--no-interview",
+                        pasted_ahead="", answer=f"{INST_KEY}\n", echo=True)  # a normal terminal: the key stays hidden
+    assert code == 0 and keychain(env)["gtm-sending-acme"] == INST_KEY and "ignored" not in out and INST_KEY not in out
+    code, out = gtm_tty(env, "key", "acme", pasted_ahead="", answer="\n")  # Enter alone: nothing saved
+    assert code != 0 and "no key entered" in out and keychain(env)["gtm-sending-acme"] == INST_KEY and "ignored" not in out
+
+
 def test_key_add_replace_remove(env: dict[str, str]) -> None:
     assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test").returncode == 0
     assert gtm(env, "key", "acme", stdin=f"{INST_KEY}\n").returncode == 0
