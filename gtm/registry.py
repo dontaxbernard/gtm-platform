@@ -7,12 +7,14 @@ brain, records each company's `client_ref` (so offboarding never needs the salt)
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from gtm.schema import validate as schema_validate
-from gtm.util import read_json, write_json
+from gtm.util import fmt_ts, read_json, utcnow, write_json
 
 REGISTRY_REL = Path("registry") / "clients.json"
 
@@ -49,18 +51,38 @@ def get(review: Path, client_id: str) -> dict[str, Any] | None:
     return None
 
 
-def add(review: Path, entry: dict[str, Any]) -> dict[str, Any]:
-    """Add a new company, or reactivate an inactive one with fresh details."""
+def _fresh_ref(taken: set[str]) -> str:
+    """A new random anonymous code no company has had. Recorded here, so nothing needs to derive it."""
+    ref = ""
+    while not ref or ref in taken:
+        ref = f"c-{secrets.token_hex(4)}"
+    return ref
+
+
+def add(review: Path, entry: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Add a new company, or onboard an offboarded one again as a clean start.
+
+    Onboarding again restores nothing: the entry keeps only the company's id and every old name (they stay on
+    the denylist), gets a new anonymous code, and lists the old codes in ``former_refs`` so nothing filed
+    under them can come back. Old key records and dates are dropped."""
     data = load(review)
     clients: list[dict[str, Any]] = data.setdefault("clients", [])
     for i, existing in enumerate(clients):
         if existing.get("id") == entry["id"]:
             if existing.get("status") != "inactive":
                 raise RegistryError(f"'{entry['id']}' is already registered ({existing.get('status')})")
-            # Reactivation keeps every old name in the denylist.
-            merged = {**existing, **entry}
+            old = [existing["client_ref"]] if existing.get("client_ref") else []
+            former = sorted({*(existing.get("former_refs") or []), *old})
+            taken = {str(e.get("client_ref")) for e in clients}
+            taken |= {r for e in clients for r in e.get("former_refs") or []}
+            merged = {**entry}
             for key in ("aliases", "domains"):
                 merged[key] = sorted(set(existing.get(key) or []) | set(entry.get(key) or []))
+            if not merged.get("client_ref") or merged["client_ref"] in taken:
+                merged["client_ref"] = _fresh_ref(taken)
+            # shortcut: old codes are kept in plain text (hashing them is a follow-up); the registry is private.
+            merged["former_refs"] = former
+            merged["onboarded_at"] = fmt_ts(now or utcnow())
             clients[i] = merged
             save(review, data)
             return merged

@@ -21,7 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -122,6 +122,21 @@ def prepare(
     }
 
 
+def _left_since(then: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
+    """Companies the review copied (active and sharing when it was prepared) that are not both now, or that
+    were offboarded and onboarded again since (their code changed)."""
+    current = {str(e.get("id")): e for e in now.get("clients", [])}
+    out = []
+    for e in then.get("clients", []):
+        if e.get("status") != "active" or not e.get("share_lessons"):
+            continue
+        cur = current.get(str(e.get("id"))) or {}
+        same_code = cur.get("client_ref") == e.get("client_ref")
+        if cur.get("status") != "active" or not cur.get("share_lessons") or not same_code:
+            out.append(str(e.get("id")))
+    return sorted(out)
+
+
 def collect(review: Path, dest: Path, today: date) -> dict[str, Any]:
     """Commit the session's work, validate it, and bring the branch into the operator's shared brain."""
     work = dest / "shared"
@@ -135,6 +150,14 @@ def collect(review: Path, dest: Path, today: date) -> dict[str, Any]:
         git(work, "add", "-A")
         git(work, "commit", "-q", "--no-verify", "-m", f"weekly review {today.isoformat()}")
     registry = read_json(dest / "registry" / "clients.json")
+    left = _left_since(registry, read_json(review / "registry" / "clients.json"))
+    if left:
+        # The review was written while these companies were in: it ends with them. Nothing reaches the brain.
+        remove_session(dest)
+        raise ReviewError(
+            f"{', '.join(left)} left after this review was prepared, so it can't be used; it was deleted and "
+            "nothing was brought into your shared brain. Run gtm review --fresh to redo it."
+        )
     issues = validate_repo(work, anonymize.denylist_from_registry(registry))
     changes = git(work, "diff", "--stat", "origin/HEAD...HEAD")
     shared = review / "shared"
@@ -177,28 +200,40 @@ def _merge(shared: Path, branch: str) -> None:
 RECORDS = (":(exclude)CHANGELOG.md", ":(exclude)review-log")
 
 
-def _holds(shared: Path, rev: str, ref: str) -> bool:
-    """True if ``rev`` holds ``ref`` anywhere but the offboarding records. A privacy check, so any git error
-    other than "no match" stops instead of reading as clean."""
+def holds(shared: Path, rev: str | None, ref: str) -> bool:
+    """True if ``rev`` (None: the files as they are now) holds ``ref`` anywhere but the offboarding records.
+    A privacy check, so any git error other than "no match" stops instead of reading as clean."""
+    where = [rev] if rev else []
     proc = subprocess.run(
-        ["git", "grep", "-q", "-F", ref, rev, "--", ".", *RECORDS], cwd=shared, capture_output=True, text=True
+        ["git", "grep", "-q", "-F", ref, *where, "--", ".", *RECORDS], cwd=shared, capture_output=True, text=True
     )
     if proc.returncode > 1:
-        raise ReviewError(f"could not search {rev} for {ref} in {shared}: {proc.stderr.strip()}")
+        raise ReviewError(f"could not search {rev or 'the files'} for {ref} in {shared}: {proc.stderr.strip()}")
     return proc.returncode == 0
 
 
-def _review_branches(shared: Path) -> list[str]:
+def pending_branches(shared: Path) -> list[str]:
+    """Every unaccepted weekly-review branch in the shared brain."""
+    if not is_repo(shared):
+        return []
     out = git(shared, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{BRANCH_PREFIX}")
     return sorted(out.splitlines())
 
 
-def branches_bringing_back(shared: Path, ref: str) -> list[str]:
-    """Unaccepted review branches that hold ``ref`` while the shared brain's main line does not:
-    accepting one would put a withdrawn company's evidence back."""
-    if not is_repo(shared) or _holds(shared, "HEAD", ref):
-        return []
-    return [b for b in _review_branches(shared) if _holds(shared, b, ref)]
+def departed_refs(registry: Mapping[str, Any]) -> list[str]:
+    """Every anonymous code a company that left ever had: the current one of each inactive company, and the
+    earlier ones of a company onboarded again (it starts clean under a new code). None may be in the brain."""
+    refs = set()
+    for e in registry.get("clients", []):
+        if e.get("status") == "inactive" and e.get("client_ref"):
+            refs.add(str(e["client_ref"]))
+        refs.update(str(r) for r in e.get("former_refs") or [])
+    return sorted(refs)
+
+
+def departed_in(shared: Path, rev: str | None, registry: Mapping[str, Any]) -> list[str]:
+    """The departed companies' codes found in ``rev`` (None: the files now), anywhere but the offboarding records."""
+    return [ref for ref in departed_refs(registry) if holds(shared, rev, ref)]
 
 
 def accept(review: Path, today: date | None = None) -> dict[str, Any]:
@@ -216,15 +251,15 @@ def accept(review: Path, today: date | None = None) -> dict[str, Any]:
     if current.startswith(BRANCH_PREFIX):
         raise ReviewError(f"{shared} is on {current}; switch back to your main branch first")
     registry = read_json(review / "registry" / "clients.json")
-    # Companies that left with their evidence withdrawn: their ref is not on the main line now.
-    withdrawn = sorted(
-        str(e["client_ref"])
-        for e in registry.get("clients", [])
-        if e.get("status") == "inactive" and e.get("client_ref") and not _holds(shared, "HEAD", str(e["client_ref"]))
-    )
+    if stale := departed_in(shared, "HEAD", registry):
+        # Only an offboarding that stopped part way (or one from before offboarding became final) leaves this.
+        raise ReviewError(
+            f"your shared brain still holds evidence from a company that has left ({', '.join(stale)}); run "
+            "gtm offboard <company-id> again for that company to withdraw it, then accept. Nothing was merged."
+        )
     _merge(shared, branch)
     # Checked on the merged result, so no route (a stale branch, a late collect, a hand edit) can bring it back.
-    back = [ref for ref in withdrawn if _holds(shared, "HEAD", ref)]
+    back = departed_in(shared, "HEAD", registry)
     if back:
         git(shared, "reset", "-q", "--hard", "ORIG_HEAD")
         git(shared, "branch", "-q", "-D", branch)  # it can never be accepted, and it holds a departed company's data

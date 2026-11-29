@@ -81,6 +81,24 @@ def auto_part(shared: Path) -> str:
     return "minor" if unreleased(shared) else "patch"
 
 
+def refuse_departed(shared: Path, registry: Path | None = None) -> None:
+    """No release may publish anything filed under a company that has left: every path that publishes
+    (gtm release, offboarding, the learning loop, gtm undo) goes through here. ``registry`` defaults to the
+    home's registry next to the shared brain."""
+    from gtm.review import departed_in
+    from gtm.util import read_json
+
+    path = registry or shared.parent / "registry" / "clients.json"
+    if not is_repo(shared) or not path.is_file():
+        return
+    back = departed_in(shared, None, read_json(path))
+    if back:
+        raise ReleaseError(
+            f"the shared brain still holds evidence from a company that has left ({', '.join(back)}); nothing was "
+            "released. Run gtm offboard <company-id> again for that company to withdraw it."
+        )
+
+
 def release(
     shared: Path,
     part: str,
@@ -89,12 +107,14 @@ def release(
     *,
     commit_message: str | None = None,
     mark: bool = True,
+    registry: Path | None = None,
 ) -> str:
     """Bump, rebuild the index, and (in a git repo) commit everything and tag `v<new>`.
 
     `mark=False` (the automated loop and `gtm undo`) never publishes an entry for the first time: those
     callers refuse to run while anything is waiting for a signed-off `gtm release`.
     """
+    refuse_departed(shared, registry)
     new = next_version(current_version(shared), part)
     while is_repo(shared) and tag_exists(shared, f"v{new}"):
         new = next_version(new, "patch")  # never reuse a tag: it would still point at the old content
@@ -149,7 +169,9 @@ def main(argv: list[str] | None = None) -> int:
                 + ", ".join(unreleased(args.shared))
                 + "); use gtm release minor (or leave the part out)"
             )
-        version = release(args.shared, part, args.note or [f"{part.capitalize()} release."], today)
+        version = release(
+            args.shared, part, args.note or [f"{part.capitalize()} release."], today, registry=args.registry
+        )
     except (ReleaseError, BootstrapError, ValueError, OSError) as exc:
         print(f"release: {exc}", file=sys.stderr)
         return 1

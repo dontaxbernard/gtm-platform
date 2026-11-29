@@ -77,6 +77,17 @@
             "pattern": "^c-[0-9a-f]{8}$",
             "description": "Recorded at onboarding so offboarding can withdraw evidence without the salt."
           },
+          "former_refs": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^c-[0-9a-f]{8}$"},
+            "uniqueItems": true,
+            "description": "Codes from earlier onboardings of a company onboarded again. Nothing filed under them may return."
+          },
+          "onboarded_at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+            "description": "Set when an offboarded company is onboarded again: its tests locked before this moment are never read."
+          },
           "sending_key_removed_on": {
             "type": "string",
             "format": "date",

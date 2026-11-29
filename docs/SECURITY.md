@@ -70,11 +70,13 @@ The plain-language version for employers is [YOUR_DATA.md](YOUR_DATA.md).
 ## Company offboarding
 
 `gtm offboard <company-id>` is the one command. It refuses while Claude Code runs in the workspace or the review workspace. It warns about work not yet pushed to the company's GitHub, and asks the operator to type the company id. Then it:
-1. withdraws the company's evidence from the shared brain and tags a release (unless the company opted in and the operator passes `--keep-lessons`);
-2. deletes the keychain key;
+1. withdraws all of the company's evidence from the shared brain and tags a release (always; there is no keep option), and deletes every unaccepted weekly review;
+2. deletes the keychain key, including a copy saved by hand (the receipt says NOT COMPLETE if one is left);
 3. deletes the local workspace, the plugin's state, the captures, the audit lines, the review workspace copy and Claude Code's history of the workspace;
 4. marks the company inactive (its names stay on the blocklist);
 5. saves a receipt.
+
+After that, accepting or collecting a review and undoing a learning-loop run refuse anything carrying the company's anonymous code. A company onboarded again gets a new code; its old codes stay blocked and its tests from before are never read.
 
 The receipt is truthful: anything it couldn't remove is listed under "Still on this computer". Step by step: [runbooks/client-offboarding.md](runbooks/client-offboarding.md).
 

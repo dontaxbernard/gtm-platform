@@ -429,6 +429,19 @@ def _run_commits(repo: Path) -> list[tuple[str, str]]:
 GENERATED = ("VERSION", "CHANGELOG.md", "index.json")
 
 
+def _refuse_departed(shared: Path, review: Path, target: str) -> None:
+    """An undo must not put back anything filed under a company that has left (a hold naming its tests, say)."""
+    from gtm.review import departed_in
+
+    back = departed_in(shared, None, read_json(review / "registry" / "clients.json"))
+    if back:
+        git(shared, "reset", "-q", "--hard", "HEAD")
+        raise LoopError(
+            f"run {target} can't be undone: it would put back evidence from a company that has left "
+            f"({', '.join(back)}). Nothing was changed."
+        )
+
+
 def _revert(repo: Path, sha: str, target: str) -> None:
     """`git revert --no-commit`, settling conflicts in generated files; anything else is undone and raised."""
     try:
@@ -466,6 +479,8 @@ def undo(review: Path, today: date, *, run_id: str | None = None, clients: Path 
         for rid, sha in found[repo]:
             if rid == target:
                 _revert(repo, sha, target)
+        if repo == review / "shared":
+            _refuse_departed(repo, review, target)
         message = f"undo automated run {target}\n\n{UNDO_TRAILER}: {target}\n"
         if repo == review / "shared":
             from gtm import index as gindex

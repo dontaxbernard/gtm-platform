@@ -203,6 +203,9 @@ def _company_ref(entry: dict[str, Any]) -> str:
     ref = entry.get("client_ref")
     if isinstance(ref, str) and ref:
         return ref
+    if entry.get("former_refs"):
+        # Onboarded again: its code is random and recorded. Deriving one would give back the departed code.
+        raise OffboardError(f"the registry entry for '{entry['id']}' lost its client_ref; restore it from git history")
     try:
         return anonymize.client_ref(str(entry["id"]))
     except anonymize.AnonymizeError as exc:
@@ -345,21 +348,19 @@ def offboard_company(
     client_id: str,
     *,
     workspace: Path | None = None,
-    keep_lessons: bool = False,
     key_status: str = "not-applicable",
+    key_backend: str = "",
     plugin_data: Path | None = None,
     review_session: Path | None = None,
     today: date | None = None,
 ) -> dict[str, Any]:
-    """Withdraw the company's evidence (default), delete local copies, deactivate it, and return a receipt."""
+    """Withdraw every piece of the company's evidence, delete local copies, deactivate it, and return a receipt.
+    Offboarding is final: nothing of the company stays in the shared brain, and no review prepared before it
+    can be accepted afterwards. Onboarding the same company again starts clean (see ``registry.add``)."""
     today = today or utcnow().date()
     plan = plan_company(review, client_id, workspace, review_session)
     entry = registry.get(review, client_id) or {}
     ref = plan["client_ref"]
-    if keep_lessons and not plan["share_lessons"]:
-        raise OffboardError(
-            f"'{client_id}' never opted in to sharing lessons, so its lessons can't be kept; run without --keep-lessons"
-        )
     if plan["live_sessions"]:
         raise OffboardError(LIVE_SESSIONS_TEXT.format(pids=", ".join(str(p) for p in plan["live_sessions"])))
     if workspace is not None and workspace.exists():
@@ -372,18 +373,8 @@ def offboard_company(
         raise OffboardError(f"no shared brain at {shared}")
     # Changes a previous run made but didn't release (it stopped at the commit or tag step).
     left_over = is_repo(shared) and bool(git(shared, "status", "--porcelain"))
-    mode = "kept (company opted in to sharing)" if keep_lessons else "withdrawn"
-    if keep_lessons:
-        summary = {
-            "client_ref": ref,
-            "entries_changed": 0,
-            "entries_demoted": 0,
-            "playbooks_changed": 0,
-            "entries": [],
-            "playbooks": [],
-        }
-    else:
-        summary = remove_client(shared, ref, today)
+    mode = "withdrawn"
+    summary = remove_client(shared, ref, today)
     _write_review_log(shared, summary, mode, today)
     version = None
     # Release when this run changed something, a previous run left changes behind, or the released
@@ -404,10 +395,12 @@ def offboard_company(
     company_terms = anonymize.denylist_from_clients([entry])
     findings = [i for i in leaks.scan(shared, company_terms) if i.rule == "identity"]
 
-    from gtm.review import branches_bringing_back
+    from gtm.review import holds, pending_branches, remove_session
 
-    # A review prepared before this still holds the company's evidence: it can't be accepted, so delete it.
-    pending = branches_bringing_back(shared, ref)
+    # Any review prepared before this was built while the company was still in: none can be accepted now.
+    # A rerun for a company that had already left ends only reviews that carry its code, not newer ones.
+    rerun = entry.get("status") == "inactive"
+    pending = [b for b in pending_branches(shared) if not rerun or holds(shared, b, ref)]
     for branch in pending:
         git(shared, "branch", "-q", "-D", branch)
     history = claude_history.remove(workspace) if workspace is not None else claude_history.HistoryRemoval()
@@ -417,18 +410,16 @@ def offboard_company(
         workspace_deleted = True
     # The weekly review's workspace holds copies of the companies that share lessons, and its Claude Code
     # history holds what those sessions read.
-    review_copy = False
+    review_copy = review_removed = False
     review_history = claude_history.HistoryRemoval()
     if review_session is not None:
-        copy = review_session / "clients" / f"gtm-client-{client_id}"
-        if copy.exists():
-            from gtm.review import remove_session
-
-            remove_session(copy)
-            (review_session / "report.json").unlink(missing_ok=True)
-            review_copy = True
-        if review_copy or plan["share_lessons"]:
+        # The whole unfinished review goes, not just the company's copy: its report, brain and notes were
+        # written while the company was in.
+        review_copy = (review_session / "clients" / f"gtm-client-{client_id}").exists()
+        if review_session.exists() and (review_copy or not rerun):
             review_history = claude_history.remove(review_session)
+            remove_session(review_session)
+            review_removed = True
     state_removed = 0
     audit_removed = 0
     if plugin_data is not None:
@@ -443,10 +434,12 @@ def offboard_company(
         state_removed += sum(1 for p in captures.iterdir() if p.is_file())
         shutil.rmtree(captures)
 
-    if key_status == "removed":
+    if key_status in {"removed", "confirmed"}:
         registry.update(review, client_id, sending_key_removed_on=today.isoformat())
     elif key_status == "missing" and entry.get("sending_key_removed_on"):
         key_status = "removed-earlier"  # a previous run deleted it, then stopped before finishing
+    elif key_status == "manual" and entry.get("sending_key_removed_on"):
+        key_status = "confirmed"  # an earlier run recorded that the operator deleted it
     registry.update(review, client_id, status="inactive", share_lessons=False)
     receipt: dict[str, Any] = {
         "date": today.isoformat(),
@@ -472,10 +465,14 @@ def offboard_company(
         "claude_settings_error": history.config_error,
         "claude_config_dir": claude_history.config_dir().as_posix(),
         "review_copy_removed": review_copy,
+        "review_session_removed": review_removed,
         "review_branches_deleted": pending,
         "review_sessions_removed": review_history.sessions,
         "claude_config_file": claude_history.config_file().as_posix(),
         "sending_key": key_status,
+        "key_item": str(plan["secret_ref"]).removeprefix("keychain:"),
+        "secret_ref": plan["secret_ref"],
+        "key_backend": key_backend,
         "registry_status": "inactive",
     }
     receipt_path = review / "offboarding" / f"{today.isoformat()}-{client_id}.md"
@@ -489,9 +486,11 @@ def offboard_company(
 
 KEY_STATUS_TEXT = {
     "removed": "deleted from your keychain",
-    "manual": "stored in your password manager: delete that item, and ask the company to revoke the key",
+    "manual": "NOT confirmed deleted: it is kept outside gtm (see Action needed)",
     "missing": "not found in your keychain (nothing to delete)",
     "removed-earlier": "deleted from your keychain by an earlier offboarding run",
+    "left": "NOT deleted: a copy you saved by hand is still in your keychain (see Action needed)",
+    "confirmed": "deleted by you from where you kept it (you confirmed it with --key-deleted)",
     "not-applicable": "no key on record",
 }
 
@@ -515,7 +514,10 @@ def _history_text(r: dict[str, Any]) -> str:
 
 
 def _review_text(r: dict[str, Any]) -> str:
-    parts = ["the company's copy deleted" if r.get("review_copy_removed") else "held no copy of the company"]
+    if not r.get("review_session_removed"):
+        return "no unfinished review on this computer"
+    copy = "it held the company's copy" if r.get("review_copy_removed") else "it held no copy of the company"
+    parts = [f"the unfinished review was deleted ({copy}); run gtm review --fresh"]
     n = int(r.get("review_sessions_removed") or 0)
     if n:
         parts.append(f"{_count(n, 'review session transcript')} deleted")
@@ -552,11 +554,82 @@ def _history_left(r: dict[str, Any]) -> list[str]:
 UNTOUCHED = (
     "the company's own repository on its GitHub, which stays with the company",
     "past versions in the shared brain's git history (a random code and aggregate numbers, never the "
-    "company's name), and any copy of the shared brain you pushed elsewhere before this release",
+    "company's name), and any copy of the shared brain you pushed elsewhere before this release, including "
+    "weekly-review branches you pushed (delete those on GitHub too)",
+    "your registry, which keeps the company's id, names, domains and anonymous codes so they stay blocked from "
+    "the shared brain (it is the one place that links a code to the company)",
     "other companies' workspaces keep their copy of the previous shared-brain version until their next `gtm sync`",
     "transcripts of Claude Code sessions run from your personal home (gtm-review) itself, Claude Code's shell "
     "snapshots, and backups of its settings file",
 )
+
+
+def _steps_left(r: dict[str, Any]) -> list[list[str]]:
+    """What still stands between this offboarding and "nothing of the company is left", as numbered steps."""
+    cid = r["client_id"]
+    out = []
+    if r["sending_key"] == "left":
+        item = r.get("key_item") or f"{KEYCHAIN_PREFIX}{cid}"
+        out.append(
+            [
+                f"A copy of the company's sending-tool key that you saved by hand (named `{item}`) is still in your "
+                "keychain, and gtm could not delete it. To delete it:",
+                "1. Open Keychain Access (press Command+Space, type Keychain Access, press Return).",
+                f"2. Type `{item}` in the search box at the top right.",
+                "3. Right-click each item it finds, choose Delete, and confirm.",
+                f"4. Run `gtm offboard {cid}` again. It re-checks, and writes a complete receipt once no copy is left.",
+            ]
+        )
+    if r["sending_key"] == "manual":
+        out.append(
+            [
+                f"The company's sending-tool key is kept outside gtm (`{r.get('secret_ref')}`), so gtm can't delete "
+                "it or check that it's gone. To delete it:",
+                "1. In 1Password or Vault, delete that item. If it starts with `env:`, remove the line that sets it "
+                "from your shell profile (such as ~/.zshrc) and open a new terminal.",
+                f"2. Run `gtm offboard {cid} --key-deleted` to record that you did.",
+            ]
+        )
+    if r["identity_findings_in_shared_brain"]:
+        out.append(
+            [
+                "The company's name or a domain still appears in your shared brain. To remove it:",
+                "1. From gtm-review, run `gtm validate shared` to see where.",
+                "2. Remove each mention and commit the change in the shared brain.",
+                f"3. Run `gtm offboard {cid}` again.",
+            ]
+        )
+    return out
+
+
+# shortcut: on Linux a copy saved by hand has no fixed attributes to search by, so gtm only says to check.
+LINUX_KEY_NOTE = (
+    "; on Linux gtm deletes only the copy it saved, so check your keyring app (such as Seahorse) for any copy "
+    "you saved by hand under another name"
+)
+
+
+def _linux_keychain(r: dict[str, Any]) -> bool:
+    return r.get("key_backend") == "secret-service" and str(r.get("secret_ref") or "").startswith("keychain:")
+
+
+def complete(r: dict[str, Any]) -> bool:
+    """Complete only when nothing of the company is known or suspected to be left: no key copy gtm couldn't
+    delete, no key it couldn't check, and no mention of the company in the shared brain."""
+    return not _steps_left(r)
+
+
+def _action_needed(r: dict[str, Any]) -> list[str]:
+    steps = _steps_left(r)
+    lines = [
+        f"**NOT COMPLETE: {_count(len(steps), 'step is', 'steps are')} left.** Everything else below is done.",
+        "",
+        "## Action needed",
+        "",
+    ]
+    for block in steps:
+        lines += [block[0], "", *block[1:], ""]
+    return lines
 
 
 def render_receipt(r: dict[str, Any]) -> str:
@@ -564,8 +637,6 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"withdrawn from the shared brain ({_count(r['entries_changed'], 'entry', 'entries')} changed, "
         f"{r['entries_demoted']} demoted, {_count(r['playbooks_changed'], 'playbook')} updated; "
         f"shared brain now at {r['shared_brain_version']})"
-        if r["lessons"] == "withdrawn"
-        else "kept in anonymized form, as the company agreed (lesson sharing was opted in)"
     )
     scan = (
         "none of the company's names or domains appear in the shared brain"
@@ -581,11 +652,13 @@ def render_receipt(r: dict[str, Any]) -> str:
     lines = [
         f"# Offboarding receipt: {r['display_name']} ({r['date']})",
         "",
+        *(_action_needed(r) if not complete(r) else []),
         f"- Company id: `{r['client_id']}` (anonymous reference `{r['client_ref']}`)",
         f"- Lessons and evidence: {lessons}",
         f"- Leak check: {scan}",
         f"- Local workspace: {workspace}",
-        f"- Sending-tool API key: {KEY_STATUS_TEXT.get(r['sending_key'], r['sending_key'])}",
+        f"- Sending-tool API key: {KEY_STATUS_TEXT.get(r['sending_key'], r['sending_key'])}"
+        + (LINUX_KEY_NOTE if _linux_keychain(r) else ""),
         f"- Local session state: {_count(r['plugin_state_files_removed'], 'file')} removed; "
         f"{_count(int(r.get('audit_lines_removed') or 0), 'audit log line')} removed",
         f"- Claude Code history: {_history_text(r)}",
@@ -593,7 +666,7 @@ def render_receipt(r: dict[str, Any]) -> str:
         *(
             [
                 f"- Unaccepted weekly review: {', '.join(r['review_branches_deleted'])} deleted, because it was "
-                "prepared before this and still held the company's evidence; run gtm review --fresh"
+                "prepared while the company was still in; run gtm review --fresh"
             ]
             if r.get("review_branches_deleted")
             else []
@@ -619,8 +692,8 @@ def company_main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--review", type=Path, required=True, help="your gtm-review workspace")
     ap.add_argument("--client-id", required=True)
     ap.add_argument("--workspace", type=Path, help="the company's local workspace, deleted on run")
-    ap.add_argument("--keep-lessons", action="store_true")
     ap.add_argument("--key-status", choices=sorted(KEY_STATUS_TEXT), default="not-applicable")
+    ap.add_argument("--key-backend", default="", help="where the keychain key lived (macos or secret-service)")
     ap.add_argument("--plugin-data", type=Path)
     ap.add_argument("--review-session", type=Path, help="the weekly review's workspace (gtm review)")
     args = ap.parse_args(argv)
@@ -636,8 +709,8 @@ def company_main(argv: Sequence[str] | None = None) -> int:
             args.review,
             args.client_id,
             workspace=args.workspace,
-            keep_lessons=args.keep_lessons,
             key_status=args.key_status,
+            key_backend=args.key_backend,
             plugin_data=args.plugin_data,
             review_session=args.review_session,
         )
@@ -646,4 +719,4 @@ def company_main(argv: Sequence[str] | None = None) -> int:
         return 2
     print(render_receipt(receipt), end="")
     print(f"\nReceipt saved to {receipt['receipt_path']}")
-    return 0
+    return 0 if complete(receipt) else 3

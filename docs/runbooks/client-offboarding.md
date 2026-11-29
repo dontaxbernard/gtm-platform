@@ -6,7 +6,7 @@
 
 1. In the company workspace, commit and push everything the company should keep: `git status`, then `git push`. `gtm offboard` warns you if anything isn't pushed, but it can't push for you.
 2. If someone takes over, give them access to the company's `gtm-client-<id>` repo on the company's GitHub. It belongs to the company.
-3. Decide about lessons. The default is to **withdraw** them. Keep them (`--keep-lessons`) only if the company agreed in writing to share anonymized lessons and the registry entry says `"share_lessons": true`.
+3. Know that offboarding is final. Every lesson and piece of evidence from the company is withdrawn, every copy of its key is deleted, and any unaccepted weekly review is thrown away. There is no option to keep lessons. If you work with the company again, onboard it again: it starts clean, with a new anonymous code, and nothing from before is read or restored.
 
 ## Run it
 
@@ -23,10 +23,12 @@ What happens, in order:
 | Step | Effect | Where to check |
 |---|---|---|
 | Withdraw evidence | The company's `client_ref` is removed from every lesson, pattern, anti-pattern and playbook. An entry or playbook built only from this company is deleted; one that no longer meets the promotion bar is demoted. A patch release is tagged (a new tag even if a run before this one stopped halfway) | `~/gtm/gtm-review/shared`: `git log -1`, `git tag` |
+| End open reviews | Every unaccepted weekly-review branch and the unfinished review workspace are deleted, because each was prepared while the company was in. Collecting, accepting or undoing anything that carries the company's code is refused from now on | `git branch --list 'friday-review/*'` in the shared brain prints nothing |
 | Review-log record | `review-log/offboarding-<date>-<rand4>.md` with the `client_ref` only | shared brain |
-| Delete the key | The keychain item `gtm-sending-<id>` is deleted, even if the workspace is already gone. For `op://`, `vault:` or `env:` references you are told to delete it there | macOS: `security find-generic-password -a gtm -s gtm-sending-<id>` should fail. Linux: `secret-tool lookup service gtm account gtm-sending-<id>` should print nothing |
+| Delete the key | The keychain item `gtm-sending-<id>` is deleted, even if the workspace is already gone, and so is any copy of it you saved by hand in Keychain Access. If a copy can't be deleted (you clicked Deny, say), the receipt starts with **NOT COMPLETE** and the steps to delete it, and the command exits with an error; run it again afterwards for a complete receipt. For `op://`, `vault:` or `env:` references you are told to delete it there | macOS: `security find-generic-password -a gtm -s gtm-sending-<id>` should fail. Linux: `secret-tool lookup service gtm account gtm-sending-<id>` should print nothing |
 | Delete local data | The workspace folder, the plugin's per-company session state and audit lines, any unread sending-tool captures, and Claude Code's history of the workspace are deleted: each transcript whose recorded folder is inside the workspace, its file backups, to-do lists and session files, the typed prompts in `history.jsonl`, and the workspace's entry in `.claude.json`. Afterwards the same search runs again | `ls ~/gtm/gtm-review/clients`, `ls ~/.claude/projects` |
 | Deactivate | The registry entry becomes `inactive` with sharing off; its names stay on the blocklist | `~/gtm/gtm-review/registry/clients.json` |
+| Complete or not | The receipt starts with **NOT COMPLETE** and numbered steps while anything is left: a key copy gtm couldn't delete, a key kept in 1Password, Vault or your shell (delete it, then run `gtm offboard <id> --key-deleted`), or the company's name still in the shared brain. The command exits with an error until a rerun finds nothing left. Releases of the shared brain are refused while it holds a departed company's code | the top of the receipt |
 | Receipt | Printed and saved to `~/gtm/gtm-review/offboarding/<date>-<id>.md`, with "Still on this computer" (what the second search found) and "Not touched by this command" sections | that file |
 
 ## After
@@ -47,7 +49,7 @@ What happens, in order:
 - **Receipt lists transcripts it could not tell apart**: Claude Code names its folders after the workspace path with every symbol turned into `-`, so a folder such as `...-gtm-client-acme-old` might be yours or another folder's. Open each listed transcript and delete it if it was the company's.
 - **Settings file left alone**: a Claude Code session was running. Quit them all and rerun.
 
-What the command doesn't reach: the shared brain's git history (below), any copy of it you pushed elsewhere, other workspaces until their next `gtm sync`, transcripts of sessions run from `gtm-review`, Claude Code's shell snapshots, and backups Claude Code made of its settings file. The receipt lists these too.
+What the command doesn't reach: the shared brain's git history (below), any copy of it you pushed elsewhere (including weekly-review branches you pushed: delete them there with `git push origin --delete friday-review/<date>`), other workspaces until their next `gtm sync`, transcripts of sessions run from `gtm-review`, Claude Code's shell snapshots, and backups Claude Code made of its settings file. The receipt lists these too.
 
 Git history: the shared brain's earlier commits and tags still hold the evidence as it was (a `client_ref` and aggregate numbers, never the company's name). Releases from now on don't, and `gtm sync` moves your other workspaces to them.
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ from gtm.validation import validate_repo
 
 SALT = "test-salt-not-secret"
 TODAY = date(2026, 12, 4)
+NOW_TS = datetime(2026, 12, 4, 15, 30, tzinfo=UTC)
 COMPANIES = {
     "northwind-pay": ("Northwind Pay", ["northwind-pay.test"], ["fintech"]),
     "ledgerly": ("Ledgerly", ["ledgerly.test"], ["fintech"]),
@@ -147,12 +148,32 @@ def test_registry_entries(home: Path) -> None:
         registry.update(home, "nobody", status="inactive")
     with pytest.raises(registry.RegistryError, match="would be invalid"):
         registry.update(home, "ledgerly", status="gone")
-    # Reactivating an inactive company keeps its old names on the denylist.
-    registry.update(home, "ledgerly", status="inactive")
+    # Onboarding an offboarded company again keeps its old names on the denylist and nothing else.
+    registry.update(home, "ledgerly", status="inactive", sending_key_removed_on="2026-12-01")
     again = bootstrap.register(
         home, {**doc("ledgerly"), "domains": ["ledgerly-new.test"]}, repo="example-org/gtm-client-ledgerly", salt=SALT
     )
     assert again["status"] == "active" and again["domains"] == ["ledgerly-new.test", "ledgerly.test"]
+    # A clean start: a new code, the old one listed as departed, and no old key record.
+    assert again["client_ref"] != ref("ledgerly") and again["former_refs"] == [ref("ledgerly")]
+    assert "sending_key_removed_on" not in again and again["onboarded_at"]
+    registry.update(home, "ledgerly", status="inactive")
+    third = registry.add(home, {**again, "status": "active"}, now=NOW_TS)
+    assert third["client_ref"] not in {ref("ledgerly"), again["client_ref"]}
+    assert third["former_refs"] == sorted([ref("ledgerly"), again["client_ref"]]) and third["onboarded_at"] == "2026-12-04T15:30:00Z"
+    # A code the entry brings that no company has had is kept as it is.
+    registry.update(home, "ledgerly", status="inactive")
+    fourth = registry.add(home, {**third, "status": "active", "client_ref": "c-0123abcd"}, now=NOW_TS)
+    assert fourth["client_ref"] == "c-0123abcd" and len(fourth["former_refs"]) == 3
+    # An entry that brings no code (and an old one that had none) gets a fresh one.
+    registry.update(home, "carewell-clinics", status="inactive")
+    data = registry.load(home)
+    old_carewell = next(e for e in data["clients"] if e["id"] == "carewell-clinics")
+    old_carewell.pop("client_ref")
+    registry.save(home, data)
+    fresh = {k: v for k, v in old_carewell.items() if k != "client_ref"}
+    fifth = registry.add(home, {**fresh, "status": "active"}, now=NOW_TS)
+    assert fifth["client_ref"].startswith("c-") and fifth["former_refs"] == []
 
 
 def test_bootstrap_errors(tmp_path: Path) -> None:
@@ -406,15 +427,34 @@ def test_offboard_finds_the_key_without_the_workspace(home: Path) -> None:
     assert (registry.get(home, "ledgerly") or {}).get("sending_key_removed_on")
 
 
-def test_offboard_company_keep_lessons_only_when_opted_in(home: Path) -> None:
+def test_offboarding_always_withdraws_even_for_a_company_that_shared(home: Path) -> None:
     _seed_lessons(home)
-    with pytest.raises(offboard.OffboardError, match="never opted in"):
-        offboard.offboard_company(home, "northwind-pay", keep_lessons=True, today=TODAY)
-    receipt = offboard.offboard_company(home, "ledgerly", keep_lessons=True, key_status="manual", today=TODAY)
-    assert receipt["lessons"].startswith("kept") and receipt["entries_changed"] == 0
-    assert len(read_frontmatter(home / "shared" / "lessons" / "q.md")[0]["evidence"]) == 2
+    assert (registry.get(home, "ledgerly") or {})["share_lessons"] is True
+    receipt = offboard.offboard_company(home, "ledgerly", key_status="confirmed", today=TODAY)
+    assert receipt["lessons"] == "withdrawn" and receipt["entries_changed"] == 1
+    evidence = read_frontmatter(home / "shared" / "lessons" / "q.md")[0]["evidence"]
+    assert [e["client_ref"] for e in evidence] == [ref("northwind-pay")]  # ledgerly's piece is gone
     text = offboard.render_receipt(receipt)
-    assert "kept in anonymized form" in text and "password manager" in text and "not on this computer" in text
+    assert "withdrawn from the shared brain" in text and "kept in anonymized form" not in text
+    assert "you confirmed it with --key-deleted" in text and "not on this computer" in text
+    assert "it is the one place that links a code to the company" in text
+    assert "NOT COMPLETE" not in text and offboard.complete(receipt)
+    with pytest.raises(SystemExit):
+        offboard.company_main(["run", "--review", str(home), "--client-id", "ledgerly", "--keep-lessons"])
+
+
+def test_a_key_copy_left_in_the_keychain_keeps_offboarding_open(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    registry.update(home, "ledgerly", secret_ref="keychain:gtm-sending-key")
+    code = offboard.company_main(["run", "--review", str(home), "--client-id", "ledgerly", "--key-status", "left"])
+    out = capsys.readouterr().out
+    assert code == 3 and out.index("NOT COMPLETE") < out.index("- Company id")
+    assert "Action needed" in out and "`gtm-sending-key`" in out and "gtm offboard ledgerly" in out
+    assert "a copy you saved by hand is still in your keychain" in out
+    # Everything else is done: the company is inactive, and a rerun after deleting the copy is complete.
+    assert (registry.get(home, "ledgerly") or {})["status"] == "inactive"
+    assert offboard.company_main(["run", "--review", str(home), "--client-id", "ledgerly", "--key-status",
+                                  "missing"]) == 0
+    assert "NOT COMPLETE" not in capsys.readouterr().out
 
 
 def test_offboard_company_errors(home: Path, tmp_path: Path) -> None:
@@ -732,3 +772,37 @@ def test_changing_the_sending_tool_clears_its_declared_reads(tmp_path: Path, cap
     (ws / "client.json").write_text("[]")  # not an object: nothing to clear, connect still works
     bootstrap.connect_sending(ws, "https://mcp.sender.example/v2")
     assert json.loads((ws / "client.json").read_text()) == []
+
+
+def test_a_mention_left_in_the_brain_or_a_linux_key_is_called_out(home: Path) -> None:
+    from gtm import leaks
+
+    receipt = offboard.render_receipt(
+        {
+            **offboard.offboard_company(home, "ledgerly", key_status="removed", key_backend="secret-service",
+                                        today=TODAY),
+            "identity_findings_in_shared_brain": 2,
+        }
+    )
+    assert receipt.index("NOT COMPLETE: 1 step is left") < receipt.index("## Action needed")
+    assert "gtm validate shared" in receipt and "gtm offboard ledgerly" in receipt
+    assert "check your keyring app" in receipt  # gtm can't find a copy saved by hand on Linux
+    two = offboard.render_receipt(
+        {**offboard.offboard_company(home, "ledgerly", key_status="left", today=TODAY),
+         "identity_findings_in_shared_brain": 1}
+    )
+    assert "NOT COMPLETE: 2 steps are left" in two and "check your keyring app" not in two
+    assert leaks is not None
+
+
+def test_a_key_kept_outside_gtm_keeps_offboarding_open_until_confirmed(home: Path) -> None:
+    registry.update(home, "ledgerly", secret_ref="op://vault/ledgerly/key")
+    first = offboard.offboard_company(home, "ledgerly", key_status="manual", today=TODAY)
+    text = offboard.render_receipt(first)
+    assert not offboard.complete(first) and "NOT COMPLETE" in text and "`op://vault/ledgerly/key`" in text
+    assert "gtm offboard ledgerly --key-deleted" in text and "NOT confirmed deleted" in text
+    assert not (registry.get(home, "ledgerly") or {}).get("sending_key_removed_on")
+    confirmed = offboard.offboard_company(home, "ledgerly", key_status="confirmed", today=TODAY)
+    assert offboard.complete(confirmed) and (registry.get(home, "ledgerly") or {})["sending_key_removed_on"]
+    later = offboard.offboard_company(home, "ledgerly", key_status="manual", today=TODAY)
+    assert later["sending_key"] == "confirmed" and offboard.complete(later)

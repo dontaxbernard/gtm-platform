@@ -6,6 +6,8 @@
 # FAKE_SECURITY_FAIL=<code> makes every secret read (find with -w) fail with that code: 51 is a denied access prompt.
 # Reading only the attributes (no -w) still works, as it does on a Mac.
 # FAKE_SECURITY_LOG=<file> records each call's arguments, one line per call.
+# FAKE_SECURITY_DELETE_FAIL=<code> makes a delete without -a (another account's item) fail with that code;
+# FAKE_SECURITY_DELETE_NOOP=1 makes such a delete report success but keep the item.
 set -euo pipefail
 store="${FAKE_KEYCHAIN:?}"; mkdir -p "$store"
 [[ -z "${FAKE_SECURITY_LOG:-}" ]] || echo "$*" >> "$FAKE_SECURITY_LOG"
@@ -38,7 +40,11 @@ PY
       if [[ "$acct" == "*" || "$acct" == "$a" ]]; then match="$f"; break; fi
     done
     [[ -n "$match" ]] || exit 44
-    if [[ "$cmd" == delete-generic-password ]]; then rm "$match"
+    if [[ "$cmd" == delete-generic-password && "$acct" == "*" && -n "${FAKE_SECURITY_DELETE_FAIL:-}" ]]; then
+      exit "$FAKE_SECURITY_DELETE_FAIL"
+    elif [[ "$cmd" == delete-generic-password && "$acct" == "*" && -n "${FAKE_SECURITY_DELETE_NOOP:-}" ]]; then
+      :
+    elif [[ "$cmd" == delete-generic-password ]]; then rm "$match"
     elif [[ -n "$show" ]]; then cat "$match"; echo
     else echo "keychain: \"login.keychain-db\" svce=\"$svc\""; fi ;;
   *) exit 2 ;;

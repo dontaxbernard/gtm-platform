@@ -29,11 +29,13 @@ If you don't agree, nothing from your company reaches it. That is the default.
 
 One command removes your company from my side:
 
-1. Every piece of evidence that came from your company is **withdrawn** from my shared brain. A lesson or playbook built only from your results is deleted outright; one that other companies also support keeps only their evidence. This is the default. Lessons stay only if you agreed to sharing.
-2. Your sending-tool key is deleted from my keychain. Please also revoke it in your sending tool.
+1. Every piece of evidence that came from your company is **withdrawn** from my shared brain. A lesson or playbook built only from your results is deleted outright; one that other companies also support keeps only their evidence. This always happens, even if you agreed to sharing: nothing of yours stays, and no review I prepared before you left can put any of it back.
+2. Your sending-tool key is deleted from my keychain, every copy of it. Please also revoke it in your sending tool.
 3. My local copy of your workspace is deleted, along with Claude Code's session history for it (transcripts, file backups, the prompts I typed there and its settings entry). The command won't run while a Claude Code session is still open in your workspace. Your repository on your GitHub is untouched.
 4. The tool prints a removal receipt listing what was removed, anything it found but couldn't attribute to you for certain (which I then check by hand), what it doesn't touch, and confirming that your company's name and domains appear nowhere in my shared brain. I'm happy to share it with you.
 
-What I keep: your company's name and domains in my private blocklist, because that is what stops them from ever being written into my shared brain, and a one-line record in my private registry that you were offboarded. To be precise about history: my shared brain is a git repository, so its past versions still contain the anonymized evidence as it was before withdrawal (a random code and aggregate numbers, never your name). The current version, and every version released after you leave, no longer does.
+What I keep: your company's name and domains in my private blocklist, because that is what stops them from ever being written into my shared brain, and a one-line record in my private registry that you were offboarded, with the random codes your results were filed under (so nothing under those codes can ever come back). That registry is the only place that links a code to your company. To be precise about history: my shared brain is a git repository, so its past versions still contain the anonymized evidence as it was before withdrawal (a random code and aggregate numbers, never your name). The current version, and every version released after you leave, no longer does.
+
+If we work together again later, it's a fresh start: nothing from before is read or restored.
 
 Questions are welcome, and I'll adjust to your policies.

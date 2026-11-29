@@ -692,13 +692,41 @@ def test_key_remove_names_a_key_saved_by_hand_and_leaves_it(env: dict[str, str],
     assert "deleted gtm-sending-key" in gtm(e, "key", "acme", "--remove").stderr and keychain(env)[HAND_MADE] == SECRET
 
 
+def test_offboard_deletes_a_key_copy_saved_by_hand(env: dict[str, str], tmp_path: Path) -> None:
+    # Offboarding is final: no key stays, whoever saved it.
+    e = _hand_made_setup(env, tmp_path)
+    proc = gtm(e, "offboard", "acme", "--yes")
+    assert proc.returncode == 0, proc.stderr
+    assert "deleted from your keychain" in proc.stdout and "NOT COMPLETE" not in proc.stdout
+    assert set(keychain(env)) - {"gtm-ref-salt"} == set()
+    calls = Path(e["FAKE_SECURITY_LOG"]).read_text().splitlines()
+    assert all("-w" not in c.split() for c in calls if "-a gtm" not in c)  # deleted, never read
+
+
+def test_offboard_is_not_complete_while_a_hand_saved_copy_stays(env: dict[str, str], tmp_path: Path) -> None:
+    e = _hand_made_setup(env, tmp_path)
+    proc = gtm({**e, "FAKE_SECURITY_DELETE_FAIL": "51"}, "offboard", "acme", "--yes")  # the user clicked Deny
+    assert proc.returncode != 0 and "offboarding is NOT complete" in proc.stderr
+    assert "NOT COMPLETE: 1 step is left" in proc.stdout and "Keychain Access" in proc.stdout
+    assert "`gtm-sending-key`" in proc.stdout and keychain(env)[HAND_MADE] == SECRET
+    # A keychain that says it deleted but didn't is caught too.
+    stuck = gtm({**e, "FAKE_SECURITY_DELETE_NOOP": "1"}, "offboard", "acme", "--yes")
+    assert stuck.returncode != 0 and "NOT COMPLETE" in stuck.stdout
+    # Once the copy is gone, a rerun writes a complete receipt.
+    (Path(env["FAKE_KEYCHAIN"]) / HAND_MADE).unlink()
+    done = gtm(e, "offboard", "acme", "--yes")
+    assert done.returncode == 0 and "NOT COMPLETE" not in done.stdout
+
+
 def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", stdin=f"{INST_KEY}\n").returncode == 0
     ws = tmp_path / "clients" / "gtm-client-acme"
     aborted = gtm(env, "offboard", "acme", stdin="nope\n")
     assert aborted.returncode != 0 and "nothing was changed" in aborted.stderr and ws.exists()
     assert "withdraw every lesson" in aborted.stderr and "no upstream" in aborted.stderr
-    assert "never opted in" in gtm(env, "offboard", "acme", "--keep-lessons", "--yes").stderr
+    removed = gtm(env, "offboard", "acme", "--keep-lessons", "--yes")
+    assert removed.returncode != 0 and "--keep-lessons was removed" in removed.stderr and ws.exists()
+    assert "including any copy you saved by hand" in aborted.stderr and "unaccepted weekly review" in aborted.stderr
 
     live = gtm({**env, "GTM_TEST_PROCESSES": json.dumps([[77, str(ws)]])}, "offboard", "acme", "--yes")
     assert live.returncode != 0 and "still running inside" in live.stderr and "process 77" in live.stderr
@@ -729,7 +757,14 @@ def test_offboard_failures(env: dict[str, str], tmp_path: Path) -> None:
         gtm(env, "onboard", "omega", "--yes", "--domain", "omega.test", "--secret-ref", "env:OMEGA_KEY").returncode == 0
     )
     proc = gtm(env, "offboard", "omega", "--yes")
-    assert proc.returncode == 0 and "env:OMEGA_KEY" in proc.stderr and "password manager" in proc.stdout
+    # gtm can't delete or check a key kept outside it, so the offboarding stays open until the operator says so.
+    assert proc.returncode != 0 and "env:OMEGA_KEY" in proc.stderr and "NOT COMPLETE" in proc.stdout
+    assert "gtm offboard omega --key-deleted" in proc.stdout and "offboarding is NOT complete" in proc.stderr
+    done = gtm(env, "offboard", "omega", "--yes", "--key-deleted")
+    assert done.returncode == 0 and "NOT COMPLETE" not in done.stdout and "you confirmed it" in done.stdout
+    # The confirmation is recorded: a later rerun stays complete without repeating it.
+    later = gtm(env, "offboard", "omega", "--yes")
+    assert later.returncode == 0 and "NOT COMPLETE" not in later.stdout
 
 
 def test_connect(env: dict[str, str], tmp_path: Path) -> None:
