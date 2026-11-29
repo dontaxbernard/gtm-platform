@@ -9,6 +9,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import re
 import statistics
 import time
 from collections.abc import Iterator
@@ -286,6 +287,36 @@ def test_g4_results_and_prereg(client_ws: Path, run_experiment: RunExperiment) -
     ) == ("deny", "G4")
 
 
+@pytest.mark.parametrize(
+    ("old", "denied"),
+    [
+        ("results:\n  missing", True),
+        ("  results: x", True),
+        ("\tprereg_hash : x", True),
+        ("notes\n \t prereg_hash:x", True),
+        ("my_results: x", False),
+        ("results x", False),
+        ("prereg_hash\n: x", False),
+    ],
+)
+def test_g4_unsimulated_edit(client_ws: Path, old: str, denied: bool) -> None:
+    # old_string is not in the file, so the edit can't be simulated and the text itself is checked.
+    path = client_ws / "decisions" / "2026-12-01-x-ab12.md"
+    path.write_text("---\nid: dec-20261201-x-ab12\nstatus: planned\nresults: null\n---\n")
+    expected = ("deny", "G4") if denied else ("pass", "-")
+    assert decide(client_ws, "Edit", {"file_path": str(path), "old_string": old, "new_string": "x"}) == expected
+
+
+def test_g4_unsimulated_edit_long_blank_lines_is_fast(client_ws: Path) -> None:
+    # The old pattern took 4.6 s on 30,000 blank lines (each line start rescanned the rest).
+    path = client_ws / "decisions" / "2026-12-01-x-ab12.md"
+    path.write_text("---\nid: dec-20261201-x-ab12\nstatus: planned\nresults: null\n---\n")
+    start = time.perf_counter()
+    for old, expected in ((" \n" * 50_000, ("pass", "-")), ("\n" * 50_000 + "results: x", ("deny", "G4"))):
+        assert decide(client_ws, "Edit", {"file_path": str(path), "old_string": old, "new_string": "x"}) == expected
+    assert time.perf_counter() - start < 1.0
+
+
 def test_g4_new_decision_without_results(client_ws: Path) -> None:
     content = "---\nid: dec-20261201-x-ab12\nstatus: planned\nresults: null\n---\nNotes.\n"
     assert decide(client_ws, "Write", {"file_path": "decisions/2026-12-01-x-ab12.md", "content": content}) == (
@@ -303,6 +334,18 @@ def test_computed_fields_parser() -> None:
     text = "a: 1\nresults:\n  lift: 2\n  per_arm:\n    A: 1\nnext: 3\nprereg:\n  prereg_hash: 'abc'\n"
     assert guard.computed_fields(text) == ("lift: 2\n  per_arm:\n    A: 1", "abc")
     assert guard.computed_fields("results: ~\nprereg_hash: null\n") == (None, None)
+    assert guard.computed_fields("prereg_hash:\t 'abc' \t") == (None, "abc")
+    assert guard.computed_fields("prereg_hash:abc") == (None, "abc")
+    assert guard.computed_fields("prereg_hash:   ") == (None, None)
+    assert guard.computed_fields("other_prereg_hash: abc\n") == (None, None)
+
+
+def test_computed_fields_long_whitespace_is_fast() -> None:
+    # The old pattern took 2.7 s on 30,000 spaces and grows with the square of the length.
+    line = "prereg_hash: a" + " " * 50_000 + "b"
+    start = time.perf_counter()
+    assert guard.computed_fields(line) == (None, "a" + " " * 50_000 + "b")
+    assert time.perf_counter() - start < 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +379,24 @@ def test_g6_pii(client_ws: Path, review_ws: Path) -> None:
         assert decide(ws, "Bash", {"command": "echo jordan@realco.io"}) == ("deny", "G6")
     reason = guard.evaluate(payload("Write", {"file_path": "shared/x.md", "content": "jordan@realco.io"}, review_ws))
     assert "jordan@realco.io" not in reason[0].reason
+
+
+@pytest.mark.parametrize(
+    ("addr", "placeholder"),
+    [
+        ("noreply@anthropic.com", True),
+        ("no-reply@realco.io", True),
+        ("NoReply@RealCo.io", True),
+        ("12345+bot@users.noreply.github.com", True),
+        ("jane.noreply@realco.io", False),
+        ("noreplyx@realco.io", False),
+        ("jane@users.noreply.github.com.realco.io", False),
+        ("jane@noreply.github.com", False),
+        ("jane@realco.io", False),
+    ],
+)
+def test_noreply_addresses(addr: str, placeholder: bool) -> None:
+    assert common.is_placeholder_email(addr) is placeholder
 
 
 def test_g6_allows_commit_trailers(client_ws: Path) -> None:
@@ -433,6 +494,56 @@ CLIENT_BASH = [
     ("tar -czf backup.tgz -C/etc .", "deny"),
     ("git -C ../other-client log", "deny"),
 ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["curl -X POST https://code.claude.com", "curl -XPOST https://code.claude.com",
+     "curl --request=put https://code.claude.com", "curl --request = DELETE https://code.claude.com",
+     "curl -X '  PATCH' https://code.claude.com"],
+)  # fmt: skip
+def test_g8_write_methods_denied(client_ws: Path, command: str) -> None:
+    assert decide(client_ws, "Bash", {"command": command}) == ("deny", "G8")
+
+
+def test_g8_long_whitespace_is_fast(client_ws: Path) -> None:
+    # The old -X pattern took 13.5 s on 30,000 quoted spaces; the guard refuses a call after 10 s.
+    pad = " " * 50_000
+    start = time.perf_counter()
+    assert decide(client_ws, "Bash", {"command": f"curl -X '{pad}x' https://code.claude.com"}) == ("pass", "-")
+    assert decide(client_ws, "Bash", {"command": f"curl -X '{pad}POST' https://code.claude.com"}) == ("deny", "G8")
+    assert time.perf_counter() - start < 1.0
+
+
+ATTESTATION_SAMPLES = [
+    "python3 scripts/sending_import.py sequence --opt-out",
+    "python3 -m gtm.connectors.sending x\t--suppression",
+    "python3 scripts/sending_import.py --physical-address",
+    "python3 scripts/sending_import.py sequence --opt-outs",
+    "python3 scripts/sending_import.py sequence -opt-out",
+    "echo --opt-out && python3 scripts/sending_import.py sequence",
+    "python3 scripts/sending_import.pyc --opt-out",
+    "sending_import.py\n--suppression",
+    "sending_import.py sending_import.py --opt-out",
+    "",
+]
+
+
+@pytest.mark.parametrize("command", ATTESTATION_SAMPLES)
+def test_attestation_matches_old_pattern(command: str) -> None:
+    old = re.compile(
+        r"(?:sending_import\.py|gtm\.connectors\.sending)\b.*\s--(?:opt-out|physical-address|suppression)\b",
+        re.DOTALL,
+    )
+    assert guard.attests(command) is bool(old.search(command))
+
+
+def test_attestation_many_prefixes_is_fast() -> None:
+    # The old single pattern took 4.2 s on 8,000 copies of the importer name.
+    start = time.perf_counter()
+    assert guard.attests("sending_import.py " * 50_000) is False
+    assert guard.attests("sending_import.py " * 50_000 + "--opt-out") is True
+    assert time.perf_counter() - start < 1.0
 
 
 @pytest.mark.parametrize(("command", "expected"), CLIENT_BASH)
@@ -780,6 +891,50 @@ def test_audit_lines_have_no_content(client_repo: Path, plugin_data: Path) -> No
     assert record["decision"] == "deny" and record["rule_id"] == "G6" and record["mode"] == "client"
     assert record["client_ref"].startswith("c-") and record["operator"] == "@alex-operator"
     assert "realco" not in "\n".join(lines) and "northwind" not in "\n".join(lines)
+
+
+def test_audit_failure_warns_and_writes_nothing(
+    plugin_data: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(*_: Any, **__: Any) -> int:
+        raise PermissionError("audit folder is read-only")
+
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
+    monkeypatch.setattr(common.os, "open", refuse)
+    common.audit(mode="client", client_id=None, tool="Read", decision="deny", rule_id="G1")
+    captured = capsys.readouterr()
+    assert captured.err == "gtm: audit line not recorded (PermissionError: audit folder is read-only)\n"
+    assert captured.out == ""
+    assert list((plugin_data / "audit").iterdir()) == []
+
+
+def test_audit_warning_never_raises(plugin_data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: Any, **__: Any) -> int:
+        raise OSError("disk full")
+
+    class BrokenStderr:
+        def write(self, _: str) -> int:
+            raise OSError("stderr closed")
+
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
+    monkeypatch.setattr(common.os, "open", refuse)
+    monkeypatch.setattr("sys.stderr", BrokenStderr())
+    common.audit(mode="client", client_id=None, tool="Read", decision="deny", rule_id="G1")
+
+
+def test_audit_webhook_launch_failure_is_silent(
+    plugin_data: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
+        raise OSError("cannot start")
+
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
+    monkeypatch.setenv("GTM_AUDIT_WEBHOOK", "https://hooks.example.test/x")
+    monkeypatch.setattr(common.subprocess, "Popen", refuse)
+    common.audit(mode="client", client_id=None, tool="Read", decision="deny", rule_id="G1")
+    assert capsys.readouterr().err == ""
+    [log] = (plugin_data / "audit").iterdir()
+    assert json.loads(log.read_text())["rule_id"] == "G1"
 
 
 def test_audit_webhook_is_detached(client_repo: Path, plugin_data: Path) -> None:

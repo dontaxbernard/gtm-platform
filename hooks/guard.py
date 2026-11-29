@@ -40,9 +40,15 @@ MCP_RESOURCE_TOOLS = {"ReadMcpResourceTool", "ListMcpResourcesTool"}
 # prompt; every other call asks the operator. Credential and integration surfaces are always denied.
 SENDING_ALWAYS_DENY = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNORECASE)
 # A sequence import with compliance flags records the operator's attestation, so the operator approves it.
-ATTESTATION_RE = re.compile(
-    r"(?:sending_import\.py|gtm\.connectors\.sending)\b.*\s--(?:opt-out|physical-address|suppression)\b", re.DOTALL
-)
+# Two searches, not one `prefix.*flag` pattern: that restarts at every repeat of the prefix (quadratic).
+ATTESTATION_PREFIX = re.compile(r"(?:sending_import\.py|gtm\.connectors\.sending)\b")
+ATTESTATION_FLAG = re.compile(r"\s--(?:opt-out|physical-address|suppression)\b")
+
+
+def attests(command: str) -> bool:
+    """True if a compliance flag follows the sequence importer anywhere in the command."""
+    m = ATTESTATION_PREFIX.search(command)
+    return bool(m and ATTESTATION_FLAG.search(command, m.end()))
 AWK = re.compile(r"^(?:awk|gawk|mawk|nawk|busybox)$")
 INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|ruby|perl|deno|bun|bash|sh|zsh|dash|ksh)$")
 # Files that decide what the guard allows or how a tool's numbers are read: an edit asks the operator (G5),
@@ -254,9 +260,10 @@ def computed_fields(text: str) -> tuple[str | None, str | None]:
             results = [m.group(1).strip()]
             in_results = True
             continue
-        m = re.match(r"^\s*prereg_hash\s*:\s*(.*?)\s*$", line)
+        # strip() instead of `\s*(.*?)\s*$`, which backtracks quadratically on long runs of spaces
+        m = re.match(r"^\s*prereg_hash\s*:(.*)$", line)
         if m:
-            prereg_hash = m.group(1).strip("'\"") or None
+            prereg_hash = m.group(1).strip().strip("'\"") or None
     block: str | None = None
     if results is not None:
         block = "\n".join(results).strip()
@@ -659,7 +666,7 @@ def analyze_network(ctx: Ctx, name: str, args: list[str]) -> Decision | None:
     domains = common.as_list(ctx.config.get("webfetch_allowed_domains"))
     if name in {"curl", "wget", "http", "https", "xh", "aria2c"}:
         joined = " ".join(args)
-        if re.search(r"(?:^|\s)(?:-X|--request)\s*=?\s*(?:POST|PUT|PATCH|DELETE)\b", joined, re.IGNORECASE) or any(
+        if re.search(r"(?:^|\s)(?:-X|--request)\s*(?:=\s*)?(?:POST|PUT|PATCH|DELETE)\b", joined, re.IGNORECASE) or any(
             a in {"-d", "-F", "-T", "--form", "--upload-file", "--json", "--post-data", "--post-file"}
             or a.startswith(("--data", "-d", "--form=", "--json=", "--post-data=", "--post-file="))
             for a in args
@@ -768,7 +775,8 @@ def rule_g4_computed(ctx: Ctx) -> Decision | None:
                 if isinstance(e, Mapping)
                 for k in ("old_string", "new_string")
             ]
-            if any(re.search(r"(?m)^\s*(results|prereg_hash)\s*:", t) for t in texts):
+            # [^\S\n] is \s without newlines: with \s, every line start rescanned all the blank lines below it.
+            if any(re.search(r"(?m)^[^\S\n]*(results|prereg_hash)[^\S\n]*:", t) for t in texts):
                 return Decision(DENY, "G4", f"Edits to results: or prereg_hash are not allowed. {hint}")
             return None
         new = simulated
@@ -853,7 +861,7 @@ def rule_g8_bash(ctx: Ctx) -> Decision | None:
     if common.CAPTURE_PATH_RE.search(command):
         return Decision(DENY, "G8", "Captured sending-tool responses are written only by the capture hook.")
     decision = analyze_bash(ctx, command)
-    if (decision is None or decision.kind != DENY) and ATTESTATION_RE.search(command):
+    if (decision is None or decision.kind != DENY) and attests(command):
         return Decision(
             ASK,
             "G8",

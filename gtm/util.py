@@ -100,7 +100,8 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     if not m:
         raise FrontmatterError("missing YAML frontmatter delimited by '---'")
     try:
-        data = yaml.load(m.group(1), Loader=_Loader)
+        # _Loader subclasses SafeLoader, so this load is safe.
+        data = yaml.load(m.group(1), Loader=_Loader)  # nosec B506
     except yaml.YAMLError as exc:
         raise FrontmatterError(f"invalid YAML frontmatter: {exc}") from exc
     if not isinstance(data, dict):
@@ -109,7 +110,8 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
 
 def load_yaml(text: str) -> Any:
-    return yaml.load(text, Loader=_Loader)
+    # _Loader subclasses SafeLoader, so this load is safe.
+    return yaml.load(text, Loader=_Loader)  # nosec B506
 
 
 def dump_yaml(data: Mapping[str, Any]) -> str:
