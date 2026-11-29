@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -417,7 +418,55 @@ def _cli(root: Path, *args: str) -> tuple[int, dict]:
     return code, (json.loads(buf.getvalue()) if code == 0 else {})
 
 
+def test_lesson_warnings_read_the_workspace_brain(client_repo: Path) -> None:
+    from hook_helpers import add_lesson
+
+    repo = entries.ClientRepo(client_repo)
+    shared = client_repo / "shared"
+    add_lesson(shared, "les-a", "Sound", status="active")
+    add_lesson(shared, "les-b", "Demoted", status="candidate")
+    add_lesson(shared, "les-c", "Old", status="superseded")
+    (shared / "patterns" / "broken.md").write_text("no frontmatter\n")  # an unreadable entry is skipped
+    shutil.rmtree(shared / "anti-patterns")
+    decision = {"prereg": {"lessons_applied": ["les-a", "les-b", "les-c"]}}
+    out = entries.lesson_warnings(repo, decision)
+    assert out == [
+        "this test relies on lesson les-b, which is only a candidate now (too few companies' results back it to rely"
+        " on); consider planning it without the lesson",
+        "this test relies on lesson les-c, which is superseded by a newer lesson; consider planning it without the"
+        " lesson",
+    ]
+    assert entries.lesson_warnings(repo, {"prereg": {"lessons_applied": ["les-a"]}}) == []  # sound: nothing
+    # An entry whose file can't be read is unknown, not withdrawn: nothing is said about it.
+    assert entries.lesson_warnings(repo, {"prereg": {"lessons_applied": ["broken"]}}) == []
+    assert entries.lesson_warnings(repo, {"prereg": {"lessons_applied": ["les-zzz"]}}, launched=True) == [
+        "this test relies on lesson les-zzz, which is not in the shared brain (withdrawn, or never there); it is"
+        " running now: decide whether it should keep going, or abandon it and plan again without the lesson"
+    ]
+    assert entries.lesson_warnings(repo, {"prereg": {}}) == []  # none applied: nothing
+    shutil.rmtree(shared)
+    assert entries.lesson_warnings(repo, decision) == []  # no brain copy: nothing to compare against
+
+
+def test_cli_plan_and_lock_warn_about_a_lesson_not_in_the_brain(client_repo: Path) -> None:
+    plan = (
+        "plan", "--daily-sends", "200", "--slug", "uses-gone", "--hypothesis", "Question subjects lift positive replies.",
+        "--arm", "A:control:Statement subject", "--arm", "B:treatment:Question subject",
+        "--pattern-key", "subject_line.question", "--lesson", "les-20261099-gone-zz99",
+    )  # fmt: skip
+    code, out = _cli(client_repo, "--now", "2026-11-04T17:00:00Z", *plan)
+    assert code == 0 and out["warnings"] == [
+        "this test relies on lesson les-20261099-gone-zz99, which is not in the shared brain (withdrawn, or never"
+        " there); consider planning it without the lesson"
+    ]
+    code, out = _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", out["id"])
+    assert code == 0 and out["status"] == "running" and "abandon it and plan again" in out["warnings"][0]
+
+
 def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from hook_helpers import add_lesson
+
+    add_lesson(client_repo / "shared", "les-20261010-trigger-event-angle-q7d1", "Trigger-event angle")
     code, out = _cli(
         client_repo,
         "--now", "2026-11-04T17:00:00Z",
@@ -426,7 +475,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
         "--segment", "vertical=fintech", "--pattern-key", "subject_line.question",
         "--secondary-metric", "meetings_per_1k", "--lesson", "les-20261010-trigger-event-angle-q7d1",
     )  # fmt: skip
-    assert code == 0
+    assert code == 0 and "warnings" not in out  # the lesson it applies is sound: no warning
     dec_id = out["id"]
     code, out = _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", dec_id)
     # 200/day over 2 arms: alarms armed after 100/arm (1 day); sending reaches 500/arm in 5 days, but the

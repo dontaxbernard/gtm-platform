@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
-from gtm import anonymize, compliance, prereg, provenance, stats
+from gtm import anonymize, compliance, prereg, promotion, provenance, stats
 from gtm import index as gindex
 from gtm.config import client_limits, load_config
 from gtm.schema import validate as schema_validate
@@ -136,6 +136,38 @@ def _one_at_a_time(step: Callable[Concatenate[ClientRepo, P], R]) -> Callable[Co
             raise EntryError(str(exc)) from None
 
     return run
+
+
+def lesson_warnings(repo: ClientRepo, decision: Mapping[str, Any], *, launched: bool = False) -> list[str]:
+    """Warnings for the lessons a test relies on that can't be counted on any more (withdrawn, demoted to
+    candidate, deprecated or superseded), read from this workspace's copy of the shared brain."""
+    # shortcut: the workspace's pinned copy is read, so this only knows what the last `gtm sync` brought. A lesson
+    # withdrawn (or promoted back) since then isn't seen here or by `gtm status` until the next sync; the Friday
+    # digest reads the operator's latest brain and catches it.
+    shared = repo.root / "shared"
+    if not (shared / "lessons").is_dir():
+        return []
+    statuses: dict[str, str] = {}
+    for top in ("lessons", "patterns", "anti-patterns"):
+        for path in sorted((shared / top).glob("*.md")) if (shared / top).is_dir() else []:
+            try:
+                data = read_frontmatter(path)[0]
+            except (ValueError, OSError):
+                statuses[path.stem] = "unreadable"  # unknown, so no warning (validate reports the file)
+                continue
+            statuses[str(data.get("id"))] = str(data.get("status"))
+    out = []
+    for lid in (decision.get("prereg") or {}).get("lessons_applied") or []:
+        concern = promotion.lesson_concern(statuses.get(str(lid)))
+        if concern:
+            advice = (
+                "it is running now: decide whether it should keep going, or abandon it and plan again without"
+                " the lesson"
+                if launched
+                else "consider planning it without the lesson"
+            )
+            out.append(f"this test relies on lesson {lid}, which {concern}; {advice}")
+    return out
 
 
 def _owner(value: str | None) -> str:
@@ -821,7 +853,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 },
                 now=now,
             )
-            out = {"path": path.relative_to(repo.root).as_posix(), "id": read_frontmatter(path)[0]["id"]}
+            planned = read_frontmatter(path)[0]
+            out = {"path": path.relative_to(repo.root).as_posix(), "id": planned["id"]}
+            if warnings := lesson_warnings(repo, planned):
+                out["warnings"] = warnings
         elif args.cmd == "lock":
             locked = lock(repo, args.id, now)
             out = {"id": args.id, "status": locked["status"]}
@@ -831,6 +866,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 earliest = {"none": f"no estimate ({exc!r}); the plan is sealed"}
             if earliest:
                 out["earliest"] = earliest
+            if warnings := lesson_warnings(repo, locked, launched=True):
+                out["warnings"] = warnings
         elif args.cmd == "attach-snapshot":
             out = {"id": args.id, "arm_map": attach_snapshot(repo, args.id, dict(args.arm))["arm_map"]}
         elif args.cmd == "conclude":

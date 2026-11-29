@@ -298,7 +298,11 @@ def experiment_lines(decisions: list[dict[str, Any]], config: Mapping[str, Any])
 
 
 def applied_lesson_warnings(decisions: list[dict[str, Any]], shared_index: Mapping[str, Any] | None) -> list[str]:
-    by_id = {str(lesson.get("id")): lesson for lesson in entries(shared_index, "lessons")}
+    by_id = {
+        str(lesson.get("id")): lesson
+        for key in ("lessons", "patterns", "anti_patterns")
+        for lesson in entries(shared_index, key)
+    }
     flagged: dict[str, str] = {}
     for d in decisions:
         if d.get("status") not in {"planned", "running"}:
@@ -306,9 +310,15 @@ def applied_lesson_warnings(decisions: list[dict[str, Any]], shared_index: Mappi
         for lesson_id in common.as_list(d.get("lessons_applied")):
             lesson = by_id.get(str(lesson_id))
             if not lesson:
+                # Withdrawn (its companies left) or never there; only said when the brain's index was read.
+                # shortcut: this is the workspace's pinned copy, so it knows only what the last `gtm sync` brought.
+                if shared_index is not None:
+                    flagged[str(lesson_id)] = "not in the shared brain (withdrawn, or never there)"
                 continue
             if lesson.get("status") in {"deprecated", "superseded"}:
                 flagged[str(lesson_id)] = str(lesson.get("status"))
+            elif lesson.get("status") == "candidate":
+                flagged[str(lesson_id)] = "only a candidate (too few companies' results back it to rely on)"
             elif efficacy_of(lesson) == "hurting":
                 flagged[str(lesson_id)] = "hurting"
     return [f"Open experiments apply {lid}, which is now {why}." for lid, why in sorted(flagged.items())]

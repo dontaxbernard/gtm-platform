@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 from test_bootstrap import COMPANIES, SALT, doc
-from test_friday_prep import HIGH_LOSS, MEDIUM_WIN, experiment, finish
+from test_friday_prep import ARMS_AB, HIGH_LOSS, MEDIUM_WIN, experiment, finish
 
-from gtm import bootstrap, friday_prep, loop, registry, release, review
+from gtm import bootstrap, entries, friday_prep, loop, registry, release, review
 from gtm.util import parse_ts, read_frontmatter, render_frontmatter
 
 NOW = parse_ts("2026-12-04T21:00:00Z")
@@ -184,6 +184,70 @@ def test_digest_flags_retired_lessons_and_a_stale_brain(home: Path) -> None:
     text, actions = loop.digest_text(ws, home, NOW)
     assert f"`{lesson_id}`: deprecated **(retired" in text
     assert any("gtm sync ledgerly" in a for a in actions)
+    # Needs you names the live test that relies on it (stress trial 2, problem 11); the old bare line is gone.
+    assert any(a.startswith("Live test `") and f"relies on lesson `{lesson_id}`, which is deprecated" in a
+               for a in actions)  # fmt: skip
+    assert not any("is deprecated; plan new experiments" in a for a in actions)
+
+
+@pytest.mark.parametrize("change", ["candidate", "superseded", "withdrawn", "active"])
+def test_digest_warns_when_a_lesson_a_live_test_relies_on_is_demoted_or_withdrawn(home: Path, change: str) -> None:
+    lesson_id = seed_active_lesson(home)
+    ws = home / "clients" / "gtm-client-ledgerly"
+    used = experiment(home, "ledgerly", MEDIUM_WIN, slug="uses-lesson", lessons=(lesson_id,), conclude=False)
+    entries.plan(  # a planned test that doesn't use it
+        entries.ClientRepo(ws),
+        daily_sends=10,
+        slug="no-lesson",
+        hypothesis="Short subjects lift positive replies for busy buyers.",
+        arms=ARMS_AB,
+        pattern_keys=["subject_line.question"],
+        now=NOW,
+    )
+    path = next((home / "shared").glob(f"*/{lesson_id}.md"))
+    if change == "withdrawn":
+        path.unlink()  # its companies offboarded
+    elif change != "active":
+        data, body = read_frontmatter(path)
+        data["status"] = change
+        path.write_text(render_frontmatter(data, body))
+    actions = loop.digest_text(ws, home, NOW)[1]
+    flagged = [a for a in actions if "relies on lesson" in a]
+    if change == "active":
+        assert flagged == []  # a sound lesson raises nothing
+        return
+    concern = {"candidate": "is only a candidate now", "superseded": "is superseded", "withdrawn": "is not in the shared brain (withdrawn"}[change]
+    assert len(flagged) == 1 and flagged[0].startswith(f"Live test `{used}` relies on lesson `{lesson_id}`")
+    assert concern in flagged[0] and "Its numbers still count" in flagged[0]
+
+
+def test_digest_stays_quiet_about_lessons_when_the_latest_brain_cant_be_read(home: Path) -> None:
+    lesson_id = seed_active_lesson(home)
+    ws = home / "clients" / "gtm-client-ledgerly"
+    experiment(home, "ledgerly", MEDIUM_WIN, slug="uses-lesson", lessons=(lesson_id,), conclude=False)
+    import shutil
+
+    for top in ("lessons", "patterns", "anti-patterns"):
+        shutil.rmtree(home / "shared" / top)
+    assert not [a for a in loop.digest_text(ws, home, NOW)[1] if "relies on lesson" in a]
+
+
+def test_problem_11_replay_digest_warns_as_the_lessons_companies_leave(home: Path) -> None:
+    """Stress trial 2, S6: a third company's live test applies a lesson two companies built; they leave one by one."""
+    from gtm import offboard
+
+    lesson_id = seed_active_lesson(home)
+    ws = home / "clients" / "gtm-client-carewell-clinics"
+    live = experiment(home, "carewell-clinics", MEDIUM_WIN, slug="uses-lesson", lessons=(lesson_id,), conclude=False)
+
+    def flagged() -> list[str]:
+        return [a for a in loop.digest_text(ws, home, NOW)[1] if f"relies on lesson `{lesson_id}`" in a]
+
+    assert flagged() == []  # active: nothing
+    offboard.offboard_company(home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay")
+    assert len(flagged()) == 1 and flagged()[0].startswith(f"Live test `{live}`") and "only a candidate" in flagged()[0]
+    offboard.offboard_company(home, "ledgerly", workspace=home / "clients" / "gtm-client-ledgerly")
+    assert len(flagged()) == 1 and "not in the shared brain (withdrawn" in flagged()[0]
 
 
 def test_undo_reverts_digests_too(home: Path) -> None:

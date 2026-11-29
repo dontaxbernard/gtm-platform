@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from gtm import friday_prep, prereg, provenance, release
+from gtm import friday_prep, prereg, promotion, provenance, release
 from gtm.bootstrap import BootstrapError, git, is_repo
 from gtm.config import load_config
 from gtm.util import NOW_HELP, fmt_ts, override_clock, read_frontmatter, read_json, utcnow, write_text
@@ -266,8 +266,9 @@ def digest_text(root: Path, review: Path, now: datetime, today: date | None = No
         lines.append("- none")
     lines.append("")
 
-    applied = sorted({str(x) for d in decisions if d.get("status") in {"planned", "running"}
-                      for x in (d.get("prereg") or {}).get("lessons_applied") or []})  # fmt: skip
+    open_tests = [d for d in decisions if d.get("status") in {"planned", "running"}]
+    brain_found = (review / "shared" / "lessons").is_dir()
+    applied = sorted({str(x) for d in open_tests for x in (d.get("prereg") or {}).get("lessons_applied") or []})
     lines.append("## Lessons in use")
     lines.append("")
     for lid in applied:
@@ -275,7 +276,17 @@ def digest_text(root: Path, review: Path, now: datetime, today: date | None = No
         mark = ""
         if status in {"deprecated", "superseded"}:
             mark = " **(retired: don't apply it to new experiments)**"
-            actions.append(f"`{lid}` is {status}; plan new experiments without it.")
+        # A missing brain says nothing about any lesson, so it raises no warnings. (Not "no entries": a brain whose
+        # last lesson was withdrawn is empty, and that is exactly when to warn.)
+        concern = promotion.lesson_concern(latest.get(lid)) if brain_found else None
+        for d in open_tests if concern else []:
+            if lid in [str(x) for x in (d.get("prereg") or {}).get("lessons_applied") or []]:
+                kind = "Live" if d.get("status") == "running" else "Planned"
+                actions.append(
+                    f"{kind} test `{d.get('id')}` relies on lesson `{lid}`, which {concern}. Its numbers still count,"
+                    " but the reason it was planned is weaker: decide whether it should keep going, and plan new"
+                    " experiments without the lesson."
+                )
         lines.append(f"- `{lid}`: {status}{mark}")
     if not applied:
         lines.append("- none")
