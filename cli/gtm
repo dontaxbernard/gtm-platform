@@ -217,6 +217,33 @@ ask() {  # ask <prompt> <default>: prints the answer (default on empty input or 
   printf '%s' "${answer:-$2}"
 }
 
+read_secret() {  # read_secret <prompt> <var>: hidden answer into <var>, never from lines pasted before the question
+  if [[ -t 0 ]]; then
+    # Drop what a multi-line paste left waiting. python3 does it so bash 3.2 (macOS) and 5 run the same code.
+    # shortcut: drops only complete lines already waiting when the question appears; a paste still arriving is read.
+    local dropped
+    if ! dropped="$(python3 -c 'import os, select, termios
+n = 0
+while select.select([0], [], [], 0)[0]:
+    chunk = os.read(0, 65536)
+    if not chunk:
+        break
+    n += chunk.count(b"\n")
+termios.tcflush(0, termios.TCIFLUSH)
+print(n)')"; then
+      warn "could not clear pasted input, so the key question was skipped and nothing was saved; run gtm key on its own"
+      return 0
+    fi
+    if [[ "$dropped" != 0 ]]; then
+      local lines="lines"; [[ "$dropped" != 1 ]] || lines="line"
+      warn "ignored $dropped pasted $lines: not used as the key, not run. Nothing was saved yet. Run them again after this finishes. If your key was one of them, clear the screen. Now paste only your key and press Enter."
+    fi
+  fi
+  printf '%s' "$1" >&2
+  IFS= read -rs "$2" || true
+  printf '\n' >&2
+}
+
 confirm() {  # confirm <prompt> <y|n default>
   local answer
   answer="$(ask "$1" "$2")"
@@ -402,9 +429,7 @@ cmd_onboard() {
   if [[ -z "$secret_ref" ]]; then
     secret_ref="keychain:$item"
     local key=""
-    printf 'Sending-tool API key (input hidden; press Enter to add it later): ' >&2
-    IFS= read -rs key || true
-    printf '\n' >&2
+    read_secret 'Sending-tool API key (input hidden; press Enter to add it later): ' key
     if [[ -n "$key" ]]; then
       keychain_store "$item" key
       stored_key=1
@@ -528,9 +553,7 @@ cmd_key() {
     return 0
   fi
   local key=""
-  printf 'Sending-tool API key for %s (input hidden): ' "$id" >&2
-  IFS= read -rs key || true
-  printf '\n' >&2
+  read_secret "Sending-tool API key for $id (input hidden): " key
   [[ -n "$key" ]] || die "no key entered"
   keychain_store "$item" key
   unset key
