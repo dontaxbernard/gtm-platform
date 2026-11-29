@@ -447,14 +447,18 @@ def gtm_tty(
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
     if pasted_ahead:
         os.write(fd, pasted_ahead.encode())
-    out, sent, deadline = b"", False, time.monotonic() + 60
+    out, sent, slow_hide, deadline = b"", False, False, time.monotonic() + 60
     while time.monotonic() < deadline:
         if not sent and prompt in out:
-            # A person types after the prompt shows, by which time `read -s` has turned echo off;
-            # wait for that (up to 2 s) so a fast test doesn't race it. A read that never hides still gets the answer.
-            hide_by = time.monotonic() + 2
-            while echo and termios.tcgetattr(fd)[3] & termios.ECHO and time.monotonic() < hide_by:
-                time.sleep(0.01)
+            # gtm prints the prompt, then `read -s` turns echo off (bash 3.2 can't do it the other way round).
+            # A person types after that; wait for it, but fail if echo stays on long enough for a person to hit.
+            # shortcut: 100 ms bound; tighten it if CI shows a clear margin, loosen only with a product fix.
+            shown_at = time.monotonic()
+            while echo and termios.tcgetattr(fd)[3] & termios.ECHO and time.monotonic() - shown_at < 0.1:
+                time.sleep(0.002)
+            if echo and termios.tcgetattr(fd)[3] & termios.ECHO:
+                slow_hide = True
+                break
             os.write(fd, answer.encode())
             sent = True
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -471,6 +475,7 @@ def gtm_tty(
         os.kill(pid, 9)
         _, status = os.waitpid(pid, 0)
     os.close(fd)
+    assert not slow_hide, "the hidden prompt was shown while typing still echoed for over 100 ms"
     return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
 
 
