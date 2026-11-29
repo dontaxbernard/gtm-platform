@@ -450,6 +450,11 @@ def gtm_tty(
     out, sent, deadline = b"", False, time.monotonic() + 60
     while time.monotonic() < deadline:
         if not sent and prompt in out:
+            # A person types after the prompt shows, by which time `read -s` has turned echo off;
+            # wait for that (up to 2 s) so a fast test doesn't race it. A read that never hides still gets the answer.
+            hide_by = time.monotonic() + 2
+            while echo and termios.tcgetattr(fd)[3] & termios.ECHO and time.monotonic() < hide_by:
+                time.sleep(0.01)
             os.write(fd, answer.encode())
             sent = True
         ready, _, _ = select.select([fd], [], [], 0.2)
