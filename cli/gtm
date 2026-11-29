@@ -210,19 +210,10 @@ operator_handle() {
   if [[ -n "$login" ]]; then printf '@%s' "${login#@}"; else printf 'unknown'; fi
 }
 
-ask() {  # ask <prompt> <default>: prints the answer (default on empty input or EOF)
-  local answer=""
-  printf '%s ' "$1" >&2
-  IFS= read -r answer || true
-  printf '%s' "${answer:-$2}"
-}
-
-read_secret() {  # read_secret <prompt> <var>: hidden answer into <var>, never from lines pasted before the question
-  if [[ -t 0 ]]; then
-    # Drop what a multi-line paste left waiting. python3 does it so bash 3.2 (macOS) and 5 run the same code.
-    # shortcut: drops only complete lines already waiting when the question appears; a paste still arriving is read.
-    local dropped
-    if ! dropped="$(python3 -c 'import os, select, termios
+drop_pasted_ahead() {  # on a terminal: drop the lines a multi-line paste left waiting; prints how many; fails if it can't
+  # python3 does it so bash 3.2 (macOS) and 5 run the same code (bash 3.2's `read -t 0` never sees waiting input).
+  # shortcut: drops only complete lines already waiting when the question appears; a paste still arriving is read.
+  python3 -c 'import os, select, termios
 n = 0
 while select.select([0], [], [], 0)[0]:
     chunk = os.read(0, 65536)
@@ -230,23 +221,40 @@ while select.select([0], [], [], 0)[0]:
         break
     n += chunk.count(b"\n")
 termios.tcflush(0, termios.TCIFLUSH)
-print(n)')"; then
+print(n)'
+}
+
+plural_lines() { if [[ "$1" == 1 ]]; then printf '1 pasted line'; else printf '%s pasted lines' "$1"; fi; }
+
+ask() {  # ask <prompt> <default> [what was kept]: prints the answer (default on empty input or EOF), never a pasted-ahead line
+  # Call only as a plain assignment or with `|| exit 1`: its die ends just the $(...) it runs in.
+  local answer="" dropped
+  if [[ -t 0 ]]; then
+    dropped="$(drop_pasted_ahead)" || die "could not clear pasted input, so this question was not asked; ${3:-nothing was saved; run the command again on its own}"
+    [[ "$dropped" == 0 ]] || warn "ignored $(plural_lines "$dropped"): not used as an answer, not run. Run them again after this finishes. Now type your answer."
+  fi
+  printf '%s ' "$1" >&2
+  IFS= read -r answer || true
+  printf '%s' "${answer:-$2}"
+}
+
+read_secret() {  # read_secret <prompt> <var>: hidden answer into <var>, never from lines pasted before the question
+  if [[ -t 0 ]]; then
+    local dropped
+    if ! dropped="$(drop_pasted_ahead)"; then
       warn "could not clear pasted input, so the key question was skipped and nothing was saved; run gtm key on its own"
       return 0
     fi
-    if [[ "$dropped" != 0 ]]; then
-      local lines="lines"; [[ "$dropped" != 1 ]] || lines="line"
-      warn "ignored $dropped pasted $lines: not used as the key, not run. Nothing was saved yet. Run them again after this finishes. If your key was one of them, clear the screen. Now paste only your key and press Enter."
-    fi
+    [[ "$dropped" == 0 ]] || warn "ignored $(plural_lines "$dropped"): not used as the key, not run. Nothing was saved yet. Run them again after this finishes. If your key was one of them, clear the screen. Now paste only your key and press Enter."
   fi
   printf '%s' "$1" >&2
   IFS= read -rs "$2" || true
   printf '\n' >&2
 }
 
-confirm() {  # confirm <prompt> <y|n default>
+confirm() {  # confirm <prompt> <y|n default> [what was kept]
   local answer
-  answer="$(ask "$1" "$2")"
+  answer="$(ask "$1" "$2" "${3:-}")" || exit 1  # callers use `if confirm`, where set -e is off
   [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
@@ -439,7 +447,8 @@ cmd_onboard() {
   fi
 
   if [[ -z "$mcp_url" && -z "$yes" ]]; then
-    mcp_url="$(ask "Your sending tool's MCP address (https://...; press Enter to connect later):" "")"
+    mcp_url="$(ask "Your sending tool's MCP address (https://...; press Enter to connect later):" "" \
+      "${stored_key:+your sending-tool key was already saved to your keychain ($item); running the command again on its own replaces it}")"
   fi
 
   local salt; salt="$(resolve_salt)" || die "cannot read the client_ref salt ($SALT_REF)"
@@ -475,7 +484,8 @@ cmd_onboard() {
 
   if [[ -n "$github" ]]; then
     local repo="$github/gtm-client-$id"
-    if [[ -n "$yes" ]] || confirm "Create the private GitHub repo $repo and push the workspace? [y/N]" n; then
+    if [[ -n "$yes" ]] || confirm "Create the private GitHub repo $repo and push the workspace? [y/N]" n \
+      "$name is onboarded; to push it: gh repo create $repo --private --source $dir --push"; then
       if command -v gh >/dev/null; then
         gh repo create "$repo" --private --source "$dir" --remote origin --push \
           || warn "GitHub repo creation failed; retry with: gh repo create $repo --private --source $dir --push"
@@ -491,7 +501,8 @@ cmd_onboard() {
     info "add the sending-tool key when you have it: gtm key $id"
     interview=""
   fi
-  if [[ -n "$interview" && -z "$yes" ]] && confirm "Run the setup interview now (about 10 minutes)? [Y/n]" y; then
+  if [[ -n "$interview" && -z "$yes" ]] && confirm "Run the setup interview now (about 10 minutes)? [Y/n]" y \
+      "$name is onboarded; run the interview later from: gtm start $id"; then
     launch_claude "$dir" "/gtm:new-client"
   fi
   info "sending limits are the defaults (350 emails a day, 100 delivered per arm before an alarm can stop a test); set them for this company in $dir/client.json (guide: docs/CALIBRATION.md)"
