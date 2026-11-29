@@ -8,3 +8,5 @@ shared/
 exports/
 *.csv
 .DS_Store
+# gtm's temporary save files (left only if gtm was stopped mid-save)
+.*.tmp

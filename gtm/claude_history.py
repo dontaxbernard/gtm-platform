@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gtm.util import write_text
+
 SIDE_DIRS = ("file-history", "session-env")
 SIDE_PREFIX_DIRS = ("todos", "debug")
 
@@ -189,10 +191,7 @@ def _remove_side_files(session_id: str) -> None:
 
 
 def _rewrite(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".gtm-tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.chmod(tmp, path.stat().st_mode & 0o777)
-    tmp.replace(path)
+    write_text(path, text)  # whole or not at all, keeping the file's permissions
 
 
 def _remove_prompts(roots: list[str]) -> int:

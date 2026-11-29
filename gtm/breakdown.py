@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from gtm.util import read_frontmatter
+from gtm.util import is_temp, read_frontmatter, write_text
 
 ENTRY_DIRS = {"lessons": "lesson", "patterns": "pattern", "anti-patterns": "anti-pattern"}
 WORKSPACE_PARTS = (
@@ -49,7 +49,8 @@ def check_path(path: Path, *, roots: Iterable[Path | None]) -> Path:
 
 
 def _files(folder: Path) -> int:
-    return sum(1 for p in folder.rglob("*") if p.is_file() and p.name != ".gitkeep") if folder.is_dir() else 0
+    files = (p for p in folder.rglob("*") if p.is_file() and p.name != ".gitkeep" and not is_temp(p))
+    return sum(1 for _ in files) if folder.is_dir() else 0
 
 
 def _tests(workspace: Path) -> list[dict[str, Any]]:
@@ -269,4 +270,4 @@ def render(inv: dict[str, Any], date: str, receipt: dict[str, Any] | None = None
 
 def write(path: Path, inv: dict[str, Any], date: str, receipt: dict[str, Any] | None = None,
           left: list[str] | None = None, complete: bool = False) -> None:
-    path.write_text(render(inv, date, receipt, left, complete), encoding="utf-8")
+    write_text(path, render(inv, date, receipt, left, complete), mode=0o600)  # the company's data: owner only

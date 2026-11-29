@@ -39,6 +39,7 @@ def test_the_breakdown_lists_only_the_companys_own_data(home: Path, tmp_path: Pa
         home, "ledgerly", workspace=ws, key_status="removed", breakdown_path=out, today=TODAY
     )
     text = out.read_text()
+    assert out.stat().st_mode & 0o777 == 0o600  # the company's data: readable by the operator only
     assert text.startswith("# Your data: what I held for Ledgerly") and "Offboarding is complete." in text
     assert "Question subjects lift positive replies for technical buyers. Result" in text and "Result: win (medium confidence)" in text
     assert "`garbled`: the file could not be read" in text

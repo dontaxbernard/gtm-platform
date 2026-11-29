@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import string
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
@@ -48,9 +51,59 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+TEMP_GLOB = ".*.tmp"  # write_text's temporary files: never committed, copied or counted as data
+
+
+def is_temp(path: Path) -> bool:
+    return path.name.startswith(".") and path.name.endswith(".tmp")
+
+
+def write_text(path: Path, data: str | bytes, *, mode: int | None = None) -> None:
+    """Write a file whole or not at all, so a full disk or a stopped program can't leave half a file (stress
+    trial 2, problem 8: a decision file was cut off at 739 of 1,105 bytes). The data goes to a temporary file
+    next to the target, is fsynced, then os.replace swaps it in: a reader sees the old file or the new one.
+
+    A symlink is written through, as ``Path.write_text`` did. A file that already exists keeps its permission
+    bits and must be writable by its owner (os.replace alone would overwrite a read-only file); ``mode`` sets
+    the bits instead (0o600 for a file only its owner should read). A new file gets the usual umask default."""
+    # shortcut: what this doesn't do, none of it needed for problem 8:
+    # - no fsync of the folder after the swap, and plain fsync (not F_FULLFSYNC) on macOS, so a power cut right
+    #   after a save can bring back the old file (never half of one);
+    # - ownership, hard links and setgid/sticky bits are not kept;
+    # - a hard kill (kill -9, power cut) leaves the hidden `.<name>.<random>.tmp` behind: git, copies and the
+    #   data breakdown skip it (TEMP_GLOB), but nothing sweeps it away yet;
+    # - appends are not covered (loop.lock is a lock file, not data); hooks/ has its own writers;
+    # - lines another program appends to the file while it is rewritten (Claude Code's history.jsonl) are lost.
+    target = Path(os.path.realpath(path))
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    try:
+        current = target.stat().st_mode
+    except FileNotFoundError:
+        current = None
+    if current is not None and not current & stat.S_IWUSR:
+        raise PermissionError(errno.EACCES, "the file is read-only, so it was left as it is", str(path))
+    if mode is None and current is not None:
+        mode = current & 0o777
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+    # A new file is created 0o666 minus the umask, like any other; an explicit or kept mode is set below.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
 def write_json(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump_json(obj), encoding="utf-8")
+    write_text(path, dump_json(obj))
 
 
 # --------------------------------------------------------------------------- #
@@ -130,7 +183,7 @@ def read_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
 
 def write_frontmatter(path: Path, data: Mapping[str, Any], body: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_frontmatter(data, body), encoding="utf-8")
+    write_text(path, render_frontmatter(data, body))
 
 
 # --------------------------------------------------------------------------- #

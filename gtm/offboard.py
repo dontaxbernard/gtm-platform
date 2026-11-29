@@ -33,7 +33,7 @@ from gtm.bootstrap import BootstrapError, commit_all, git, is_repo
 from gtm.config import load_config
 from gtm.connectors import sending
 from gtm.index import write_index
-from gtm.util import read_frontmatter, render_frontmatter, utcnow
+from gtm.util import read_frontmatter, render_frontmatter, utcnow, write_text
 
 ENTRY_DIRS = ("lessons", "patterns", "anti-patterns")
 
@@ -218,7 +218,7 @@ def remove_client(shared: Path, ref: str, today: date | None = None, *, dry_run:
             if text is None:
                 path.unlink()
             else:
-                path.write_text(text, encoding="utf-8")
+                write_text(path, text)
         write_index(shared)
     demoted = [e for e in entries if (e["status_before"], e["scope_before"]) != (e["status_after"], e["scope_after"])]
     return {
@@ -270,10 +270,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"offboard_evidence: {exc}", file=sys.stderr)
         return 2
     if args.summary_json:
-        args.summary_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        write_text(args.summary_json, json.dumps(summary, indent=2) + "\n")
     md = render_markdown(summary)
     if args.summary_md:
-        args.summary_md.write_text(md, encoding="utf-8")
+        write_text(args.summary_md, md)
     print(md, end="")
     return 0
 
@@ -389,7 +389,7 @@ def _scrub_audit(plugin_data: Path, client_id: str) -> int:
             else:
                 kept.append(line)
         if len(kept) != len(lines):
-            path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+            write_text(path, "".join(f"{line}\n" for line in kept))
     return removed
 
 
@@ -422,7 +422,7 @@ def _write_review_log(shared: Path, summary: dict[str, Any], mode: str, today: d
         f"- Entries changed: {summary['entries_changed']}; demoted: {summary['entries_demoted']}; "
         f"playbooks changed: {summary['playbooks_changed']}",
     ]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text(path, "\n".join(lines) + "\n")
     return path
 
 
@@ -616,7 +616,7 @@ def offboard_company(
         receipt["breakdown_path"] = breakdown_path.as_posix()
     receipt_path = review / "offboarding" / f"{today.isoformat()}-{client_id}.md"
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
-    receipt_path.write_text(render_receipt(receipt), encoding="utf-8")
+    write_text(receipt_path, render_receipt(receipt))
     receipt["receipt_path"] = receipt_path.as_posix()
     if held is not None and breakdown_path is not None:
         left = _history_left(receipt)

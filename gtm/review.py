@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from gtm import anonymize, friday_prep
-from gtm.bootstrap import BootstrapError, git, is_repo
-from gtm.util import NOW_HELP, override_clock, read_json, utcnow, write_json
+from gtm.bootstrap import NO_TEMP, BootstrapError, git, is_repo
+from gtm.util import NOW_HELP, TEMP_GLOB, override_clock, read_json, utcnow, write_json, write_text
 from gtm.validation import validate_repo
 
 BRANCH_PREFIX = "friday-review/"
@@ -66,7 +66,7 @@ def _copy_company(src: Path, dest: Path) -> None:
         git(dest.parent, "clone", "-q", "--no-hardlinks", "--depth", "1", src.resolve().as_uri(), dest.name)
         shutil.rmtree(dest / ".git")
     else:
-        shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git", "shared", ".gtm"))
+        shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".git", "shared", ".gtm", TEMP_GLOB))
     _read_only(dest)
 
 
@@ -110,7 +110,7 @@ def prepare(
         _copy_company(src, dest / "clients" / f"gtm-client-{entry['id']}")
         copied.append(str(entry["id"]))
     report = friday_prep.build_report(dest, today)
-    (dest / "report.json").write_text(friday_prep.render_report(report), encoding="utf-8")
+    write_text(dest / "report.json", friday_prep.render_report(report))
     if report["noop"]:
         friday_prep.apply(dest, report, today)
     return {
@@ -147,7 +147,7 @@ def collect(review: Path, dest: Path, today: date) -> dict[str, Any]:
 
     gindex.write_index(work)
     if git(work, "status", "--porcelain"):
-        git(work, "add", "-A")
+        git(work, "add", "-A", *NO_TEMP)
         git(work, "commit", "-q", "--no-verify", "-m", f"weekly review {today.isoformat()}")
     registry = read_json(dest / "registry" / "clients.json")
     left = _left_since(registry, read_json(review / "registry" / "clients.json"))
@@ -191,7 +191,7 @@ def _merge(shared: Path, branch: str) -> None:
     from gtm import index as gindex
 
     gindex.write_index(shared)
-    git(shared, "add", "-A")
+    git(shared, "add", "-A", *NO_TEMP)
     if git(shared, "diff", "--cached", "--name-only") or (shared / ".git" / "MERGE_HEAD").exists():
         git(shared, "commit", "-q", "--no-verify", "-m", f"accept weekly review {branch.removeprefix(BRANCH_PREFIX)}")
 

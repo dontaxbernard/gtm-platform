@@ -31,6 +31,7 @@ from gtm import anonymize, registry
 from gtm import index as gindex
 from gtm.config import DEFAULT_LIMITS
 from gtm.schema import validate as schema_validate
+from gtm.util import TEMP_GLOB, write_text
 from gtm.validation import validate_repo
 
 REPO = Path(__file__).resolve().parents[1]
@@ -72,10 +73,15 @@ def latest_tag(path: Path) -> str | None:
     return max(tags, key=lambda t: semver(t) or (0, 0, 0)) if tags else None
 
 
+# A temporary file a hard kill left behind (gtm.util.write_text) is never committed, even in a repo whose
+# .gitignore predates the rule.
+NO_TEMP = ("--", ".", f":(exclude,glob)**/{TEMP_GLOB}")
+
+
 def init_repo(path: Path, message: str, *, hooks: bool = True) -> None:
     """git init, first commit (hooks skipped: bootstrap validated the content), hooksPath set."""
     git(path, "init", "-q", "-b", "main")
-    git(path, "add", "-A")
+    git(path, "add", "-A", *NO_TEMP)
     git(path, "commit", "-q", "--no-verify", "-m", message)
     if hooks and (path / ".githooks").is_dir():
         git(path, "config", "core.hooksPath", ".githooks")
@@ -83,8 +89,8 @@ def init_repo(path: Path, message: str, *, hooks: bool = True) -> None:
 
 def commit_all(path: Path, message: str) -> bool:
     """Commit every change in `path` (hooks skipped: callers validate first). False if nothing changed."""
-    git(path, "add", "-A")
-    if not git(path, "status", "--porcelain"):
+    git(path, "add", "-A", *NO_TEMP)
+    if not git(path, "diff", "--cached", "--name-only"):  # staged changes only: a left-behind temp file is not one
         return False
     git(path, "commit", "-q", "--no-verify", "-m", message)
     return True
@@ -124,7 +130,7 @@ def create_shared(dest: Path, *, version: str = "1.0.0", use_git: bool = False) 
         raise BootstrapError(f"'{version}' is not a semantic version")
     with _removed_on_failure(dest):
         _copy_template("shared-brain", dest)
-        (dest / "VERSION").write_text(version + "\n", encoding="utf-8")
+        write_text(dest / "VERSION", version + "\n")
         gindex.write_index(dest)
         _fail_on_issues(dest)
         if use_git:
@@ -210,9 +216,9 @@ def install_shared_copy(workspace: Path, shared_src: Path, version: str | None =
     else:
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(shared_src, dest, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(shared_src, dest, ignore=shutil.ignore_patterns(".git", TEMP_GLOB))
         pinned = (dest / "VERSION").read_text(encoding="utf-8").strip()
-    (workspace / SHARED_VERSION_FILE).write_text(pinned + "\n", encoding="utf-8")
+    write_text(workspace / SHARED_VERSION_FILE, pinned + "\n")
     return pinned
 
 
@@ -226,13 +232,13 @@ def create_client(
 ) -> Path:
     _copy_template("client-repo", dest)
     claude_md = dest / "CLAUDE.md"
-    claude_md.write_text(
+    write_text(
+        claude_md,
         claude_md.read_text(encoding="utf-8")
         .replace("{{display_name}}", doc["display_name"])
         .replace("{{client_id}}", doc["id"]),
-        encoding="utf-8",
     )
-    (dest / "client.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_text(dest / "client.json", json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
     if shared_src is not None:
         install_shared_copy(dest, shared_src)
     gindex.write_index(dest)
@@ -328,13 +334,13 @@ def connect_sending(workspace: Path, url: str, *, header: str = "Authorization",
     if changed and isinstance(sending, dict) and (sending.get("read_tools") or sending.get("metrics_tools")):
         sending.pop("read_tools", None)
         sending.pop("metrics_tools", None)
-        client_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")  # fails closed
+        write_text(client_path, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")  # fails closed
         print(
             "bootstrap: the sending tool changed, so its read and campaign-report tools were cleared; declare the "
             "new tool's with --read-tool / --metrics-tool",
             file=sys.stderr,
         )
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    write_text(path, json.dumps(config, indent=2) + "\n")
     if is_repo(workspace):
         commit_all(workspace, "chore: connect the sending tool")
     return path
@@ -367,7 +373,7 @@ def declare_tools(workspace: Path, read_tools: list[str], metrics_tools: list[st
     errors = schema_validate("client", doc)
     if errors:
         raise BootstrapError("; ".join(errors))
-    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    write_text(path, json.dumps(doc, indent=2) + "\n")
     gindex.write_index(workspace)  # client.json is part of the index digest; gtm start refuses a stale one
     if is_repo(workspace):
         commit_all(workspace, "chore: declare sending-tool read and report tools")

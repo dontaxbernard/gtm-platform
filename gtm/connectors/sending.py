@@ -73,6 +73,7 @@ from gtm.util import (
     read_json,
     sha256_obj,
     utcnow,
+    write_text,
 )
 
 CONTRACT = "sending/1"
@@ -627,11 +628,11 @@ def import_sequence(
     added: list[str] = ["interrupted"]
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(dump_yaml(playbook), encoding="utf-8")
+        write_text(target, dump_yaml(playbook))
         for ref, text in bodies.items():
             body = root / ref
             body.parent.mkdir(parents=True, exist_ok=True)
-            body.write_text(text if text.endswith("\n") or not text else text + "\n", encoding="utf-8")
+            write_text(body, text if text.endswith("\n") or not text else text + "\n")
         gindex.write_index(root)
         added = [str(i) for i in validate_repo(root) if str(i) not in before]
     finally:
@@ -644,7 +645,7 @@ def import_sequence(
             if index_before is None:
                 index_path.unlink(missing_ok=True)
             else:
-                index_path.write_text(index_before, encoding="utf-8")
+                write_text(index_path, index_before)
     if added:
         raise ConnectorError("the playbook was not saved: " + "; ".join(added))
     return playbook, target
