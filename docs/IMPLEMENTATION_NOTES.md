@@ -210,7 +210,7 @@ Tests (acceptance #10): 5 runs give exactly one suggestion; the 6th gives none; 
 - G-2: `gtm.json` gets `"allowed_mcp_servers": ["sending"]`.
 - G-3: `gtm.json` gets `"webfetch_allowed_domains": ["code.claude.com"]`, mirrored as `WebFetch(domain:…)` allow rules in the client template.
 - G-4: `client.json` gets an optional `"min_plugin_version": "1.0.0"`.
-- G-5: `gtm start` exports `GTM_OPERATOR` (the GitHub handle from `gh api user` or `git config github.user`). Audit lines use it, or `"unknown"`.
+- G-5: `gtm start` exports `GTM_OPERATOR` (the GitHub handle from `gh api user` or `git config github.user`). Audit lines use it, or `"unknown"`. With neither set, on a terminal `gtm start` (and the `gtm onboard` owner question) asks once and saves the answer as `github.user` in the global git config.
 
 ### Phase 0 open TODOs
 - Phase 3: Bash path parsing for embedded `find`/`grep` (D3).
