@@ -2,6 +2,7 @@
 
 plan -> lock -> attach-snapshot -> conclude -> promote-winner | log-anti-pattern
                                             \\-> abandon (any time before conclude)
+A win with a guardrail on watch may be re-checked once (`recheck`); `rejudge` lists results the current rules change.
 
 Results are only ever computed here, from hashed snapshots. Nothing in a
 `results` block is hand-typed.
@@ -35,7 +36,7 @@ from gtm.util import (
     utcnow,
     write_frontmatter,
 )
-from gtm.validation import winner_rule_errors
+from gtm.validation import peeking_error, winner_rule_errors
 
 DECISION_TYPES = (
     "ab_test",
@@ -499,6 +500,93 @@ def promote_winner(
     return path
 
 
+def recheck(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
+    """The one re-check of a watched win, on numbers picked by rule (`provenance.recheck_arm_map`): sends counted
+    when the winning arm reached the sample set at conclusion, complaints a week later. They replace the results,
+    whatever they say, but confidence can't rise above what the numbers at conclusion supported."""
+    now = now or utcnow()
+    path, d, body = repo.decision(decision_id)
+    target = prereg.recheck_target(d.get("results") or {})
+    if d.get("status") != "concluded" or target is None:
+        raise EntryError("only a concluded win with a guardrail on watch can be re-checked")
+    if d.get("recheck"):
+        raise EntryError(f"{decision_id} was already re-checked at {d['recheck']['rechecked_at']}; it can't be again")
+    snaps = provenance.load_snapshots(repo.root)
+    read = {p for p, _ in snaps.values()}
+    unread = [p.name for p in sorted((repo.root / "snapshots").glob("*.json")) if p not in read]
+    if unread:
+        raise EntryError(
+            f"snapshots/{', '.join(unread)} can't be read as a snapshot, so the re-check can't tell whether it was one"
+            " of this test's pulls. Restore it from git. Nothing was changed"
+        )
+    try:
+        arm_map, late = provenance.recheck_arm_map(d, d["arm_map"], snaps, target)
+    except provenance.ProvenanceError as exc:
+        raise EntryError(f"{exc}. Nothing was changed") from exc
+    record = {"first_arm_map": d["arm_map"], "late_snapshot": late, "rechecked_at": fmt_ts(now)}
+    new = {**d, "arm_map": arm_map, "recheck": record}
+    new.pop("verified_by", None)  # the new numbers get their own second-person check if they were typed by hand
+    new["results"], _, new["provenance"] = provenance.compute_results(new, snaps, repo.config)
+    repo.save_decision(path, _ordered_decision(new), body)
+    repo.reindex()
+    return new
+
+
+def rejudge(
+    repo: ClientRepo, decision_id: str | None = None, *, apply: bool = False, now: datetime | None = None
+) -> list[dict[str, Any]]:
+    """Concluded experiments whose recorded results differ from what the current rules give. Changes nothing,
+    unless `apply` is set for one named decision the operator approved."""
+    if apply and not decision_id:
+        raise EntryError("--apply needs the id of the one decision you approved")
+    snaps = provenance.load_snapshots(repo.root)
+    linked = {
+        read_frontmatter(f)[0].get("decision_ref"): f.relative_to(repo.root).as_posix()
+        for kind in ("winners", "anti-patterns")
+        for f in sorted((repo.root / kind).glob("*.md"))
+    }
+    rows: list[dict[str, Any]] = []
+    for dec_id, (path, d, body) in sorted(repo.decisions().items()):
+        if (decision_id and dec_id != decision_id) or d.get("status") != "concluded" or not d.get("results"):
+            continue
+        try:
+            results, _, prov = provenance.compute_results(d, snaps, repo.config)
+        except (provenance.ProvenanceError, stats.StatsError) as exc:
+            rows.append({"id": dec_id, "error": str(exc)})
+            continue
+        if results == d["results"]:
+            continue
+        brief = ("outcome", "confidence")
+        row: dict[str, Any] = {"id": dec_id, "was": {k: d["results"].get(k) for k in brief}}
+        early = peeking_error({**d, "results": results}, snaps, repo.config)
+        row["now"] = {"status": "abandoned", "reason": early} if early else {k: results.get(k) for k in brief}
+        if not early and prereg.recheck_target(results):
+            row["recheck"] = prereg.recheck_target(results)
+        if dec_id in linked:
+            row["blocked_by"] = linked[dec_id]
+        rows.append(row)
+        if apply:
+            if "blocked_by" in row:
+                raise EntryError(f"{row['blocked_by']} was built from this result; delete it first, then apply")
+            was = {"at": fmt_ts(now or utcnow()), "was": row["was"], "results": d["results"]}
+            d["rejudged"] = [*(d.get("rejudged") or []), was]
+            if early:  # the test stopped on a breach the current rule doesn't count, so it has no valid result
+                d.update(
+                    status="abandoned",
+                    abandon_reason="stopped early on a guardrail breach the current rule doesn't count, so these"
+                    " numbers can't give a result",
+                )
+                for key in ("results", "concluded_at"):
+                    d.pop(key, None)
+            else:
+                d.update(results=results, provenance=prov)
+            repo.save_decision(path, _ordered_decision(d), body)
+            repo.reindex()
+    if apply and not rows:
+        raise EntryError(f"{decision_id} is not a concluded decision whose result changes; nothing to apply")
+    return rows
+
+
 def log_anti_pattern(
     repo: ClientRepo,
     decision_id: str,
@@ -624,6 +712,13 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("id")
     q.add_argument("--arm", action="append", type=_parse_attach, required=True, help="ARM=SNAPSHOT_ID:ARM_REF")
 
+    q = sub.add_parser("recheck", help="the one re-check of a win with a guardrail on watch, at its pre-set sample")
+    q.add_argument("id")
+
+    q = sub.add_parser("rejudge", help="list concluded results the current rules would change; changes nothing")
+    q.add_argument("id", nargs="?")
+    q.add_argument("--apply", action="store_true", help="rewrite the one named decision, after the operator approves")
+
     q = sub.add_parser("verify", help="second-person verification of manual numbers")
     q.add_argument("id")
     q.add_argument("--by", required=True)
@@ -717,6 +812,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
             if r:
                 out["sample"] = sample_check(d, r, repo.config["thresholds"])
+            if prereg.recheck_target(r):
+                out["recheck"] = prereg.recheck_target(r)
+        elif args.cmd == "recheck":
+            r = recheck(repo, args.id, now)["results"]
+            out = {"id": args.id, **{k: r.get(k) for k in ("outcome", "confidence", "p_beat_control", "warnings")}}
+        elif args.cmd == "rejudge":
+            out = {"changed": rejudge(repo, args.id, apply=args.apply, now=now), "applied": args.apply}
         elif args.cmd == "verify":
             out = {"id": args.id, "verified_by": verify_manual(repo, args.id, args.by)["verified_by"]}
         elif args.cmd == "reseal":

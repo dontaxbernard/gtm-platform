@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from gtm import stats
+from gtm import prereg, stats
 from gtm.util import parse_ts, read_json, sha256_obj
 
 MANUAL_SOURCES = {"manual"}
+# A re-check reads every guardrail's events from its later pull: complaints and unsubscribes arrive days after a send,
+# and bounces would otherwise be read at a pull the operator timed.
+LATE_COUNTS = ("bounces", "spam_complaints", "unsubscribes")
 
 
 class ProvenanceError(ValueError):
@@ -113,16 +116,147 @@ def compute_results(
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
     """Recompute `results` exactly as `new_entry.py conclude` would."""
     counts, provenance = resolve_arm_map(decision, snapshots)
-    prereg = decision.get("prereg") or {}
+    target = prereg.recheck_target(first_results(decision, snapshots, config)) if decision.get("recheck") else None
+    sample = _at_target(counts[str(target["arm"])], int(target["at_delivered"])) if target else {}
+    late = str((decision.get("recheck") or {}).get("late_snapshot") or "")
+    if late:
+        if late not in snapshots:
+            raise ProvenanceError(f"the re-check's later pull '{late}' not found")
+        for arm_id, ref in (decision.get("arm_map") or {}).items():
+            later = arm_counts(snapshots[late][1], str(ref["arm_ref"]))
+            counts[arm_id] = {**counts[arm_id], **{k: later.get(k, 0) for k in LATE_COUNTS}}
+    plan = decision.get("prereg") or {}
     results = stats.analyze(
         counts,
-        prereg.get("arms") or [],
-        str(prereg.get("primary_metric")),
+        plan.get("arms") or [],
+        str(plan.get("primary_metric")),
         config,
         provenance=provenance,
         verified_by=decision.get("verified_by"),
+        guardrail_counts={str(target["arm"]): {**counts[str(target["arm"])], **sample}} if target else None,
     )
+    if target:
+        results.setdefault("warnings", []).append(
+            f"arm {target['arm']}'s bounces, complaints and unsubscribes up to the later pull are counted against the"
+            f" {target['at_delivered']} delivered set at conclusion, so sends past it can't lower its rates"
+        )
+    if decision.get("recheck"):
+        cap = _first_confidence(decision, snapshots, config)
+        if stats.cap_confidence(results["confidence"], cap) != results["confidence"]:
+            results["confidence"] = cap
+            results.setdefault("warnings", []).append(
+                f"confidence is capped at {cap}, what the numbers at conclusion supported, so a re-check of the"
+                " guardrail can't raise the lift's confidence"
+            )
     return results, counts, provenance
+
+
+def _at_target(reached: Mapping[str, Any], need: int) -> dict[str, int]:
+    """The winning arm's guardrail denominators fixed at the sample set at conclusion: delivered is `need`, and
+    contacted is scaled by the same share. Every event up to the later pull counts against them, so a pull taken
+    anywhere past the target, or an earlier one left out, can only raise the rates."""
+    # shortcut: the same campaign_ref is trusted to mean the same audience; it is the operator's written promise until
+    # the sending tool reports which leads each send went to.
+    delivered = int(reached.get("delivered") or 0)
+    contacted = int(reached.get("contacted") or 0) or delivered + int(reached.get("bounces") or 0)
+    return {"delivered": need, "contacted": contacted * need // delivered}
+
+
+def first_results(
+    decision: Mapping[str, Any],
+    snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
+    config: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The results a re-checked decision had at conclusion, recomputed from `recheck.first_arm_map`."""
+    first = {k: v for k, v in decision.items() if k != "recheck"}
+    first["arm_map"] = (decision.get("recheck") or {}).get("first_arm_map")
+    return compute_results(first, snapshots, config)[0]
+
+
+def _first_confidence(
+    decision: Mapping[str, Any],
+    snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
+    config: Mapping[str, Any] | None,
+) -> str:
+    """The confidence the numbers at conclusion supported with the watch set aside: the most a re-check may give."""
+    first = {k: v for k, v in decision.items() if k != "recheck"}
+    first["arm_map"] = decision["recheck"]["first_arm_map"]
+    counts, provenance = resolve_arm_map(first, snapshots)
+    plan = decision.get("prereg") or {}
+    args = (plan.get("arms") or [], str(plan.get("primary_metric")), config)
+    won = stats.analyze(counts, *args, provenance=provenance, verified_by=first.get("verified_by"))["lift"]["arm"]
+    counts[won] = {**counts[won], **{num: 0 for _, num, _, _ in stats.GUARDRAILS}}
+    return str(stats.analyze(counts, *args, provenance=provenance, verified_by=first.get("verified_by"))["confidence"])
+
+
+def recheck_arm_map(
+    decision: Mapping[str, Any],
+    first_arm_map: Mapping[str, Any],
+    snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
+    target: Mapping[str, Any],
+) -> tuple[dict[str, Any], str]:
+    """The numbers a re-check must use, picked by rule: (the arm map at the first pull of the same campaign, after
+    conclusion, where the winning arm reached `target`; the first pull at least `prereg.RECHECK_SETTLE_DAYS` later,
+    for the bounces, complaints and unsubscribes, which arrive later). `compute_results` counts those against the
+    target, so pulling later can't dilute a rate, and a first pull too far past it spends the re-check. A pull of this
+    campaign that fails its seal is refused, not skipped. Raises ProvenanceError."""
+    ids = {str((ref or {}).get("snapshot")) for ref in first_arm_map.values()}
+    if len(ids) != 1 or next(iter(ids)) not in snapshots:
+        # shortcut: arms read from different snapshots can't be re-checked; upgrade if a test ever splits them.
+        raise ProvenanceError("a re-check needs every arm's numbers at conclusion in one snapshot that still exists")
+    first = snapshots[next(iter(ids))][1]
+    after = max(parse_ts(str(first["pulled_at"])), parse_ts(str(decision.get("concluded_at") or first["pulled_at"])))
+    later = sorted(
+        (
+            snap
+            for _, snap in snapshots.values()
+            if snap.get("campaign_ref") == first.get("campaign_ref")
+            and snap.get("channel") == first.get("channel")
+            and parse_ts(str(snap["pulled_at"])) > after
+        ),
+        key=lambda snap: parse_ts(str(snap["pulled_at"])),
+    )
+    broken = [str(snap["id"]) for snap in later if verify_snapshot(snap)]
+    if broken:
+        raise ProvenanceError(
+            f"{', '.join(broken)}, pulled from this campaign after conclusion, fails its seal check (edited after it"
+            " was stored), so the re-check can't tell which numbers are real. Restore it from git"
+        )
+    arm, need = str(target["arm"]), int(target["at_delivered"])
+    arm_ref = str(first_arm_map[arm]["arm_ref"])
+    reached = next((snap for snap in later if int(arm_counts(snap, arm_ref).get("delivered") or 0) >= need), None)
+    if reached is None:
+        got = int(arm_counts(later[-1] if later else first, arm_ref).get("delivered") or 0)
+        raise ProvenanceError(f"arm {arm} has {got} delivered; the re-check waits for {need}, set at conclusion")
+    got = int(arm_counts(reached, arm_ref).get("delivered") or 0)
+    if got > need * (1 + prereg.RECHECK_OVERSHOOT):
+        raise ProvenanceError(
+            f"the first pull past the target, {reached['id']}, has arm {arm} at {got} delivered, more than"
+            f" {prereg.RECHECK_OVERSHOOT:.0%} past {need}, so the re-check can't be taken at its set sample. It is"
+            " spent: the win stays at low"
+        )
+    settle = parse_ts(str(reached["pulled_at"])) + timedelta(days=prereg.RECHECK_SETTLE_DAYS)
+    late = next((snap for snap in later if parse_ts(str(snap["pulled_at"])) >= settle), None)
+    if late is None:
+        raise ProvenanceError(
+            f"arm {arm} reached {need} delivered in the numbers pulled {reached['pulled_at']}; complaints arrive"
+            f" late, so the re-check also needs a pull from {settle.strftime('%Y-%m-%dT%H:%MZ')} on"
+        )
+    for arm_id, ref in sorted(first_arm_map.items()):
+        steps = ((first, reached, None), (reached, late, LATE_COUNTS))
+        for older, newer, keys in steps:
+            old, new = arm_counts(older, str(ref["arm_ref"])), arm_counts(newer, str(ref["arm_ref"]))
+            lower = [k for k, v in old.items() if (keys is None or k in keys) and int(new.get(k) or 0) < int(v or 0)]
+            if lower:
+                raise ProvenanceError(
+                    f"arm {arm_id}: {', '.join(lower)} went down in {newer['id']}, so those numbers don't continue"
+                    " the test"
+                )
+    arm_map = {
+        arm_id: {"snapshot": str(reached["id"]), "arm_ref": str(ref["arm_ref"])}
+        for arm_id, ref in first_arm_map.items()
+    }
+    return arm_map, str(late["id"])
 
 
 def verify_results(
@@ -144,7 +278,10 @@ def verify_results(
         errors.append(f"provenance field is {decision.get('provenance')!r} but snapshots imply {provenance!r}")
     if decision.get("results") != expected:
         diffs = _diff(decision.get("results"), expected)
-        errors.append("results do not match a recomputation from snapshots (hand-edited?): " + ", ".join(diffs[:5]))
+        errors.append(
+            "results do not match a recomputation from snapshots (hand-edited, or concluded under an older rule:"
+            " `new_entry.py rejudge` lists those): " + ", ".join(diffs[:5])
+        )
     if provenance == "manual" and decision.get("verified_by") and decision.get("verified_by") == decision.get("owner"):
         errors.append("verified_by must be a different person than the owner")
     return errors

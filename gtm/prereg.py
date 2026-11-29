@@ -358,3 +358,23 @@ def early_conclusion_error(blockers: list[str], breach: bool, outcome: str | Non
     if outcome != "loss":
         return "early conclusion on a guardrail breach is only allowed as a loss (outcome is " + repr(outcome) + ")"
     return None
+
+
+# Complaints and unsubscribes arrive days after a send, so a re-check waits this long after its target is reached.
+# shortcut: one fixed wait for every sending tool; make it a config key if a tool reports complaints later.
+RECHECK_SETTLE_DAYS = 7
+# The first pull past a re-check's target may be at most this far past it; later, the re-check is spent.
+# shortcut: one fixed margin; widen it only if honest pulls keep landing just past it.
+RECHECK_OVERSHOOT = 0.1
+
+
+def recheck_target(results: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A win with a guardrail on watch gets one re-check, when the winning arm reaches twice its delivered at
+    conclusion. Fixed here, before any new numbers are seen, so the re-check can't wait for a lucky dip."""
+    arm = str((results.get("lift") or {}).get("arm"))
+    row = (results.get("per_arm") or {}).get(arm) or {}
+    if results.get("outcome") != "win" or not row.get("guardrail_watch"):
+        return None
+    # shortcut: twice the sample, then "under the limit", is the bar the owner chose on 2026-11-28 (a truly 2x-spammy
+    # arm clears about 1 time in 4); revisit it with the recorded re-check results after about 20 of them.
+    return {"arm": arm, "at_delivered": 2 * int(row.get("delivered") or 0)}

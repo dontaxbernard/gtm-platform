@@ -256,19 +256,49 @@ def _check_decision(
 
 
 def _check_peeking(ctx: _Ctx, path: Path, d: dict[str, Any], snaps: dict[str, tuple[Path, dict[str, Any]]]) -> None:
+    err = peeking_error(d, snaps, ctx.config)
+    if err:
+        ctx.add(path, "peeking", f"concluded too early: {err}")
+    if d.get("recheck"):
+        ctx.add_all(path, "recheck", recheck_errors(d, snaps, ctx.config))
+
+
+def peeking_error(
+    d: Mapping[str, Any], snaps: Mapping[str, tuple[Path, Mapping[str, Any]]], config: Mapping[str, Any] | None
+) -> str | None:
+    """Why a concluded decision's results break the peeking rules, or None."""
     counts, _ = provenance.resolve_arm_map(d, snaps)
     if d.get("concluded_at"):
         at = parse_ts(d["concluded_at"])
     elif not d.get("ended"):
-        return  # reported separately ("concluded decision must set 'ended'")
+        return None  # reported separately ("concluded decision must set 'ended'")
     else:
         ended = parse_date(d["ended"])
         at = parse_ts(f"{ended.isoformat()}T23:59:59Z")
     pulled_at = provenance.earliest_pull(d, snaps)
-    blockers, breach = prereg.conclude_blockers(d, counts, at, ctx.config, pulled_at)
-    err = prereg.early_conclusion_error(blockers, breach, (d.get("results") or {}).get("outcome"))
-    if err:
-        ctx.add(path, "peeking", f"concluded too early: {err}")
+    blockers, breach = prereg.conclude_blockers(d, counts, at, config, pulled_at)
+    return prereg.early_conclusion_error(blockers, breach, (d.get("results") or {}).get("outcome"))
+
+
+def recheck_errors(
+    d: Mapping[str, Any], snaps: Mapping[str, tuple[Path, Mapping[str, Any]]], config: Mapping[str, Any] | None
+) -> list[str]:
+    """A re-check must start from a watched win and use the pulls the rule picks, never ones chosen by hand."""
+    # Runs only once results verify, and they can't verify unless the first numbers recompute too.
+    target = prereg.recheck_target(provenance.first_results(d, snaps, config))
+    if target is None:
+        return ["re-checked, but the first result was not a win with a guardrail on watch"]
+    try:
+        expected, late = provenance.recheck_arm_map(d, d["recheck"]["first_arm_map"], snaps, target)
+    except provenance.ProvenanceError as exc:
+        return [f"re-checked on numbers the rule doesn't allow: {exc}"]
+    if d.get("arm_map") != expected or d["recheck"].get("late_snapshot") != late:
+        snap = next(iter(expected.values()))["snapshot"]
+        return [
+            f"a re-check must use {snap} (the first pull with arm {target['arm']} at {target['at_delivered']}"
+            f" delivered) and {late} (the first pull {prereg.RECHECK_SETTLE_DAYS} days after it)"
+        ]
+    return []
 
 
 def _decision_for(ctx: _Ctx, path: Path, ref: Any, decisions: dict[str, dict[str, Any]]) -> dict[str, Any] | None:

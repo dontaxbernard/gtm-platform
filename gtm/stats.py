@@ -272,11 +272,13 @@ def analyze(
     *,
     provenance: str = "api",
     verified_by: str | None = None,
+    guardrail_counts: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute the full `results` block for a decision.
 
     `counts` maps arm id -> snapshot arm counts. `arms` is the pre-registered
-    list of `{id, role}` with exactly one control.
+    list of `{id, role}` with exactly one control. `guardrail_counts` replaces an
+    arm's counts for its guardrails only (a re-check fixes their sample).
     """
     cfg = dict(DEFAULT_CONFIG)
     if config:
@@ -330,7 +332,7 @@ def analyze(
 
     per_arm: dict[str, Any] = {}
     for arm in arm_ids:
-        c = counts[arm]
+        c = (guardrail_counts or {}).get(arm, counts[arm])
         breaches = guardrail_breaches(c, th)
         entry: dict[str, Any] = {
             "role": "control" if arm == control else "treatment",

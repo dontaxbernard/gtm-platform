@@ -22,7 +22,7 @@ Open rates are never a success metric.
 
 ## Guardrails (any breach makes the arm a loss)
 
-A breach is a rate clearly over its limit: if the true rate were exactly the limit, a count this high would happen 5% of the time or less. Over the limit but not clearly is `guardrail_watch`: not a loss, and a win on it is capped at `low` confidence. See the measurement standard.
+A breach is a rate clearly over its limit: if the true rate were exactly the limit, a count this high would happen 5% of the time or less. Over the limit but not clearly is `guardrail_watch`: not a loss, and a win on it is capped at `low` confidence until its one re-check (`new_entry.py recheck`: rates worked out against twice the winning arm's delivered at conclusion, with bounces, complaints and unsubscribes read 7 days after it gets there). See the measurement standard.
 
 | Rate | Definition | Default limit |
 |---|---|---|
