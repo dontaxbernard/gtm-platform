@@ -500,11 +500,32 @@ def test_key_question_clears_half_a_pasted_line(env: dict[str, str]) -> None:
     assert code == 0 and keychain(env)["gtm-sending-acme"] == INST_KEY, out  # not glued onto the key
 
 
+BLOCK_TERMIOS = """import os, sys
+class _NoTermios:  # termios is built into some Pythons, so a fake termios.py can't hide it; a finder can
+    def find_spec(self, name, path=None, target=None):
+        if name != "termios":
+            return None
+        count = os.environ["BLOCK_TERMIOS_COUNT"]
+        calls = int(open(count).read()) if os.path.exists(count) else 0
+        open(count, "w").write(str(calls + 1))
+        if calls < int(os.environ["BLOCK_TERMIOS_AFTER"]):
+            return None
+        raise ImportError("no terminal control here")
+sys.meta_path.insert(0, _NoTermios())
+"""
+
+
+def _broken_drain(env: dict[str, str], tmp_path: Path, after: int = 0) -> dict[str, str]:
+    """Every python3 gtm runs can't import termios, after the first `after` imports, so the drain fails."""
+    site = tmp_path / "no-termios"
+    site.mkdir(exist_ok=True)
+    (site / "sitecustomize.py").write_text(BLOCK_TERMIOS)
+    return {**env, "PYTHONPATH": str(site), "BLOCK_TERMIOS_COUNT": str(tmp_path / "termios-imports"),
+            "BLOCK_TERMIOS_AFTER": str(after)}
+
+
 def test_key_question_is_skipped_when_pasted_input_cannot_be_cleared(env: dict[str, str], tmp_path: Path) -> None:
-    broken = tmp_path / "broken-termios"
-    broken.mkdir()
-    (broken / "termios.py").write_text("raise ImportError('no terminal control here')\n")
-    e = {**env, "PYTHONPATH": str(broken)}
+    e = _broken_drain(env, tmp_path)
     code, out = gtm_tty(e, "onboard", "acme", "--yes", "--domain", "acme.test", "--no-interview",
                         pasted_ahead=PASTED, answer=f"{INST_KEY}\n")
     assert code == 0 and "key question was skipped and nothing was saved" in out and "input hidden" not in out
@@ -527,22 +548,12 @@ def test_plain_questions_ignore_lines_pasted_before_them(env: dict[str, str]) ->
 
 
 def test_plain_question_stops_when_pasted_input_cannot_be_cleared(env: dict[str, str], tmp_path: Path) -> None:
-    broken = tmp_path / "broken-termios"
-    broken.mkdir()
-    (broken / "termios.py").write_text("raise ImportError('no terminal control here')\n")
-    code, out = gtm_tty({**env, "PYTHONPATH": str(broken)}, *QUIET_ONBOARD, pasted_ahead=PASTED, answer="Acme Corp\n",
+    code, out = gtm_tty(_broken_drain(env, tmp_path), *QUIET_ONBOARD, pasted_ahead=PASTED, answer="Acme Corp\n",
                         prompt=b"Company name")
     assert code != 0 and "this question was not asked" in out and "Company name" not in out
     assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists() and "gtm-sending-acme" not in keychain(env)
     reg = review_dir(env) / "registry" / "clients.json"
     assert not reg.exists() or "acme" not in reg.read_text()
-
-
-def _broken_drain(env: dict[str, str], tmp_path: Path) -> dict[str, str]:
-    broken = tmp_path / "broken-termios"
-    broken.mkdir(exist_ok=True)
-    (broken / "termios.py").write_text("raise ImportError('no terminal control here')\n")
-    return {**env, "PYTHONPATH": str(broken)}
 
 
 def test_yes_no_question_stops_when_pasted_input_cannot_be_cleared(env: dict[str, str], tmp_path: Path) -> None:
@@ -556,25 +567,9 @@ def test_yes_no_question_stops_when_pasted_input_cannot_be_cleared(env: dict[str
     assert not reg.exists() or "acme" not in reg.read_text()
 
 
-DRAIN_ONCE = """import importlib, os, sys
-count = os.environ["DRAIN_COUNT_FILE"]
-calls = int(open(count).read()) if os.path.exists(count) else 0
-open(count, "w").write(str(calls + 1))
-if calls >= 1:
-    raise ImportError("no terminal control here")
-here = os.path.dirname(os.path.abspath(__file__))
-sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != here]
-del sys.modules["termios"]
-sys.modules["termios"] = importlib.import_module("termios")
-"""
-
-
 def test_question_after_the_key_says_the_key_was_kept(env: dict[str, str], tmp_path: Path) -> None:
     # The key question clears pasted input and saves the key; the next question then can't. Say what was kept.
-    stub = tmp_path / "drain-once"
-    stub.mkdir()
-    (stub / "termios.py").write_text(DRAIN_ONCE)
-    e = {**env, "PYTHONPATH": str(stub), "DRAIN_COUNT_FILE": str(tmp_path / "drain-calls")}
+    e = _broken_drain(env, tmp_path, after=1)
     args = ("onboard", "acme", "--name", "Acme", "--domain", "acme.test", "--alias", "Acme", "--share-lessons",
             "--no-interview")
     code, out = gtm_tty(e, *args, pasted_ahead="", answer=f"{INST_KEY}\n")
