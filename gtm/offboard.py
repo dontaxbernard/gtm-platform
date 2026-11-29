@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from gtm import anonymize, claude_history, leaks, promotion, registry, release
+from gtm import anonymize, breakdown, claude_history, leaks, promotion, registry, release
 from gtm.bootstrap import BootstrapError, commit_all, git, is_repo
 from gtm.config import load_config
 from gtm.connectors import sending
@@ -343,6 +343,46 @@ LIVE_SESSIONS_TEXT = (
 )
 
 
+def gtm_roots(
+    review: Path, client_id: str, *, workspace: Path | None, plugin_data: Path | None,
+    review_session: Path | None, gtm_home: Path | None,
+) -> list[Path | None]:
+    """Every folder of gtm's that offboarding empties or keeps: the breakdown must go in none of them."""
+    return [review, workspace, plugin_data, review_session, gtm_home, sending.capture_root(client_id).parents[1]]
+
+
+def first_breakdown(
+    review: Path,
+    client_id: str,
+    plan: dict[str, Any],
+    path: Path,
+    *,
+    workspace: Path | None,
+    plugin_data: Path | None,
+    review_session: Path | None,
+    gtm_home: Path | None,
+    today: date,
+) -> tuple[Path, dict[str, Any]]:
+    """The company's breakdown, made before anything is deleted (the key included), outside gtm's folders."""
+    roots = gtm_roots(review, client_id, workspace=workspace, plugin_data=plugin_data,
+                      review_session=review_session, gtm_home=gtm_home)
+    try:
+        path = breakdown.check_path(path, roots=roots)
+    except breakdown.BreakdownError as exc:
+        raise OffboardError(str(exc)) from None
+    held = breakdown.inventory(
+        review=review,
+        client_id=client_id,
+        display_name=str(plan["display_name"]),
+        ref=plan["client_ref"],
+        workspace=workspace,
+        secret_ref=plan["secret_ref"],
+        rerun=plan["status"] == "inactive",
+    )
+    breakdown.write(path, held, today.isoformat())
+    return path, held
+
+
 def offboard_company(
     review: Path,
     client_id: str,
@@ -350,8 +390,10 @@ def offboard_company(
     workspace: Path | None = None,
     key_status: str = "not-applicable",
     key_backend: str = "",
+    breakdown_path: Path | None = None,
     plugin_data: Path | None = None,
     review_session: Path | None = None,
+    gtm_home: Path | None = None,
     today: date | None = None,
 ) -> dict[str, Any]:
     """Withdraw every piece of the company's evidence, delete local copies, deactivate it, and return a receipt.
@@ -371,6 +413,12 @@ def offboard_company(
     shared = review / "shared"
     if not (shared / "config" / "gtm.json").is_file():
         raise OffboardError(f"no shared brain at {shared}")
+    held = None
+    if breakdown_path is not None:
+        breakdown_path, held = first_breakdown(
+            review, client_id, plan, breakdown_path, workspace=workspace, plugin_data=plugin_data,
+            review_session=review_session, gtm_home=gtm_home, today=today,
+        )
     # Changes a previous run made but didn't release (it stopped at the commit or tag step).
     left_over = is_repo(shared) and bool(git(shared, "status", "--porcelain"))
     mode = "withdrawn"
@@ -475,14 +523,23 @@ def offboard_company(
         "key_backend": key_backend,
         "registry_status": "inactive",
     }
+    if breakdown_path is not None:
+        receipt["breakdown_path"] = breakdown_path.as_posix()
     receipt_path = review / "offboarding" / f"{today.isoformat()}-{client_id}.md"
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     receipt_path.write_text(render_receipt(receipt), encoding="utf-8")
     receipt["receipt_path"] = receipt_path.as_posix()
+    if held is not None and breakdown_path is not None:
+        left = _history_left(receipt)
+        breakdown.write(breakdown_path, held, today.isoformat(), receipt, left, complete(receipt) and not left)
     if is_repo(review):
         commit_all(review, f"offboard: {client_id}")
     return receipt
 
+
+BREAKDOWN_NOTE = (
+    "send it to them, then delete it: gtm keeps no copy, so this file is the last of their data on this computer"
+)
 
 KEY_STATUS_TEXT = {
     "removed": "deleted from your keychain",
@@ -664,6 +721,11 @@ def render_receipt(r: dict[str, Any]) -> str:
         f"- Claude Code history: {_history_text(r)}",
         f"- Weekly review workspace: {_review_text(r)}",
         *(
+            [f"- Data breakdown for the company: {r['breakdown_path']} ({BREAKDOWN_NOTE})"]
+            if r.get("breakdown_path")
+            else []
+        ),
+        *(
             [
                 f"- Unaccepted weekly review: {', '.join(r['review_branches_deleted'])} deleted, because it was "
                 "prepared while the company was still in; run gtm review --fresh"
@@ -688,18 +750,32 @@ def render_receipt(r: dict[str, Any]) -> str:
 
 def company_main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="offboard_company.py", description="Offboard a company you are leaving.")
-    ap.add_argument("action", choices=("plan", "run", "record-key"))
+    ap.add_argument("action", choices=("plan", "breakdown", "run", "record-key"))
     ap.add_argument("--review", type=Path, required=True, help="your gtm-review workspace")
     ap.add_argument("--client-id", required=True)
     ap.add_argument("--workspace", type=Path, help="the company's local workspace, deleted on run")
     ap.add_argument("--key-status", choices=sorted(KEY_STATUS_TEXT), default="not-applicable")
     ap.add_argument("--key-backend", default="", help="where the keychain key lived (macos or secret-service)")
+    ap.add_argument("--breakdown", type=Path, help="write the company's data breakdown here (outside gtm's folders)")
     ap.add_argument("--plugin-data", type=Path)
     ap.add_argument("--review-session", type=Path, help="the weekly review's workspace (gtm review)")
+    ap.add_argument("--gtm-home", type=Path, help="gtm's home folder (the breakdown may not go inside it)")
     args = ap.parse_args(argv)
     try:
         if args.action == "plan":
             print(json.dumps(plan_company(args.review, args.client_id, args.workspace, args.review_session), indent=2))
+            return 0
+        if args.action == "breakdown":
+            # Before the key or anything else is deleted; `run` then completes it.
+            if args.breakdown is None:
+                raise OffboardError("breakdown needs --breakdown FILE")
+            plan = plan_company(args.review, args.client_id, args.workspace, args.review_session)
+            path, _ = first_breakdown(
+                args.review, args.client_id, plan, args.breakdown, workspace=args.workspace,
+                plugin_data=args.plugin_data, review_session=args.review_session, gtm_home=args.gtm_home,
+                today=utcnow().date(),
+            )
+            print(f"The company's data breakdown is at {path}")
             return 0
         if args.action == "record-key":
             # Called right after the keychain item is deleted, so a run that fails later still knows.
@@ -711,12 +787,16 @@ def company_main(argv: Sequence[str] | None = None) -> int:
             workspace=args.workspace,
             key_status=args.key_status,
             key_backend=args.key_backend,
+            breakdown_path=args.breakdown,
             plugin_data=args.plugin_data,
             review_session=args.review_session,
+            gtm_home=args.gtm_home,
         )
     except (OffboardError, registry.RegistryError, BootstrapError, release.ReleaseError, OSError) as exc:
         print(f"offboard: {exc}", file=sys.stderr)
         return 2
     print(render_receipt(receipt), end="")
     print(f"\nReceipt saved to {receipt['receipt_path']}")
+    if receipt.get("breakdown_path"):
+        print(f"The company's data breakdown is at {receipt['breakdown_path']} ({BREAKDOWN_NOTE})")
     return 0 if complete(receipt) else 3

@@ -107,7 +107,7 @@ def _captures_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 
     common = importlib.import_module("common")
 
-    root = tmp_path / "captures"
+    root = tmp_path / "captures" / "pulls"  # like ~/.config/gtm/pulls
     monkeypatch.setattr(sending, "capture_root", lambda cid: root / cid)
     monkeypatch.setattr(common, "capture_root", lambda cid: str(root / cid))
     yield

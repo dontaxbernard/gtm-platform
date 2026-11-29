@@ -82,6 +82,7 @@ connect options: --header NAME (default Authorization)  --scheme WORD|none (defa
                  --read-tool NAME (repeatable: runs without asking; list only tools that never change anything)
                  --metrics-tool NAME (repeatable: a campaign-report tool; also counts as a read tool)
 offboard options: --yes  --key-deleted (you deleted a key kept in 1Password, Vault or your shell)
+                 --breakdown FILE (where to write the company's data breakdown; default ~/Downloads)
                  Offboarding is final: every lesson and key copy goes; onboarding again starts clean
 leads options:   --column NAME (the email column's header; found automatically if left out)
                  --offline (format only: no DNS lookups)  --json
@@ -636,17 +637,25 @@ cmd_sync() {
 # offboard
 # --------------------------------------------------------------------------- #
 cmd_offboard() {
-  local id="" yes="" key_deleted=""
+  local id="" yes="" key_deleted="" breakdown=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --key-deleted) key_deleted=1; shift ;;
+      --breakdown) [[ $# -ge 2 ]] || die "--breakdown needs a file path"; breakdown="$2"; shift 2 ;;
       --keep-lessons) die "--keep-lessons was removed: offboarding always withdraws everything the company contributed" ;;
       --yes|-y) yes=1; shift ;;
       -*) die "unknown option $1 (see gtm help)" ;;
-      *) [[ -z "$id" ]] || die "usage: gtm offboard <company-id> [--yes] [--key-deleted]"; id="$1"; shift ;;
+      *) [[ -z "$id" ]] || die "usage: gtm offboard <company-id> [--yes] [--key-deleted] [--breakdown FILE]"; id="$1"; shift ;;
     esac
   done
-  [[ -n "$id" ]] || die "usage: gtm offboard <company-id> [--yes] [--key-deleted]"
+  [[ -n "$id" ]] || die "usage: gtm offboard <company-id> [--yes] [--key-deleted] [--breakdown FILE]"
+  if [[ -z "$breakdown" ]]; then
+    local downloads="$HOME/Downloads"; [[ -d "$downloads" ]] || downloads="$HOME"
+    breakdown="$downloads/$id-data-breakdown-$(date -u +%Y-%m-%d).md"
+    # Never overwrite an earlier one (a rerun after NOT COMPLETE): number the new file instead.
+    local n=2 base="${breakdown%.md}"
+    while [[ -e "$breakdown" ]]; do breakdown="$base-$n.md"; n=$((n + 1)); done
+  fi
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
   local dir plan; dir="$(client_dir "$id")"
@@ -676,6 +685,7 @@ cmd_offboard() {
       *) printf '  - ask you to delete its key at %s (the receipt says NOT COMPLETE until you run it again with --key-deleted)\n' "$secret_ref" ;;
     esac
     [[ ! -d "$dir" ]] || printf '  - delete your local copy of its workspace (%s)\n' "$dir"
+    printf '  - first write a breakdown of the company'"'"'s data for you to send them: %s (delete it once sent; gtm keeps no copy)\n' "$breakdown"
     printf '  - mark it inactive in your registry (its names stay blocked from the shared brain)\n'
     printf '  - delete Claude Code'"'"'s history of that workspace (transcripts, file backups, typed prompts, settings entry)\n'
     printf 'The company keeps its own workspace repository.\n\n'
@@ -688,6 +698,11 @@ cmd_offboard() {
     local typed; typed="$(ask "Type the company id ($id) to confirm:" "")"
     [[ "$typed" == "$id" ]] || die "not confirmed; nothing was changed"
   fi
+
+  # The breakdown comes first, before the key or anything else is deleted (and a bad path stops here).
+  python3 "$SCRIPTS/offboard_company.py" breakdown --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" \
+    --breakdown "$breakdown" --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session" \
+    --gtm-home "$GTM_HOME" >/dev/null || die "could not write the data breakdown; nothing was deleted"
 
   local key_status="not-applicable"
   case "$secret_ref" in
@@ -707,7 +722,7 @@ cmd_offboard() {
   esac
   local -a run=(run --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --key-status "$key_status"
                 --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session"
-                --key-backend "$(keychain_backend)")
+                --key-backend "$(keychain_backend)" --breakdown "$breakdown" --gtm-home "$GTM_HOME")
   local rc=0
   python3 "$SCRIPTS/offboard_company.py" "${run[@]}" || rc=$?
   [[ "$rc" != 3 ]] || die "offboarding is NOT complete: follow Action needed at the top of the receipt above, then run gtm offboard $id again"

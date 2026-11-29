@@ -67,6 +67,7 @@ gtm offboard acme
 
 Quit every Claude Code session first: offboarding refuses to start while one is running inside the company's workspace. It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
 
+0. first writes a breakdown of the company's data for you to send them (to `~/Downloads` unless you pass `--breakdown FILE`; gtm keeps no copy, so delete it once you've sent it);
 1. withdraws every lesson and piece of evidence that came from the company from your shared brain, always, and deletes any weekly review you haven't accepted yet (redo it with `gtm review --fresh`);
 2. deletes the company's sending-tool key from your keychain, including a copy you saved by hand (if it can't, the receipt says NOT COMPLETE and tells you how);
 3. deletes your local copy of the company's workspace, the plugin's session state and audit-log lines for it, and Claude Code's history of that workspace (transcripts, file backups, typed prompts and its settings entry);
