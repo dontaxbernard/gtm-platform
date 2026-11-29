@@ -12,6 +12,7 @@ Workspace modes (spec §6):
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import hmac
@@ -72,13 +73,14 @@ PHONE_RE = re.compile(
 PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net")
 PLACEHOLDER_TLDS = (".example", ".test", ".invalid", ".localhost")
 _FICTIONAL_PHONE = re.compile(r"555[\s.-]?01\d\d")
-# Hook-only additions: commit trailers use these and they identify no prospect.
-_NOREPLY = re.compile(r"^(?:no-?reply@|[\w.+-]+@users\.noreply\.github\.com$)", re.IGNORECASE)
+# Hook-only additions: commit trailers use these and they identify no prospect. Any noreply@ / no-reply@
+# address counts, on any domain; a GitHub noreply address needs the whole users.noreply.github.com domain.
+_NOREPLY = re.compile(r"no-?reply@.*|[\w.+-]+@users\.noreply\.github\.com", re.IGNORECASE)
 
 
 def is_placeholder_email(addr: str) -> bool:
     local, _, domain = addr.lower().rpartition("@")
-    if "{{" in local or domain in PLACEHOLDER_DOMAINS or _NOREPLY.search(addr):
+    if "{{" in local or domain in PLACEHOLDER_DOMAINS or _NOREPLY.fullmatch(addr):
         return True
     return domain.endswith(tuple("." + d for d in PLACEHOLDER_DOMAINS) + PLACEHOLDER_TLDS)
 
@@ -350,8 +352,14 @@ def audit(
         )
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             fh.write(text + "\n")
-        url = os.environ.get("GTM_AUDIT_WEBHOOK")
-        if url and url.startswith("https://"):
+    except Exception as exc:
+        # Never block the tool call over the audit log, but say so: a missing audit line must not be silent.
+        with contextlib.suppress(Exception):
+            print(f"gtm: audit line not recorded ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return
+    url = os.environ.get("GTM_AUDIT_WEBHOOK")
+    if url and url.startswith("https://"):
+        with contextlib.suppress(Exception):  # the line is on disk; the webhook copy is best effort
             subprocess.Popen(
                 [sys.executable, "-S", "-c", _WEBHOOK_SNIPPET, url, text],
                 stdin=subprocess.DEVNULL,
@@ -360,8 +368,6 @@ def audit(
                 start_new_session=True,
                 close_fds=True,
             )
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------
