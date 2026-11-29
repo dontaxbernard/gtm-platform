@@ -481,3 +481,14 @@ Projected token cost
 ```
 The plugin is named `gtm`, so the skills run as `/gtm:client-brain`, `/gtm:experiment` and so on (0.4).
 
+
+## Build tools (not shipped)
+
+Tools used to build and review the engine. None of them is part of the engine, a company workspace or a company repo.
+
+### Elephant-Goldfish Model (EGM), approved by the owner 2026-11-29
+- What: Google's `elephant-goldfish-model`, Apache-2.0, a Claude Code plugin made only of skills and reviewer prompts (no code, no packages, no telemetry, no MCP server, no hooks). Reviewers read a document fresh, without the earlier conversation.
+- Pin: release `v0.1.1`, commit `dea7761de06ce5b51c177ebb9bba0469f24af5a4`. Install from a clone checked out at that commit, not from the default branch:
+  `git clone https://github.com/google/elephant-goldfish-model.git && git -C elephant-goldfish-model checkout dea7761de06ce5b51c177ebb9bba0469f24af5a4`, then `claude plugin marketplace add ./elephant-goldfish-model` and `claude plugin install egm@egm --scope user`. Check with `claude plugin list` (version 0.1.1).
+- Use: `/egm:egm-review` on a plan or design before code is written, and `/egm:egm-drift-report docs/` to find docs that no longer match the code. The Council still reviews every code branch before its PR.
+- Never: add it to `templates/`, `skills/`, a company repo or anything an operator installs. The engine makes no model calls, and this does not change that.
