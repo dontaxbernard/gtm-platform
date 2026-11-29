@@ -34,7 +34,7 @@ The GTM Brain is your personal toolkit. You take it from company to company: eac
    ```
    gtm onboard acme --github acme-inc
    ```
-   It asks for the company's name, web domains, whether lesson sharing is allowed (default no), the key (typed hidden) and the MCP address. Then it saves the key in your keychain, creates the workspace, connects the sending tool with the default header, registers the company, creates the private repo `acme-inc/gtm-client-acme` and pushes it (after you confirm), and offers the 10-minute setup interview. Leave out `--github` to keep the workspace local for now.
+   It asks for the company's name, web domains, whether lesson sharing is allowed (default no), the key (typed hidden) and the MCP address. Then it saves the key in your keychain (save keys only through `gtm onboard` or `gtm key`: gtm doesn't use a key you add in Keychain Access yourself, because offboarding could not delete it), creates the workspace, connects the sending tool with the default header, registers the company, creates the private repo `acme-inc/gtm-client-acme` and pushes it (after you confirm), and offers the 10-minute setup interview. Leave out `--github` to keep the workspace local for now.
 
    If the tool expects the key differently, reconnect it with the header name and the word before the key (`--scheme`), or `none` for the key on its own, for example `gtm connect acme https://mcp.example.com/mcp --header X-Api-Key --scheme none`.
 

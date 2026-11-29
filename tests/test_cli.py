@@ -619,6 +619,47 @@ def test_sync(env: dict[str, str], tmp_path: Path) -> None:
     assert "usage" in gtm(env, "sync", "acme", "--bogus").stderr
 
 
+HAND_MADE = "gtm-sending-key@donta"  # what Keychain Access or `security add-generic-password -s` saves: the Mac user's account
+
+
+def _hand_made_setup(env: dict[str, str], tmp_path: Path) -> dict[str, str]:
+    store = Path(env["FAKE_KEYCHAIN"])
+    store.mkdir(parents=True, exist_ok=True)
+    (store / HAND_MADE).write_text(SECRET)
+    assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", "--no-interview",
+               "--secret-ref", "keychain:gtm-sending-key").returncode == 0
+    return {**env, "FAKE_SECURITY_LOG": str(tmp_path / "security-calls")}
+
+
+def test_key_saved_by_hand_is_named_but_never_used(env: dict[str, str], tmp_path: Path) -> None:
+    # Found by the first live trial run: the key was saved under the Mac user's name, and gtm said only "no keychain item".
+    e = _hand_made_setup(env, tmp_path)
+    proc = gtm(e, "start", "acme")
+    assert proc.returncode != 0 and "saved by you, not by gtm" in proc.stderr and "gtm key <company-id>" in proc.stderr
+    assert SECRET not in proc.stdout + proc.stderr and not Path(env["HOME"]).parent.joinpath("claude-env.json").exists()
+    calls = Path(e["FAKE_SECURITY_LOG"]).read_text().splitlines()
+    assert all("-w" not in c.split() for c in calls if "-a gtm" not in c)  # the hand-made item is never read
+    assert set(keychain(env)) - {"gtm-ref-salt"} == {HAND_MADE}  # nothing copied, renamed or deleted
+
+
+def test_hand_made_key_is_not_mistaken_when_the_keychain_refuses(env: dict[str, str], tmp_path: Path) -> None:
+    e = _hand_made_setup(env, tmp_path)
+    assert gtm(e, "key", "acme", stdin=f"{INST_KEY}\n").returncode == 0  # gtm's own item exists too
+    proc = gtm({**e, "FAKE_SECURITY_FAIL": "51"}, "start", "acme")  # the user clicked Deny on gtm's own item
+    assert proc.returncode != 0 and "no keychain item 'gtm-sending-key'" in proc.stderr
+    assert "saved by you" not in proc.stderr
+
+
+def test_key_remove_names_a_key_saved_by_hand_and_leaves_it(env: dict[str, str], tmp_path: Path) -> None:
+    e = _hand_made_setup(env, tmp_path)
+    proc = gtm(e, "key", "acme", "--remove")
+    assert proc.returncode == 0 and "saved by you, not by gtm, so gtm left it" in proc.stderr
+    assert "no keychain item" not in proc.stderr and keychain(env)[HAND_MADE] == SECRET
+    assert gtm(e, "key", "acme", stdin=f"{INST_KEY}\n").returncode == 0  # the gtm way: its own item, same name
+    assert gtm(e, "start", "acme").returncode == 0 and keychain(env)["gtm-sending-key"] == INST_KEY
+    assert "deleted gtm-sending-key" in gtm(e, "key", "acme", "--remove").stderr and keychain(env)[HAND_MADE] == SECRET
+
+
 def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test", stdin=f"{INST_KEY}\n").returncode == 0
     ws = tmp_path / "clients" / "gtm-client-acme"
