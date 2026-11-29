@@ -247,6 +247,30 @@ username_help() {  # the one command that tells gtm your GitHub username
   printf 'gtm could not find your GitHub username. Set it once with: git config --global github.user YOUR-USERNAME (your GitHub username, no @, for example octocat).'
 }
 
+ask_username() {  # ask_username <what Enter does>: on a terminal only, asks once for the GitHub username and saves it
+  # in the global git config; prints @handle or nothing. Call only as a plain assignment or with `|| exit 1`, like ask.
+  # A wrong answer is never repeated back: it could be a pasted key.
+  # shortcut: checks the characters and length only (GitHub also refuses a double hyphen); gh would confirm it exists.
+  [[ -t 0 ]] || return 0
+  local name dropped
+  name="$(ask "gtm could not find your GitHub username. Type it once to save it (no @, for example octocat), or press Enter $1:" "" "nothing was saved")" || exit 1
+  # The rest of a paste made at the question would otherwise be typed into whatever starts next (Claude Code).
+  dropped="$(drop_pasted_ahead)" || die "could not clear the rest of what was pasted, so gtm stopped here; nothing was saved"
+  [[ "$dropped" == 0 ]] || warn "ignored $(plural_lines "$dropped") after your answer: not used, not run. Run them again after this finishes."
+  name="${name#@}"
+  [[ -n "$name" ]] || return 0
+  if [[ ! "$name" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]]; then
+    warn "that is not a GitHub username (letters, numbers and hyphens, up to 39, no @), so nothing was saved. If you pasted a key or password there, clear your screen"
+    return 0
+  fi
+  if ! git config --global github.user "$name" 2>/dev/null; then
+    warn "could not save it, so only this run uses $name. $(username_help)"
+  else
+    info "saved $name as your GitHub username on this computer. To change it, run: git config --global github.user NEW-NAME"
+  fi
+  printf '@%s' "$name"
+}
+
 drop_pasted_ahead() {  # on a terminal: drop the lines a multi-line paste left waiting; prints how many; fails if it can't
   # python3 does it so bash 3.2 (macOS) and 5 run the same code (bash 3.2's `read -t 0` never sees waiting input).
   # shortcut: drops only complete lines already waiting when the question appears; a paste still arriving is read.
@@ -338,6 +362,7 @@ launch_claude() {  # launch_claude <workspace> [prompt]: resolve the key, then e
   key="$(resolve_secret "$ref")" || die "could not resolve the sending-tool key for $id"
   [[ -n "$key" ]] || die "the sending-tool key for $id is empty (replace it with: gtm key $id)"
   operator="$(operator_handle)"
+  if [[ -z "$operator" ]]; then operator="$(ask_username "to skip")" || exit 1; fi
   info "starting Claude Code for $id as ${operator:-unknown} (plugin $VERSION)"
   [[ -n "$operator" ]] || warn "$(username_help) Until then this session's audit lines say unknown, and new tests and lessons can't be saved without an owner."
   cd "$dir"
@@ -464,7 +489,8 @@ cmd_onboard() {
   [[ -n "$owner" ]] || owner="$(operator_handle)"
   if [[ -z "$owner" ]]; then
     [[ -z "$yes" ]] || die "pass --owner @YOUR-USERNAME. $(username_help)"
-    owner="$(ask "Your GitHub handle (for example @you):" "")"
+    owner="$(ask_username "to cancel setup")" || exit 1
+    [[ -n "$owner" ]] || die "each company needs an owner, so nothing was created: pass --owner @YOUR-USERNAME, or run this on a terminal to be asked. $(username_help)"
   fi
   [[ "$owner" == @* ]] || owner="@$owner"
   if [[ -z "$share" && -z "$yes" ]]; then

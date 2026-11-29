@@ -153,6 +153,159 @@ def test_the_username_advice_works(env: dict[str, str], workspace: Path) -> None
     assert recorded(env)["operator"] == "@octocat"
 
 
+def _saved_username(e: dict[str, str]) -> str:
+    """github.user in the test's own global git config, or "" when gtm saved nothing."""
+    path = Path(e["GIT_CONFIG_GLOBAL"])
+    if not path.exists():
+        return ""
+    got = subprocess.run(["git", "config", "--file", str(path), "--get", "github.user"], capture_output=True, text=True)
+    return got.stdout.strip()
+
+
+ASKED = b"or press Enter"
+
+
+def _ask_env(env: dict[str, str], tmp_path: Path) -> dict[str, str]:
+    """No GitHub username anywhere, and a global git config gtm can write to."""
+    return {**_no_username(env), "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig")}
+
+
+def test_start_on_a_terminal_asks_for_the_username_once_and_saves_it(
+    env: dict[str, str], workspace: Path, tmp_path: Path
+) -> None:
+    e = _ask_env(env, tmp_path)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead="", answer="octocat\n", prompt=ASKED)
+    assert code == 0, out
+    assert "saved octocat as your GitHub username on this computer" in out
+    assert "To change it, run: git config --global github.user NEW-NAME" in out and "press Enter to skip" in out
+    assert "as @octocat" in out and "as unknown" not in out
+    assert _saved_username(e) == "octocat" and recorded(env)["operator"] == "@octocat"
+    again = gtm(e, "start", "northwind-pay")  # the next start finds it: no question, no hint
+    assert again.returncode == 0 and "as @octocat" in again.stderr and "github.user" not in again.stderr
+    assert recorded(env)["operator"] == "@octocat"
+
+
+def test_a_pasted_line_is_not_taken_as_the_username(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead=PASTED, answer="@octocat\n", prompt=ASKED)
+    assert code == 0, out
+    assert "ignored 1 pasted line: not used as an answer, not run" in out and "/opt/next-command" not in out
+    assert _saved_username(e) == "octocat"  # a typed @ is dropped
+
+
+def test_skipping_the_username_question_saves_nothing(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead="", answer="\n", prompt=ASKED)
+    assert code == 0, out
+    assert "as unknown" in out and "git config --global github.user YOUR-USERNAME" in out
+    assert _saved_username(e) == "" and recorded(env)["operator"] == ""
+
+
+def test_a_wrong_username_is_not_saved_or_shown(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    for wrong in ("sk-live key 123", "-octocat", "a" * 40, "octo_cat"):
+        code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead="", answer=f"{wrong}\n", prompt=ASKED)
+        assert code == 0, out
+        assert "that is not a GitHub username" in out and "clear your screen" in out
+        assert wrong not in out  # it could have been a pasted key
+        assert _saved_username(e) == "" and recorded(env)["operator"] == ""
+
+
+def test_a_username_that_cannot_be_saved_still_names_this_session(
+    env: dict[str, str], workspace: Path, tmp_path: Path
+) -> None:
+    e = {**_no_username(env), "GIT_CONFIG_GLOBAL": str(tmp_path / "missing-dir" / "gitconfig")}
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead="", answer="octocat\n", prompt=ASKED)
+    assert code == 0, out
+    assert "could not save it, so only this run uses octocat." in out and "git config --global github.user" in out
+    assert recorded(env)["operator"] == "@octocat"
+
+
+def test_start_without_a_terminal_never_asks(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    proc = gtm(e, "start", "northwind-pay", stdin="octocat\n")  # a script or schedule: no question, nothing read
+    assert proc.returncode == 0 and "press Enter to skip" not in proc.stderr and "as unknown" in proc.stderr
+    assert _saved_username(e) == "" and recorded(env)["operator"] == ""
+
+
+def test_start_stops_when_pasted_input_before_the_username_question_cannot_be_cleared(
+    env: dict[str, str], workspace: Path, tmp_path: Path
+) -> None:
+    e = _ask_env(_broken_drain(env, tmp_path), tmp_path)
+    claude_log = Path(env["HOME"]).parent / "claude-env.json"
+    claude_log.unlink(missing_ok=True)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead=PASTED, answer="octocat\n", prompt=ASKED)
+    assert code != 0 and "this question was not asked; nothing was saved" in out
+    assert not claude_log.exists() and _saved_username(e) == ""  # Claude Code never started
+
+
+def test_onboard_on_a_terminal_saves_the_username_as_the_owner(env: dict[str, str], tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    code, out = gtm_tty(e, *QUIET_ONBOARD, "--name", "Acme", pasted_ahead="", answer="octocat\n", prompt=ASKED)
+    assert code == 0, out
+    doc = json.loads(Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme", "client.json").read_text())
+    assert doc["owners"] == ["@octocat"] and _saved_username(e) == "octocat" and "press Enter to cancel setup" in out
+
+
+def test_onboard_without_a_terminal_never_saves_a_piped_username(env: dict[str, str], tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    proc = gtm(e, *QUIET_ONBOARD, "--name", "Acme", stdin="octocat\n")  # a script: nothing read, nothing written
+    assert proc.returncode != 0 and "each company needs an owner, so nothing was created: pass --owner" in proc.stderr
+    assert "press Enter" not in proc.stderr and _saved_username(e) == ""
+    assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists()
+
+
+def test_lines_pasted_with_the_username_never_reach_claude_code(
+    env: dict[str, str], workspace: Path, tmp_path: Path
+) -> None:
+    seen, probe = tmp_path / "claude-stdin.txt", tmp_path / "probe.py"
+    probe.write_text(
+        "import os, select\n"
+        "data = b''\n"
+        "while select.select([0], [], [], 0.5)[0]:\n"
+        "    chunk = os.read(0, 4096)\n"
+        "    if not chunk:\n"
+        "        break\n"
+        "    data += chunk\n"
+        f"open({str(seen)!r}, 'wb').write(data)\n"
+    )
+    _exe(Path(env["PATH"].split(":")[0]) / "claude", f'exec python3 "{probe}"\n')  # records what it is typed
+    e = _ask_env(env, tmp_path)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead="", answer="octocat\nrm -rf x\n", prompt=ASKED)
+    assert code == 0, out
+    assert "ignored 1 pasted line after your answer: not used, not run" in out and _saved_username(e) == "octocat"
+    assert seen.read_bytes() == b""  # the second pasted line was never typed into the session
+
+
+def test_start_stops_when_only_the_username_question_cannot_clear_pasted_input(
+    env: dict[str, str], workspace: Path, tmp_path: Path
+) -> None:
+    e = {**_ask_env(_broken_drain(env, tmp_path), tmp_path), "BLOCK_TERMIOS_UNTIL": "1"}  # only the first drain fails
+    claude_log = Path(env["HOME"]).parent / "claude-env.json"
+    claude_log.unlink(missing_ok=True)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead=PASTED, answer="octocat\n", prompt=b"pasted input")
+    assert code != 0 and "this question was not asked; nothing was saved" in out
+    assert not claude_log.exists() and _saved_username(e) == ""
+
+
+def test_start_stops_when_the_rest_of_a_paste_cannot_be_cleared(
+    env: dict[str, str], workspace: Path, tmp_path: Path
+) -> None:
+    e = _ask_env(_broken_drain(env, tmp_path, after=1), tmp_path)  # the drain before the question works, after fails
+    claude_log = Path(env["HOME"]).parent / "claude-env.json"
+    claude_log.unlink(missing_ok=True)
+    code, out = gtm_tty(e, "start", "northwind-pay", pasted_ahead="", answer="octocat\nrm -rf x\n", prompt=ASKED)
+    assert code != 0 and "could not clear the rest of what was pasted, so gtm stopped here; nothing was saved" in out
+    assert not claude_log.exists() and _saved_username(e) == ""
+
+
+def test_onboard_stops_when_the_owner_question_is_skipped(env: dict[str, str], tmp_path: Path) -> None:
+    e = _ask_env(env, tmp_path)
+    code, out = gtm_tty(e, *QUIET_ONBOARD, "--name", "Acme", pasted_ahead="", answer="\n", prompt=ASKED)
+    assert code != 0 and "each company needs an owner, so nothing was created" in out
+    assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists() and _saved_username(e) == ""
+
+
 def test_onboard_without_a_github_username_says_how_to_set_it(env: dict[str, str]) -> None:
     proc = gtm(_no_username(env), "onboard", "acme", "--yes", "--domain", "acme.test")
     assert proc.returncode != 0 and "pass --owner @YOUR-USERNAME" in proc.stderr
@@ -540,7 +693,7 @@ class _NoTermios:  # termios is built into some Pythons, so a fake termios.py ca
         count = os.environ["BLOCK_TERMIOS_COUNT"]
         calls = int(open(count).read()) if os.path.exists(count) else 0
         open(count, "w").write(str(calls + 1))
-        if calls < int(os.environ["BLOCK_TERMIOS_AFTER"]):
+        if calls < int(os.environ["BLOCK_TERMIOS_AFTER"]) or calls >= int(os.environ.get("BLOCK_TERMIOS_UNTIL", "99")):
             return None
         raise ImportError("no terminal control here")
 sys.meta_path.insert(0, _NoTermios())
