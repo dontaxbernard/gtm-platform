@@ -299,7 +299,30 @@ cmd_start() {
 # setup / onboard / key / sync
 # --------------------------------------------------------------------------- #
 cmd_setup() {
-  local quiet="${1:-}"
+  local quiet="${1:-}" d
+  # The home and shared brain are git repos; check the identity first so nothing is half made.
+  # shortcut: checks the identity git uses in the current folder, not a folder-specific (includeIf) one; upgrade if that bites.
+  git var GIT_AUTHOR_IDENT >/dev/null 2>&1 && git var GIT_COMMITTER_IDENT >/dev/null 2>&1 \
+    || die "git doesn't know who you are yet, so nothing new was created.
+Run these two commands, with your own name and email:
+  git config --global user.name \"Jane Doe\"
+  git config --global user.email jane@example.com
+Then run: gtm setup"
+  for d in "$REVIEW_DIR" "$SHARED_DIR"; do
+    [[ -e "$d/.git" ]] || continue
+    git -C "$d" rev-parse --git-dir >/dev/null || die "cannot read the git folder in $d (git's message is above)"
+    git -C "$d" rev-parse -q --verify HEAD >/dev/null && continue
+    # shortcut: a folder left by an older failed setup is moved aside by the user, never deleted or repaired here.
+    [[ ! -e "$d.unfinished" ]] || die "$d is left over from a setup that stopped halfway, and $d.unfinished already exists. Move one of them somewhere else, then run gtm setup again"
+    local inside="" sub
+    for sub in clients shared; do
+      [[ "$d" != "$REVIEW_DIR" || -z "$(ls -A "$d/$sub" 2>/dev/null)" ]] || inside+=" $sub/"
+    done
+    die "$d is left over from a setup that stopped halfway last time.${inside:+ Its$inside folder(s) hold files; they move with it, untouched.}
+Nothing is deleted. Move it aside with this command:
+  mv \"$d\" \"$d.unfinished\"
+Then run: gtm setup"
+  done
   mkdir -p "$GTM_HOME"
   if [[ ! -d "$REVIEW_DIR" ]]; then
     python3 "$SCRIPTS/bootstrap.py" review "$REVIEW_DIR" --git || die "could not create $REVIEW_DIR"

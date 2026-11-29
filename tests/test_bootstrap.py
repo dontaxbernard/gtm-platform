@@ -99,6 +99,30 @@ def test_templates_validate_and_review_workspace_is_clean(home: Path) -> None:
     assert git(home, "config", "core.hooksPath") == ".githooks"
 
 
+def test_failed_create_leaves_no_half_made_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_identity(path: Path, message: str, *, hooks: bool = True) -> None:
+        raise bootstrap.BootstrapError("git commit failed: Author identity unknown")
+
+    monkeypatch.setattr(bootstrap, "init_repo", no_identity)
+    for create in (bootstrap.create_review, bootstrap.create_shared):
+        dest = tmp_path / create.__name__
+        with pytest.raises(bootstrap.BootstrapError, match="identity unknown"):
+            create(dest, use_git=True)
+        assert not dest.exists()  # nothing left behind, so running setup again starts clean
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(bootstrap.BootstrapError):
+        bootstrap.create_review(empty, use_git=True)
+    assert not empty.exists()
+    # A folder that already held something is never removed, even when the create fails.
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "mine.txt").write_text("keep")
+    with pytest.raises(bootstrap.BootstrapError, match="not empty"):
+        bootstrap.create_review(full, use_git=True)
+    assert (full / "mine.txt").read_text() == "keep" and sorted(p.name for p in full.iterdir()) == ["mine.txt"]
+
+
 def test_client_workspace(home: Path) -> None:
     ws = home / "clients" / "gtm-client-northwind-pay"
     tracked = git(ws, "ls-files").splitlines()

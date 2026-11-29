@@ -16,13 +16,14 @@ first commit (and the `v1.0.0` tag for a new brain).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -106,24 +107,38 @@ def _fail_on_issues(root: Path, denylist: Sequence[str] = ()) -> None:
         raise BootstrapError("validation failed:\n" + "\n".join(str(i) for i in issues))
 
 
+@contextlib.contextmanager
+def _removed_on_failure(dest: Path) -> Iterator[None]:
+    """A failed create removes the folder it made, so running it again starts clean."""
+    existed = dest.exists() and any(dest.iterdir())  # an empty folder holds nothing to keep
+    try:
+        yield
+    except BaseException:
+        if not existed:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
 def create_shared(dest: Path, *, version: str = "1.0.0", use_git: bool = False) -> Path:
     if not semver(version):
         raise BootstrapError(f"'{version}' is not a semantic version")
-    _copy_template("shared-brain", dest)
-    (dest / "VERSION").write_text(version + "\n", encoding="utf-8")
-    gindex.write_index(dest)
-    _fail_on_issues(dest)
-    if use_git:
-        init_repo(dest, f"chore: create shared brain {version}")
-        git(dest, "tag", "-a", f"v{version}", "-m", f"Shared brain {version}")
+    with _removed_on_failure(dest):
+        _copy_template("shared-brain", dest)
+        (dest / "VERSION").write_text(version + "\n", encoding="utf-8")
+        gindex.write_index(dest)
+        _fail_on_issues(dest)
+        if use_git:
+            init_repo(dest, f"chore: create shared brain {version}")
+            git(dest, "tag", "-a", f"v{version}", "-m", f"Shared brain {version}")
     return dest
 
 
 def create_review(dest: Path, *, use_git: bool = False) -> Path:
-    _copy_template("review-runner", dest)
-    (dest / "clients").mkdir(exist_ok=True)
-    if use_git:
-        init_repo(dest, "chore: create personal GTM home")
+    with _removed_on_failure(dest):
+        _copy_template("review-runner", dest)
+        (dest / "clients").mkdir(exist_ok=True)
+        if use_git:
+            init_repo(dest, "chore: create personal GTM home")
     return dest
 
 
