@@ -14,7 +14,7 @@
 gtm offboard <company-id>
 ```
 
-Quit every Claude Code session first, and run it from a plain terminal. It refuses, before changing anything, while a Claude Code session is running inside the company workspace, and it leaves Claude Code's settings file alone (and says so) while any session is running anywhere, because a running Claude Code writes both back.
+Quit every Claude Code session first, and run it from a plain terminal. It refuses, before changing anything, while a Claude Code session is running inside the company workspace, and it leaves Claude Code's settings file alone (and says so) while any session is running anywhere, because a running Claude Code writes both back. It also refuses, before changing anything, if any file in the shared brain can't be read (a half-written lesson, say): the message names each one; fix it or restore it with `git -C ~/gtm/gtm-review/shared checkout -- <file>`, then run it again.
 
 Read the plan, then type the company id to confirm. Add `--yes` to skip the prompt in scripts.
 
