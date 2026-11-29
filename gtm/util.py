@@ -145,6 +145,8 @@ def workspace_lock(root: Path, wait: float | None = None) -> Iterator[None]:
                         "another gtm command is changing this company's tests right now; run this again when it"
                         " finishes. Nothing was changed"
                     ) from None
+                # The wait between tries for the lock is intended: it is how a second session waits its turn.
+                # nosemgrep: python.lang.best-practice.arbitrary-sleep
                 time.sleep(0.05)
         _HELD.roots = held | {key}
         try:
