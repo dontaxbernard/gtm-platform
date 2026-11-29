@@ -255,6 +255,69 @@ def test_setup_is_idempotent(env: dict[str, str]) -> None:
     assert gtm(env, "validate", str(review_dir(env))).returncode == 0
 
 
+def _no_git_identity(env: dict[str, str]) -> dict[str, str]:
+    e = {k: v for k, v in env.items() if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_", "EMAIL"))}
+    # No auto-detected name from the machine either: exactly a new Mac with git but no user.name.
+    e.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly",
+              "GIT_CONFIG_VALUE_0": "true"})
+    return e
+
+
+def test_setup_without_git_identity_makes_nothing_and_reruns_clean(env: dict[str, str]) -> None:
+    bare = _no_git_identity(env)
+    for _ in range(2):  # running it again gives the same clear answer, not a different error
+        proc = gtm(bare, "setup")
+        assert proc.returncode != 0 and "\n  git config --global user.name \"Jane Doe\"\n" in proc.stderr
+        assert not review_dir(env).exists() and not (Path(env["HOME"]) / "gtm").exists() and keychain(env) == {}
+    ok = gtm(env, "setup")  # once git knows the name, setup works with no cleanup by hand
+    assert ok.returncode == 0, ok.stderr
+    assert git_out(review_dir(env), "log", "--oneline") and git_out(review_dir(env) / "shared", "tag") == "v1.0.0"
+    onboard = gtm(bare, "onboard", "acme", "--domain", "acme.test", "--no-interview", "--yes")
+    assert onboard.returncode != 0 and "git doesn't know who you are" in onboard.stderr
+    assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists()
+
+
+def test_setup_names_a_half_made_folder_and_leaves_it(env: dict[str, str]) -> None:
+    assert gtm(env, "setup").returncode == 0
+    shared = review_dir(env) / "shared"
+    subprocess.run(["rm", "-rf", str(shared)], check=True)
+    shared.mkdir()
+    (shared / "note.md").write_text("half made")
+    git_out(shared, "init", "-q")  # what an older version left: a repo with no saved version
+    proc = gtm(env, "setup")
+    assert proc.returncode != 0 and "stopped halfway" in proc.stderr and "rm -rf" not in proc.stderr
+    assert f'\n  mv "{shared}" "{shared}.unfinished"\n' in proc.stderr  # alone on its line, so it copies cleanly
+    assert (shared / "note.md").read_text() == "half made" and not (shared / "VERSION").exists()
+    shared.rename(f"{shared}.unfinished")
+    assert gtm(env, "setup").returncode == 0 and git_out(shared, "tag") == "v1.0.0"
+    assert Path(f"{shared}.unfinished", "note.md").read_text() == "half made"
+
+
+def test_half_made_home_keeps_the_workspaces_inside_it(env: dict[str, str]) -> None:
+    e = {k: v for k, v in env.items() if k != "GTM_CLIENTS_DIR"}  # default layout: workspaces live inside the home
+    home = review_dir(env)
+    workspace = home / "clients" / "gtm-client-acme"
+    workspace.mkdir(parents=True)
+    (workspace / "client.json").write_text("{}")
+    git_out(home, "init", "-q")  # the old bug: the home was never committed (onboard's commit is best-effort)
+    proc = gtm(e, "setup")
+    assert proc.returncode != 0 and "rm -rf" not in proc.stderr and f'mv "{home}" "{home}.unfinished"' in proc.stderr
+    assert "clients/ folder(s) hold files; they move with it" in proc.stderr
+    assert (workspace / "client.json").read_text() == "{}" and not (home / "shared").exists() and keychain(env) == {}
+    Path(f"{home}.unfinished").mkdir()
+    taken = gtm(e, "setup")
+    assert taken.returncode != 0 and ".unfinished already exists" in taken.stderr and (workspace / "client.json").exists()
+
+
+def test_setup_stops_on_a_git_folder_it_cannot_read(env: dict[str, str]) -> None:
+    home = review_dir(env)
+    home.mkdir(parents=True)
+    (home / ".git").write_text("gitdir: /nonexistent/elsewhere\n")  # unreadable, not "unfinished"
+    proc = gtm(env, "setup")
+    assert proc.returncode != 0 and "cannot read the git folder" in proc.stderr and "mv " not in proc.stderr
+    assert sorted(p.name for p in home.iterdir()) == [".git"] and keychain(env) == {}
+
+
 def test_onboard_interactive(env: dict[str, str], tmp_path: Path) -> None:
     # name, domains, other names, share lessons?, hidden key, run interview?
     proc = gtm(
