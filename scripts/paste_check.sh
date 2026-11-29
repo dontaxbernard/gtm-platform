@@ -1,10 +1,11 @@
 #!/bin/bash
 # Manual smoke check for the hidden key question (run by hand on a Mac; CI covers the logic on Linux).
-# Loads read_secret straight from cli/gtm, so it always checks the shipped code. Uses no real key, saves nothing.
+# Loads read_secret (and its helpers) straight from cli/gtm, so it always checks the shipped code. Uses no real key, saves nothing.
 #   /bin/bash scripts/paste_check.sh
 set -u
 warn() { printf 'gtm: warning: %s\n' "$*" >&2; }
-eval "$(sed -n '/^read_secret() {/,/^}/p' "$(dirname "$0")/../cli/gtm")"
+gtm="$(dirname "$0")/../cli/gtm"
+eval "$(sed -n '/^drop_pasted_ahead() {/,/^}/p; /^plural_lines() {/p; /^read_secret() {/,/^}/p' "$gtm")"
 echo "bash version: $BASH_VERSION (the Mac's built-in one is 3.2)"
 echo "Step 1: within 8 seconds, paste these two lines together, then wait:"
 echo "    hello"

@@ -428,9 +428,11 @@ def test_onboard_with_external_secret_ref(env: dict[str, str]) -> None:
     assert "change it there" in gtm(env, "key", "omega").stderr
 
 
-def gtm_tty(env: dict[str, str], *args: str, pasted_ahead: str, answer: str, echo: bool = False) -> tuple[int, str]:
+def gtm_tty(
+    env: dict[str, str], *args: str, pasted_ahead: str, answer: str, echo: bool = False, prompt: bytes = b"input hidden"
+) -> tuple[int, str]:
     """Run gtm on a terminal. `pasted_ahead` is typed before gtm asks anything (a multi-line paste);
-    `answer` is typed once the hidden key question shows. Echo is off, so the output is only what gtm prints."""
+    `answer` is typed once `prompt` shows. Echo is off, so the output is only what gtm prints."""
     import pty
     import select
     import termios
@@ -447,7 +449,7 @@ def gtm_tty(env: dict[str, str], *args: str, pasted_ahead: str, answer: str, ech
         os.write(fd, pasted_ahead.encode())
     out, sent, deadline = b"", False, time.monotonic() + 60
     while time.monotonic() < deadline:
-        if not sent and b"input hidden" in out:
+        if not sent and prompt in out:
             os.write(fd, answer.encode())
             sent = True
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -459,7 +461,10 @@ def gtm_tty(env: dict[str, str], *args: str, pasted_ahead: str, answer: str, ech
             if not chunk:
                 break
             out += chunk
-    _, status = os.waitpid(pid, 0)
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done == 0:  # still waiting for input: fail the test instead of hanging it
+        os.kill(pid, 9)
+        _, status = os.waitpid(pid, 0)
     os.close(fd)
     return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
 
@@ -496,6 +501,76 @@ def test_key_question_is_skipped_when_pasted_input_cannot_be_cleared(env: dict[s
     assert "gtm-sending-acme" not in keychain(env) and "add the sending-tool key when you have it: gtm key acme" in out
     code, out = gtm_tty(e, "key", "acme", pasted_ahead="", answer=f"{INST_KEY}\n")
     assert code != 0 and "no key entered" in out and "gtm-sending-acme" not in keychain(env)
+
+
+QUIET_ONBOARD = ("onboard", "acme", "--domain", "acme.test", "--alias", "Acme", "--share-lessons",
+                 "--mcp-url", "https://mcp.acme.test/mcp", "--secret-ref", "env:ACME_KEY", "--no-interview")
+
+
+def test_plain_questions_ignore_lines_pasted_before_them(env: dict[str, str]) -> None:
+    # Only the company-name question is left; a pasted command must not become the name.
+    code, out = gtm_tty(env, *QUIET_ONBOARD, pasted_ahead=PASTED, answer="Acme Corp\n", prompt=b"Company name")
+    assert code == 0, out
+    doc = json.loads(Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme", "client.json").read_text())
+    assert doc["display_name"] == "Acme Corp" and "ignored 1 pasted line: not used as an answer, not run" in out
+    assert "/opt/next-command" not in json.dumps(doc) and "/opt/next-command" not in json.dumps(registry_entry(env, "acme"))
+
+
+def test_plain_question_stops_when_pasted_input_cannot_be_cleared(env: dict[str, str], tmp_path: Path) -> None:
+    broken = tmp_path / "broken-termios"
+    broken.mkdir()
+    (broken / "termios.py").write_text("raise ImportError('no terminal control here')\n")
+    code, out = gtm_tty({**env, "PYTHONPATH": str(broken)}, *QUIET_ONBOARD, pasted_ahead=PASTED, answer="Acme Corp\n",
+                        prompt=b"Company name")
+    assert code != 0 and "this question was not asked" in out and "Company name" not in out
+    assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists() and "gtm-sending-acme" not in keychain(env)
+    reg = review_dir(env) / "registry" / "clients.json"
+    assert not reg.exists() or "acme" not in reg.read_text()
+
+
+def _broken_drain(env: dict[str, str], tmp_path: Path) -> dict[str, str]:
+    broken = tmp_path / "broken-termios"
+    broken.mkdir(exist_ok=True)
+    (broken / "termios.py").write_text("raise ImportError('no terminal control here')\n")
+    return {**env, "PYTHONPATH": str(broken)}
+
+
+def test_yes_no_question_stops_when_pasted_input_cannot_be_cleared(env: dict[str, str], tmp_path: Path) -> None:
+    # The share-lessons yes/no is the first question asked. It must stop gtm, not read as "no" and carry on.
+    args = ("onboard", "acme", "--name", "Acme", "--domain", "acme.test", "--alias", "Acme",
+            "--mcp-url", "https://mcp.acme.test/mcp", "--secret-ref", "env:ACME_KEY", "--no-interview")
+    code, out = gtm_tty(_broken_drain(env, tmp_path), *args, pasted_ahead=PASTED, answer="y\n", prompt=b"[y/N]")
+    assert code != 0 and "this question was not asked; nothing was saved; run the command again on its own" in out
+    assert "onboarded" not in out and not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists()
+    reg = review_dir(env) / "registry" / "clients.json"
+    assert not reg.exists() or "acme" not in reg.read_text()
+
+
+DRAIN_ONCE = """import importlib, os, sys
+count = os.environ["DRAIN_COUNT_FILE"]
+calls = int(open(count).read()) if os.path.exists(count) else 0
+open(count, "w").write(str(calls + 1))
+if calls >= 1:
+    raise ImportError("no terminal control here")
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != here]
+del sys.modules["termios"]
+sys.modules["termios"] = importlib.import_module("termios")
+"""
+
+
+def test_question_after_the_key_says_the_key_was_kept(env: dict[str, str], tmp_path: Path) -> None:
+    # The key question clears pasted input and saves the key; the next question then can't. Say what was kept.
+    stub = tmp_path / "drain-once"
+    stub.mkdir()
+    (stub / "termios.py").write_text(DRAIN_ONCE)
+    e = {**env, "PYTHONPATH": str(stub), "DRAIN_COUNT_FILE": str(tmp_path / "drain-calls")}
+    args = ("onboard", "acme", "--name", "Acme", "--domain", "acme.test", "--alias", "Acme", "--share-lessons",
+            "--no-interview")
+    code, out = gtm_tty(e, *args, pasted_ahead="", answer=f"{INST_KEY}\n")
+    assert code != 0 and "this question was not asked; your sending-tool key was already saved" in out
+    assert "nothing was saved" not in out and keychain(env)["gtm-sending-acme"] == INST_KEY
+    assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists()
 
 
 def test_key_question_with_nothing_pasted_says_nothing_extra(env: dict[str, str]) -> None:
