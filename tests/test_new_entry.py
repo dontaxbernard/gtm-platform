@@ -706,3 +706,12 @@ def test_cli_lock_display_never_fails_a_sealed_plan(client_repo: Path, monkeypat
     sample = _cli(client_repo, "--now", "2026-11-12T18:00:00Z", "conclude", dec_id)[1]["sample"]
     assert sample["required_per_arm"] == 300 and sample["normal_result_per_arm"] == 500
     assert sample["had_per_arm"] == {"A": 320, "B": 330}
+
+
+def test_an_empty_operator_is_no_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    # gtm start passes an empty GTM_OPERATOR when it can't find the username: records must not get a made-up owner.
+    from gtm.entries import EntryError, _owner
+
+    monkeypatch.setenv("GTM_OPERATOR", "")
+    with pytest.raises(EntryError, match="owner is required"):
+        _owner(None)

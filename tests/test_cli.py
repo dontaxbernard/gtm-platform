@@ -128,6 +128,38 @@ def test_start_resolves_op_secret_and_execs_claude(env: dict[str, str], workspac
     assert rec["mode"] is None  # GTM_MODE is cleared: one client session, never review mode
 
 
+def _no_username(env: dict[str, str]) -> dict[str, str]:
+    _exe(Path(env["PATH"].split(":")[0]) / "gh", "exit 1\n")  # gh not signed in
+    return {k: v for k, v in env.items() if k != "GTM_OPERATOR"}
+
+
+def test_start_without_a_github_username_says_how_to_set_it(env: dict[str, str], workspace: Path) -> None:
+    # Found by the first live trial run: "as unknown" with no hint.
+    proc = gtm(_no_username(env), "start", "northwind-pay")
+    assert proc.returncode == 0, proc.stderr
+    assert "as unknown" in proc.stderr and "git config --global github.user YOUR-USERNAME" in proc.stderr
+    assert "<" not in proc.stderr.split("github.user", 1)[1].split("\n", 1)[0]  # safe to paste: no shell redirect
+    # The session gets no made-up owner, so "owner is required" still guards new records.
+    assert recorded(env)["operator"] == ""
+    named = gtm(env, "start", "northwind-pay")  # a known username: no hint
+    assert "as @alex-operator" in named.stderr and "github.user" not in named.stderr
+
+
+def test_the_username_advice_works(env: dict[str, str], workspace: Path) -> None:
+    # What the hint tells the owner to run, given to git the way `git config --global` would.
+    e = {**_no_username(env), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "github.user", "GIT_CONFIG_VALUE_0": "octocat"}
+    proc = gtm(e, "start", "northwind-pay")
+    assert proc.returncode == 0 and "as @octocat" in proc.stderr and "github.user" not in proc.stderr
+    assert recorded(env)["operator"] == "@octocat"
+
+
+def test_onboard_without_a_github_username_says_how_to_set_it(env: dict[str, str]) -> None:
+    proc = gtm(_no_username(env), "onboard", "acme", "--yes", "--domain", "acme.test")
+    assert proc.returncode != 0 and "pass --owner @YOUR-USERNAME" in proc.stderr
+    assert "git config --global github.user YOUR-USERNAME" in proc.stderr
+    assert not Path(env["GTM_CLIENTS_DIR"], "gtm-client-acme").exists()
+
+
 def test_declaring_tools_keeps_the_workspace_startable(env: dict[str, str], workspace: Path) -> None:
     proc = gtm(env, "connect", "northwind-pay", "--read-tool", "list_campaigns", "--metrics-tool", "campaign_report")
     assert proc.returncode == 0, proc.stderr
