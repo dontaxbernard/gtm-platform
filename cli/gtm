@@ -163,6 +163,19 @@ keychain_read() {  # prints the secret on stdout for capture only
   esac
 }
 
+keychain_hand_made() {  # macOS: true if <item> is missing under account "gtm" but saved by hand under another account
+  # Never reads the secret (no -w). Only "not found" (44) counts, so gtm's own item that can't be read is never relabelled.
+  # shortcut: the 44 check is defensive (a Mac answers attribute lookups even when reading the secret is denied); untested.
+  [[ "$(keychain_backend)" == macos ]] || return 1
+  local rc=0
+  security find-generic-password -a gtm -s "$1" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 44 ]] && security find-generic-password -s "$1" >/dev/null 2>&1
+}
+
+hand_made_help() {  # hand_made_help <item>: why gtm won't use a key saved by hand, and what to do
+  printf "'%s' is in your keychain, saved by you, not by gtm. gtm only uses keys it saved, so it can delete them when you offboard. Run gtm key <company-id> to save it the gtm way, then delete your copy in Keychain Access" "$1"
+}
+
 keychain_delete() {  # returns 0 if an item was deleted
   local item="$1"; valid_item "$item"
   case "$(keychain_backend)" in
@@ -192,7 +205,9 @@ resolve_secret() {  # $1 = secret_ref; prints the secret on stdout for capture o
       [[ -n "${!var:-}" ]] || die "secret_ref env:$var is not set in this shell"
       printf '%s' "${!var}" ;;
     keychain:*)
-      keychain_read "${ref#keychain:}" || die "no keychain item '${ref#keychain:}' (add it with: gtm key <company-id>)" ;;
+      keychain_read "${ref#keychain:}" && return 0
+      keychain_hand_made "${ref#keychain:}" && die "$(hand_made_help "${ref#keychain:}")"
+      die "no keychain item '${ref#keychain:}' (add it with: gtm key <company-id>)" ;;
     *) die "unsupported secret_ref scheme (use op://, vault:, env: or keychain:)" ;;
   esac
 }
@@ -560,7 +575,10 @@ cmd_key() {
   [[ "$ref" == keychain:* ]] || die "$id's key is stored at $ref; change it there"
   local item="${ref#keychain:}"
   if [[ -n "$remove" ]]; then
-    if keychain_delete "$item"; then info "deleted $item from your keychain"; else info "no keychain item $item"; fi
+    if keychain_delete "$item"; then info "deleted $item from your keychain"
+    elif keychain_hand_made "$item"; then
+      info "gtm has no key saved as $item. The '$item' in your keychain was saved by you, not by gtm, so gtm left it: delete it in Keychain Access if you no longer need it"
+    else info "no keychain item $item"; fi
     return 0
   fi
   local key=""

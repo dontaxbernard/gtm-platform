@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Fake macOS `security` for the CLI tests: stores items as files under $FAKE_KEYCHAIN.
 # Supports exactly what cli/gtm uses: `-i` with add-generic-password, find- and delete-generic-password.
+# An item under account "gtm" is the file <service>; under any other account, <service>@<account>.
+# Like the real tool, find and delete without -a match any account, and find prints the secret only with -w.
+# FAKE_SECURITY_FAIL=<code> makes every secret read (find with -w) fail with that code: 51 is a denied access prompt.
+# Reading only the attributes (no -w) still works, as it does on a Mac.
+# FAKE_SECURITY_LOG=<file> records each call's arguments, one line per call.
 set -euo pipefail
 store="${FAKE_KEYCHAIN:?}"; mkdir -p "$store"
+[[ -z "${FAKE_SECURITY_LOG:-}" ]] || echo "$*" >> "$FAKE_SECURITY_LOG"
 case "$1" in
   -i)
     line="$(cat)"
@@ -17,14 +23,23 @@ while i < len(args):
     if args[i] == "-U":
         i += 1; continue
     opts[args[i]] = args[i + 1]; i += 2
-open(os.path.join(store, opts["-s"]), "w").write(opts["-w"])
+name = opts["-s"] if opts.get("-a") == "gtm" else f'{opts["-s"]}@{opts.get("-a", "")}'
+open(os.path.join(store, name), "w").write(opts["-w"])
 PY
     ;;
-  find-generic-password)
-    shift; svc=""; while [[ $# -gt 0 ]]; do [[ "$1" == -s ]] && svc="$2"; shift; done
-    [[ -f "$store/$svc" ]] || exit 44; cat "$store/$svc"; echo ;;
-  delete-generic-password)
-    shift; svc=""; while [[ $# -gt 0 ]]; do [[ "$1" == -s ]] && svc="$2"; shift; done
-    [[ -f "$store/$svc" ]] || exit 44; rm "$store/$svc" ;;
+  find-generic-password|delete-generic-password)
+    cmd="$1"; shift; svc=""; acct="*"; show=""
+    while [[ $# -gt 0 ]]; do case "$1" in -s) svc="$2" ;; -a) acct="$2" ;; -w) show=1 ;; esac; shift; done
+    [[ -z "$show" || -z "${FAKE_SECURITY_FAIL:-}" ]] || exit "$FAKE_SECURITY_FAIL"
+    match=""
+    for f in "$store/$svc"@* "$store/$svc"; do  # without -a, another account's item comes first (the real order is unspecified)
+      [[ -f "$f" ]] || continue
+      a="${f#"$store/$svc"}"; a="${a#@}"; [[ -n "$a" ]] || a=gtm
+      if [[ "$acct" == "*" || "$acct" == "$a" ]]; then match="$f"; break; fi
+    done
+    [[ -n "$match" ]] || exit 44
+    if [[ "$cmd" == delete-generic-password ]]; then rm "$match"
+    elif [[ -n "$show" ]]; then cat "$match"; echo
+    else echo "keychain: \"login.keychain-db\" svce=\"$svc\""; fi ;;
   *) exit 2 ;;
 esac
