@@ -252,7 +252,7 @@ def render(inv: dict[str, Any], date: str, receipt: dict[str, Any] | None = None
             "There is no contact-level data in any of this: no names, email addresses, phone numbers or reply text.",
         ]
     if receipt is not None:
-        lines += ["", "## What offboarding did", ""] + _done(receipt, left or [])
+        lines += ["", "## What offboarding did", "", *_done(receipt, left or [])]
         lines += [
             "",
             "What I keep: your company's name and domains on my private blocklist, so they can never be written "
