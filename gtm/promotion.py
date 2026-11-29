@@ -128,3 +128,18 @@ def summary_problems(entry: Mapping[str, Any]) -> list[str]:
     if rng is not None and [round(float(x), 4) for x in stated or []] != rng:
         problems.append(f"effect_range_relative is {stated} but the evidence spans {rng}")
     return problems
+
+
+# Why a lesson that a planned or live test relies on can't be counted on any more (stress trial 2, problem 11).
+# A seed or active lesson has no concern; a missing one was withdrawn (its companies left) or never existed.
+LESSON_CONCERNS = {
+    None: "is not in the shared brain (withdrawn, or never there)",
+    "candidate": "is only a candidate now (too few companies' results back it to rely on)",
+    "deprecated": "is deprecated",
+    "superseded": "is superseded by a newer lesson",
+}
+
+
+def lesson_concern(status: str | None) -> str | None:
+    """What to tell a test that relies on a lesson with this status, or None if the lesson is sound."""
+    return LESSON_CONCERNS.get(status)

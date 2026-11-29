@@ -1031,6 +1031,27 @@ def test_session_start_client(rich_client: Path) -> None:
     assert f"{REPO}/scripts/" in text
 
 
+def test_session_start_warns_when_an_applied_lesson_is_demoted_or_withdrawn(rich_client: Path) -> None:
+    # Stress trial 2, problem 11: demoted to candidate, or gone from the brain (its companies offboarded).
+    shared = rich_client / "shared"
+    add_lesson(shared, "les-20261014-deprecated-e5f6", "Old lesson", status="candidate")
+    (shared / "lessons" / "les-20261015-hurting-g7h8.md").unlink()
+    reindex(shared)
+    text = context_for(rich_client)
+    assert "apply les-20261014-deprecated-e5f6, which is now only a candidate" in text
+    assert "apply les-20261015-hurting-g7h8, which is now not in the shared brain (withdrawn, or never there)" in text
+    # A sound entry the test cites from anti-patterns/ (or patterns/) is found, so it raises nothing.
+    add_lesson(shared, "les-20261015-hurting-g7h8", "Now a sound anti-pattern", polarity="negative")
+    (shared / "lessons" / "les-20261015-hurting-g7h8.md").rename(
+        shared / "anti-patterns" / "les-20261015-hurting-g7h8.md"
+    )
+    reindex(shared)
+    assert "les-20261015-hurting-g7h8, which" not in context_for(rich_client)
+    # Without the brain's index nothing can be called withdrawn.
+    (shared / "index.json").unlink()
+    assert "not in the shared brain" not in context_for(rich_client)
+
+
 def test_session_start_overdue_experiment(rich_client: Path) -> None:
     text = context_for(rich_client, now="2026-12-20T18:00:00Z")
     assert "has run more than 3x min_days" in text
