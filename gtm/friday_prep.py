@@ -22,7 +22,7 @@ import statistics
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from gtm.util import (
     dump_yaml,
     load_yaml,
     normalize_segment,
+    parse_ts,
     read_frontmatter,
     read_json,
     render_frontmatter,
@@ -80,6 +81,9 @@ def workspace_dir(workspace: Path, client_id: str, clients: Path | None = None) 
 
 def _ref(entry: Mapping[str, Any]) -> str:
     ref = entry.get("client_ref")
+    if not ref and entry.get("former_refs"):
+        # Onboarded again: its code is random and recorded. Deriving one would give back the departed code.
+        raise PrepError(f"the registry entry for '{entry['id']}' lost its client_ref; restore it from git history")
     return str(ref) if ref else anonymize.client_ref(str(entry["id"]))
 
 
@@ -91,6 +95,12 @@ def _frontmatters(folder: Path) -> list[dict[str, Any]]:
         except (OSError, ValueError):
             continue
     return out
+
+
+def _locked_after(d: Mapping[str, Any], since: datetime) -> bool:
+    """True if the test was locked at or after ``since``. A test with no lock time is never read."""
+    locked = (d.get("prereg") or {}).get("locked_at")
+    return bool(locked) and parse_ts(str(locked)) >= since
 
 
 def load_companies(workspace: Path, clients: Path | None = None) -> tuple[list[Company], int]:
@@ -113,6 +123,9 @@ def load_companies(workspace: Path, clients: Path | None = None) -> tuple[list[C
             raise PrepError(f"'{entry['id']}' shares lessons but its workspace is not under {where}")
         company = Company(str(entry["id"]), _ref(entry), root, read_json(root / "client.json"))
         company.decisions = sorted(_frontmatters(root / "decisions"), key=lambda d: str(d.get("id")))
+        if since := entry.get("onboarded_at"):
+            # Onboarded again after leaving: a clean start, so tests from the earlier time are never read.
+            company.decisions = [d for d in company.decisions if _locked_after(d, parse_ts(str(since)))]
         company.winners = {str(w.get("decision_ref")): w for w in _frontmatters(root / "winners")}
         company.anti_patterns = {str(a.get("decision_ref")): a for a in _frontmatters(root / "anti-patterns")}
         companies.append(company)

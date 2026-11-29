@@ -307,19 +307,28 @@ def test_offboarding_clears_the_review_workspace(home: Path, tmp_path: Path, mon
         offboard.offboard_company(home, "northwind-pay", workspace=ws, review_session=dest, today=NOW.date())
     monkeypatch.setenv("GTM_TEST_PROCESSES", "[]")
     receipt = offboard.offboard_company(home, "northwind-pay", workspace=ws, review_session=dest, today=NOW.date())
-    assert receipt["review_copy_removed"] and receipt["review_sessions_removed"] == 1
-    assert not (dest / "clients" / "gtm-client-northwind-pay").exists() and not (dest / "report.json").exists()
-    assert (dest / "clients" / "gtm-client-ledgerly").exists() and not folder.exists()
+    assert receipt["review_copy_removed"] and receipt["review_session_removed"]
+    assert receipt["review_sessions_removed"] == 1
+    # The whole unfinished review goes, other companies' copies and its report included.
+    assert not dest.exists() and not folder.exists()
     text = offboard.render_receipt(receipt)
-    assert "Weekly review workspace: the company's copy deleted; 1 review session transcript deleted" in text
-    # A company that never shared and had no copy leaves the review history alone.
-    folder.mkdir(parents=True)
-    (folder / "r2.jsonl").write_text(json.dumps({"cwd": os.path.realpath(dest)}) + "\n")
+    assert (
+        "Weekly review workspace: the unfinished review was deleted (it held the company's copy); run gtm review "
+        "--fresh; 1 review session transcript deleted" in text
+    )
+    # A company that never shared still ends a review that was open while it was in.
+    review.prepare(home, dest, NOW.date())
     other = offboard.offboard_company(
         home, "carewell-clinics", workspace=home / "clients" / "gtm-client-carewell-clinics", review_session=dest
     )
-    assert not other["review_copy_removed"] and other["review_sessions_removed"] == 0 and folder.exists()
-    assert "held no copy of the company" in offboard.render_receipt(other)
+    assert not other["review_copy_removed"] and other["review_session_removed"] and not dest.exists()
+    assert "it held no copy of the company" in offboard.render_receipt(other)
+    # With no review open, the receipt says so and nothing is touched.
+    last = offboard.offboard_company(
+        home, "ledgerly", workspace=home / "clients" / "gtm-client-ledgerly", review_session=dest
+    )
+    assert not last["review_session_removed"] and last["review_sessions_removed"] == 0
+    assert "Weekly review workspace: no unfinished review on this computer" in offboard.render_receipt(last)
 
 
 # --------------------------------------------------------------------------- #
@@ -603,13 +612,14 @@ def test_offboarding_deletes_a_collected_review_that_holds_the_companys_evidence
     review.collect(home, dest, NOW.date())
     review.remove_session(dest)
     ref = _ref(home, "northwind-pay")
-    assert review.branches_bringing_back(shared, ref) == [branch]
+    assert review.pending_branches(shared) == [branch]
     receipt = offboard.offboard_company(
         home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay", today=NOW.date()
     )
     assert receipt["review_branches_deleted"] == [branch] and not git(shared, "branch", "--list", branch)
     text = offboard.render_receipt(receipt)
-    assert f"Unaccepted weekly review: {branch} deleted" in text and "gtm review --fresh" in text
+    assert f"Unaccepted weekly review: {branch} deleted" in text and "while the company was still in" in text
+    assert "gtm review --fresh" in text
     with pytest.raises(review.ReviewError, match="no weekly-review branch"):
         review.accept(home, NOW.date())
     assert ref not in "".join(p.read_text() for p in shared.rglob("*.md") if "review-log" not in p.parts)
@@ -625,8 +635,12 @@ def test_accept_refuses_and_deletes_a_review_collected_after_the_company_left(ho
     dest = tmp_path / "review-session"
     branch = _review_with_new_evidence(home, dest)
     ws = home / "clients" / "gtm-client-northwind-pay"
-    offboard.offboard_company(home, "northwind-pay", workspace=ws, review_session=dest, today=NOW.date())
-    review.collect(home, dest, NOW.date())  # the open session still held the evidence it had written
+    offboard.offboard_company(home, "northwind-pay", workspace=ws, today=NOW.date())
+    # Brought in by hand, past collect (which would refuse it): accept still checks the result.
+    work = dest / "shared"
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "--no-verify", "-m", "review")
+    git(shared, "fetch", "-q", work.resolve().as_uri(), f"+{branch}:{branch}")
     head = git(shared, "rev-parse", "HEAD")
     with pytest.raises(
         review.ReviewError, match=r"would put back evidence from a company that has left.*branch was deleted"
@@ -635,21 +649,70 @@ def test_accept_refuses_and_deletes_a_review_collected_after_the_company_left(ho
     assert git(shared, "rev-parse", "HEAD") == head and not git(shared, "branch", "--list", branch)
 
 
-def test_accept_still_merges_evidence_a_departed_company_agreed_to_keep(home: Path, tmp_path: Path) -> None:
+def test_offboarding_ends_every_unaccepted_review_even_one_without_the_company(home: Path, tmp_path: Path) -> None:
     from gtm import offboard
 
     shared = home / "shared"
-    seed_active_lesson(home)
-    offboard.offboard_company(
-        home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay", keep_lessons=True
-    )
-    ref = _ref(home, "northwind-pay")
-    assert review.branches_bringing_back(shared, ref) == []  # the main line still holds it, by agreement
     dest = tmp_path / "review-session"
     review.prepare(home, dest, NOW.date())
     (dest / "shared" / "review-log" / "2026-12-04.md").write_text("# Weekly review\n\nNothing new.\n")
     review.collect(home, dest, NOW.date())
-    assert review.accept(home, NOW.date())["merged"] == review.branch_for(NOW.date())
+    branch = review.branch_for(NOW.date())
+    ref = _ref(home, "carewell-clinics")
+    assert not review.holds(shared, branch, ref)  # carewell never shared: the branch holds nothing of it
+    receipt = offboard.offboard_company(home, "carewell-clinics")
+    assert receipt["review_branches_deleted"] == [branch] and review.pending_branches(shared) == []
+
+
+def test_collect_refuses_a_review_prepared_before_a_company_left(home: Path, tmp_path: Path) -> None:
+    from gtm import offboard
+
+    shared = home / "shared"
+    dest = tmp_path / "review-session"
+    _review_with_new_evidence(home, dest)
+    head = git(shared, "rev-parse", "HEAD")
+    # Offboarded without naming the open review (run by hand): collect itself ends it.
+    offboard.offboard_company(home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay")
+    with pytest.raises(review.ReviewError, match=r"northwind-pay left after this review was prepared.*deleted"):
+        review.collect(home, dest, NOW.date())
+    assert not dest.exists() and review.pending_branches(shared) == []
+    assert git(shared, "rev-parse", "HEAD") != head  # only the offboarding's own release moved it
+    assert "accept weekly review" not in git(shared, "log", "--format=%s")
+
+
+def test_collect_refuses_when_a_company_is_onboarded_again_meanwhile(home: Path, tmp_path: Path) -> None:
+    from gtm import offboard
+
+    dest = tmp_path / "review-session"
+    _review_with_new_evidence(home, dest)
+    old = registry.get(home, "ledgerly") or {}
+    offboard.offboard_company(home, "ledgerly", workspace=home / "clients" / "gtm-client-ledgerly")
+    registry.add(home, {**old, "status": "active", "share_lessons": True}, now=NOW)
+    with pytest.raises(review.ReviewError, match="ledgerly left after this review was prepared"):
+        review.collect(home, dest, NOW.date())
+    # A company that stopped sharing (still active) ends the review the same way.
+    registry.update(home, "ledgerly", share_lessons=False)  # onboarded again, but no workspace here yet
+    review.prepare(home, dest, NOW.date())
+    registry.update(home, "northwind-pay", share_lessons=False)
+    with pytest.raises(review.ReviewError, match="northwind-pay left"):
+        review.collect(home, dest, NOW.date())
+
+
+def test_accept_refuses_while_the_brain_still_holds_a_departed_company(home: Path, tmp_path: Path) -> None:
+    """Left by an offboarding from before it became final (or one that stopped part way)."""
+    shared = home / "shared"
+    seed_active_lesson(home)
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "review-log" / "2026-12-04.md").write_text("# Weekly review\n\nNothing new.\n")
+    review.collect(home, dest, NOW.date())
+    registry.update(home, "northwind-pay", status="inactive", share_lessons=False)  # as --keep-lessons left it
+    ref = _ref(home, "northwind-pay")
+    head = git(shared, "rev-parse", "HEAD")
+    with pytest.raises(review.ReviewError, match=rf"still holds evidence from a company that has left \({ref}\).*"
+                       "gtm offboard <company-id> again"):
+        review.accept(home, NOW.date())
+    assert git(shared, "rev-parse", "HEAD") == head and review.pending_branches(shared) != []
 
 
 def test_accept_checks_the_merged_result_whatever_the_route(home: Path, tmp_path: Path) -> None:
@@ -671,10 +734,106 @@ def test_accept_checks_the_merged_result_whatever_the_route(home: Path, tmp_path
     with pytest.raises(review.ReviewError, match=ref):
         review.accept(home, NOW.date())
     assert git(shared, "rev-parse", "HEAD") == head and git(shared, "status", "--porcelain") == ""
-    assert review._review_branches(shared) == []
+    assert review.pending_branches(shared) == []
 
 
 def test_the_privacy_search_fails_closed(home: Path, tmp_path: Path) -> None:
     with pytest.raises(review.ReviewError, match="could not search"):
-        review._holds(home / "shared", "no-such-revision", "c-00000000")
-    assert review.branches_bringing_back(tmp_path, "c-00000000") == []
+        review.holds(home / "shared", "no-such-revision", "c-00000000")
+    assert review.pending_branches(tmp_path) == []
+    with pytest.raises(review.ReviewError, match="could not search the files"):
+        review.holds(tmp_path, None, "c-00000000")
+
+
+def test_undo_never_puts_back_a_departed_companys_evidence(home: Path) -> None:
+    """A run that took something of a company out, undone after the company left, would put it back."""
+    shared = home / "shared"
+    ref = _ref(home, "carewell-clinics")
+    note = shared / "notes.md"
+    note.write_text(f"held by {ref}\n")
+    commit(shared, "a note naming the company")
+    note.unlink()
+    commit(shared, f"automated run\n\n{loop.RUN_TRAILER}: run-1\n")
+    registry.update(home, "carewell-clinics", status="inactive", share_lessons=False)
+    head = git(shared, "rev-parse", "HEAD")
+    with pytest.raises(loop.LoopError, match=rf"would put back evidence from a company that has left \({ref}\)"):
+        loop.undo(home, NOW.date(), run_id="run-1")
+    assert git(shared, "rev-parse", "HEAD") == head and git(shared, "status", "--porcelain") == ""
+    assert not note.exists()
+    # While the company is in, the same undo goes through.
+    registry.update(home, "carewell-clinics", status="active")
+    assert loop.undo(home, NOW.date(), run_id="run-1")["reverted"] and note.exists()
+
+
+def test_a_company_onboarded_again_brings_back_no_old_test(home: Path, tmp_path: Path) -> None:
+    """Onboarding again is a clean start: tests from before it are never read, and its old code stays departed."""
+    from gtm import offboard
+
+    shared = home / "shared"
+    seed_active_lesson(home)
+    old = registry.get(home, "ledgerly") or {}
+    ws = home / "clients" / "gtm-client-ledgerly"
+    keep = tmp_path / "old-ledgerly"
+    subprocess.run(["cp", "-a", str(ws), str(keep)], check=True)  # the company's own repo, restored later
+    offboard.offboard_company(home, "ledgerly", workspace=ws, today=NOW.date())
+    again = registry.add(home, {**old, "status": "active", "share_lessons": True}, now=NOW)
+    assert again["former_refs"] == [old["client_ref"]] and review.departed_refs(registry.load(home)) == [
+        old["client_ref"]
+    ]
+    subprocess.run(["cp", "-a", str(keep), str(ws)], check=True)
+    companies, _ = friday_prep.load_companies(home)
+    assert next(c for c in companies if c.client_id == "ledgerly").decisions == []
+    # A weekly review neither reads the old tests nor can carry the old code back.
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    report = json.loads((dest / "report.json").read_text())
+    assert old["client_ref"] not in json.dumps(report) and again["client_ref"] not in json.dumps(report["groups"])
+    review.collect(home, dest, NOW.date())
+    assert review.accept(home, NOW.date())["merged"]
+    assert not review.holds(shared, "HEAD", old["client_ref"])
+
+
+def test_rerunning_offboarding_leaves_reviews_written_after_the_company_left(home: Path, tmp_path: Path) -> None:
+    from gtm import offboard
+
+    shared = home / "shared"
+    offboard.offboard_company(home, "carewell-clinics")
+    dest = tmp_path / "review-session"
+    review.prepare(home, dest, NOW.date())
+    (dest / "shared" / "review-log" / "2026-12-04.md").write_text("# Weekly review\n\nNothing new.\n")
+    review.collect(home, dest, NOW.date())
+    branch = review.branch_for(NOW.date())
+    again = offboard.offboard_company(home, "carewell-clinics", review_session=dest)
+    assert again["review_branches_deleted"] == [] and review.pending_branches(shared) == [branch]
+    assert not again["review_session_removed"] and dest.exists()
+    # One that does carry the departed company's code still goes on a rerun.
+    work = dest / "shared"
+    (work / "notes.md").write_text(f"{_ref(home, 'carewell-clinics')}\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "--no-verify", "-m", "pasted")
+    git(shared, "fetch", "-q", work.resolve().as_uri(), f"+{branch}:{branch}")
+    assert offboard.offboard_company(home, "carewell-clinics")["review_branches_deleted"] == [branch]
+
+
+def test_no_release_goes_out_while_the_brain_holds_a_departed_company(home: Path) -> None:
+    """Stress trial 2, problem 10, end to end: whatever left the code behind, nothing publishes it."""
+    shared = home / "shared"
+    seed_active_lesson(home)
+    ref = _ref(home, "northwind-pay")
+    registry.update(home, "northwind-pay", status="inactive", share_lessons=False)  # as a half-done offboarding left it
+    tags = git(shared, "tag", "--list")
+    head = git(shared, "rev-parse", "HEAD")
+    reg = str(home / "registry" / "clients.json")
+    assert release.main(["patch", "--shared", str(shared), "--registry", reg, "--now", "2026-12-04T21:00:00Z"]) == 1
+    with pytest.raises(release.ReleaseError, match=rf"company that has left \({ref}\).*gtm offboard"):
+        release.release(shared, "patch", ["x"], NOW.date())
+    assert git(shared, "tag", "--list") == tags and git(shared, "rev-parse", "HEAD") == head
+    assert (shared / "VERSION").read_text().strip() == release.current_version(shared)
+    # The offboarding records may name the code; they alone don't block a release.
+    from gtm import offboard
+
+    offboard.offboard_company(home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay")
+    assert ref in (shared / "CHANGELOG.md").read_text()
+    assert release.main(["patch", "--shared", str(shared), "--registry", reg, "--now", "2026-12-04T21:00:00Z"]) == 0
+    # Without a registry next to the brain (a bare checkout) there is nothing to check against.
+    assert release.refuse_departed(home / "nowhere") is None

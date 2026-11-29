@@ -81,7 +81,8 @@ onboard options: --name NAME  --domain D (repeatable)  --alias A (repeatable)  -
 connect options: --header NAME (default Authorization)  --scheme WORD|none (default Bearer)
                  --read-tool NAME (repeatable: runs without asking; list only tools that never change anything)
                  --metrics-tool NAME (repeatable: a campaign-report tool; also counts as a read tool)
-offboard options: --keep-lessons (only for companies that opted in to sharing)  --yes
+offboard options: --yes  --key-deleted (you deleted a key kept in 1Password, Vault or your shell)
+                 Offboarding is final: every lesson and key copy goes; onboarding again starts clean
 leads options:   --column NAME (the email column's header; found automatically if left out)
                  --offline (format only: no DNS lookups)  --json
 review options:  --accept [--date YYYY-MM-DD]  --resume (reopen an unfinished review)  --keep
@@ -185,6 +186,22 @@ keychain_delete() {  # returns 0 if an item was deleted
       secret-tool clear service gtm account "$item" 2>/dev/null ;;
     *) return 1 ;;
   esac
+}
+
+keychain_delete_hand_made() {  # macOS: delete every copy of <item> saved under any account; prints removed, left or none
+  [[ "$(keychain_backend)" == macos ]] || { echo none; return 0; }
+  local item="$1" n=0 rc
+  valid_item "$item"
+  # shortcut: capped at 10 copies so a keychain that "deletes" without effect can't loop forever.
+  while (( n < 10 )); do
+    rc=0; security find-generic-password -s "$item" >/dev/null 2>&1 || rc=$?
+    [[ "$rc" == 0 ]] || break
+    security delete-generic-password -s "$item" >/dev/null 2>&1 || { echo left; return 0; }
+    n=$((n + 1))
+  done
+  if [[ "$rc" == 0 ]]; then echo left
+  elif (( n > 0 )); then echo removed
+  else echo none; fi
 }
 
 resolve_secret() {  # $1 = secret_ref; prints the secret on stdout for capture only
@@ -619,16 +636,17 @@ cmd_sync() {
 # offboard
 # --------------------------------------------------------------------------- #
 cmd_offboard() {
-  local id="" keep="" yes=""
+  local id="" yes="" key_deleted=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --keep-lessons) keep=1; shift ;;
+      --key-deleted) key_deleted=1; shift ;;
+      --keep-lessons) die "--keep-lessons was removed: offboarding always withdraws everything the company contributed" ;;
       --yes|-y) yes=1; shift ;;
       -*) die "unknown option $1 (see gtm help)" ;;
-      *) [[ -z "$id" ]] || die "usage: gtm offboard <company-id> [--keep-lessons] [--yes]"; id="$1"; shift ;;
+      *) [[ -z "$id" ]] || die "usage: gtm offboard <company-id> [--yes] [--key-deleted]"; id="$1"; shift ;;
     esac
   done
-  [[ -n "$id" ]] || die "usage: gtm offboard <company-id> [--keep-lessons] [--yes]"
+  [[ -n "$id" ]] || die "usage: gtm offboard <company-id> [--yes] [--key-deleted]"
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
   local dir plan; dir="$(client_dir "$id")"
@@ -638,26 +656,24 @@ cmd_offboard() {
     [[ -z "$salt" ]] || export GTM_REF_SALT="$salt"
   fi
   plan="$(python3 "$SCRIPTS/offboard_company.py" plan --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --review-session "$GTM_HOME/review-session")" || exit 1
-  local name status share secret_ref warnings
+  local name status secret_ref warnings
   name="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["display_name"])')"
   status="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
-  share="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin)["share_lessons"] else "")')"
   secret_ref="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret_ref"] or "")')"
   warnings="$(printf '%s' "$plan" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["warnings"]))')"
   local live
   live="$(printf '%s' "$plan" | python3 -c 'import json,sys; print(", ".join(map(str, json.load(sys.stdin)["live_sessions"])))')"
   [[ -z "$live" ]] || die "Claude Code is still running inside $dir or the weekly review workspace (process $live); quit those Claude Code sessions, then run gtm offboard again. Nothing was changed."
-  [[ -z "$keep" || -n "$share" ]] || die "$name never opted in to sharing lessons, so they can't be kept; run without --keep-lessons"
   [[ "$status" != inactive ]] || warn "$name is already offboarded; running again re-checks and cleans up"
 
   {
     printf '\nOffboarding %s (%s) will:\n' "$name" "$id"
-    if [[ -n "$keep" ]]; then printf '  - keep its anonymized lessons in your shared brain (the company opted in)\n'
-    else printf '  - withdraw every lesson and piece of evidence it contributed to your shared brain\n'; fi
+    printf '  - withdraw every lesson and piece of evidence it contributed to your shared brain\n'
+    printf '  - delete any unfinished or unaccepted weekly review (redo it with gtm review --fresh)\n'
     case "$secret_ref" in
-      keychain:*) printf '  - delete its sending-tool key from your keychain (%s)\n' "${secret_ref#keychain:}" ;;
+      keychain:*) printf '  - delete its sending-tool key from your keychain (%s), including any copy you saved by hand\n' "${secret_ref#keychain:}" ;;
       "") ;;
-      *) printf '  - remind you to delete its key at %s\n' "$secret_ref" ;;
+      *) printf '  - ask you to delete its key at %s (the receipt says NOT COMPLETE until you run it again with --key-deleted)\n' "$secret_ref" ;;
     esac
     [[ ! -d "$dir" ]] || printf '  - delete your local copy of its workspace (%s)\n' "$dir"
     printf '  - mark it inactive in your registry (its names stay blocked from the shared brain)\n'
@@ -676,20 +692,26 @@ cmd_offboard() {
   local key_status="not-applicable"
   case "$secret_ref" in
     keychain:*)
-      if keychain_delete "${secret_ref#keychain:}"; then
-        key_status=removed
-        # Record it now, so a run that fails later still reports the key truthfully.
-        python3 "$SCRIPTS/offboard_company.py" record-key --review "$REVIEW_DIR" --client-id "$id" || true
-      else
-        key_status=missing
-      fi ;;
+      local item="${secret_ref#keychain:}"
+      if keychain_delete "$item"; then key_status=removed; else key_status=missing; fi
+      # Offboarding is final, so a copy saved by hand (under the Mac user's account) goes too.
+      case "$(keychain_delete_hand_made "$item")" in
+        removed) key_status=removed ;;
+        left) key_status=left ;;
+      esac
+      # Record it now, so a run that fails later still reports the key truthfully.
+      [[ "$key_status" != removed ]] \
+        || python3 "$SCRIPTS/offboard_company.py" record-key --review "$REVIEW_DIR" --client-id "$id" || true ;;
     "") ;;
-    *) key_status=manual ;;
+    *) if [[ -n "$key_deleted" ]]; then key_status=confirmed; else key_status=manual; fi ;;
   esac
   local -a run=(run --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" --key-status "$key_status"
-                --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session")
-  [[ -z "$keep" ]] || run+=(--keep-lessons)
-  python3 "$SCRIPTS/offboard_company.py" "${run[@]}" || die "offboarding did not finish; fix the error above and run it again"
+                --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session"
+                --key-backend "$(keychain_backend)")
+  local rc=0
+  python3 "$SCRIPTS/offboard_company.py" "${run[@]}" || rc=$?
+  [[ "$rc" != 3 ]] || die "offboarding is NOT complete: follow Action needed at the top of the receipt above, then run gtm offboard $id again"
+  [[ "$rc" == 0 ]] || die "offboarding did not finish; fix the error above and run it again"
 }
 
 # --------------------------------------------------------------------------- #

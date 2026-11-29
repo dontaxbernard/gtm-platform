@@ -839,3 +839,29 @@ def test_active_lesson_stays_active_when_a_company_stops_sharing(home: Path) -> 
     path.write_text(render_frontmatter(data, body))
     later = group(report(home, date(2026, 12, 11)))
     assert later["verdict"] == "candidate" and later["reason"] == "single_client"
+
+
+def test_tests_from_before_onboarding_again_are_never_read(home: Path) -> None:
+    experiment(home, "ledgerly", MEDIUM_WIN)  # locked 2026-11-10
+    registry.update(home, "ledgerly", onboarded_at="2026-11-20T00:00:00Z")
+    companies, _ = friday_prep.load_companies(home)
+    assert next(c for c in companies if c.client_id == "ledgerly").decisions == []
+    experiment(home, "ledgerly", MEDIUM_WIN, slug="after-again", start=parse_ts("2026-11-21T17:00:00Z"))
+    companies, _ = friday_prep.load_companies(home)
+    assert [d["prereg"]["locked_at"][:10] for d in next(c for c in companies if c.client_id == "ledgerly").decisions] == [
+        "2026-11-21"
+    ]
+    since = parse_ts("2026-11-10T18:00:00Z")
+    assert not friday_prep._locked_after({"prereg": {}}, since) and not friday_prep._locked_after({}, since)
+    # Same day, an hour earlier: still from before onboarding again, so never read.
+    assert not friday_prep._locked_after({"prereg": {"locked_at": "2026-11-10T17:00:00Z"}}, since)
+    assert friday_prep._locked_after({"prereg": {"locked_at": "2026-11-10T18:00:00Z"}}, since)
+    # An entry that was onboarded again and lost its code never falls back to the old derived one.
+    registry.update(home, "ledgerly", former_refs=["c-0000aaaa"])
+    data = registry.load(home)
+    next(e for e in data["clients"] if e["id"] == "ledgerly").pop("client_ref")
+    registry.save(home, data)
+    with pytest.raises(friday_prep.PrepError, match="lost its client_ref"):
+        friday_prep.load_companies(home)
+    with pytest.raises(offboard.OffboardError, match="lost its client_ref"):
+        offboard.plan_company(home, "ledgerly")
