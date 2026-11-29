@@ -24,6 +24,7 @@ from gtm.util import (
     read_json,
     sha256_bytes,
     sha256_obj,
+    write_text,
 )
 
 INDEX_NAME = "index.json"
@@ -290,7 +291,7 @@ def render(index: dict[str, Any]) -> str:
 
 def write_index(root: Path) -> Path:
     path = root / INDEX_NAME
-    path.write_text(render(build_index(root)), encoding="utf-8")
+    write_text(path, render(build_index(root)))
     return path
 
 

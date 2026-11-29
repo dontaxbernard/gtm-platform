@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from gtm import friday_prep, prereg, provenance, release
 from gtm.bootstrap import BootstrapError, git, is_repo
 from gtm.config import load_config
-from gtm.util import NOW_HELP, fmt_ts, override_clock, read_frontmatter, read_json, utcnow
+from gtm.util import NOW_HELP, fmt_ts, override_clock, read_frontmatter, read_json, utcnow, write_text
 
 RUN_TRAILER = "Gtm-Run"
 UNDO_TRAILER = "Gtm-Undo"
@@ -130,7 +130,7 @@ def learning_loop(
     lines += [f"- Still supported, review date moved: `{lid}`" for lid in done.refreshed]
     lines += ["", f"Companies read: {out['contributing']} (as client_ref only). New evidence waiting for "
               f"`gtm review`: {out['pending_review']} group(s)."]  # fmt: skip
-    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text(log, "\n".join(lines) + "\n")
     from gtm import index as gindex
 
     gindex.write_index(shared)
@@ -304,7 +304,7 @@ def write_digest(root: Path, review: Path, now: datetime, run_id: str, today: da
     text, actions = digest_text(root, review, now, today)
     path = root / DIGEST_DIR / f"{today.isoformat()}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    write_text(path, text)
     committed = False
     if is_repo(root):
         rel = path.relative_to(root).as_posix()

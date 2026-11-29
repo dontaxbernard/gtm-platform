@@ -24,7 +24,16 @@ from gtm import anonymize
 from gtm import index as gindex
 from gtm.bootstrap import BootstrapError, git
 from gtm.schema import validate as schema_validate
-from gtm.util import dump_json, dump_yaml, load_yaml, read_frontmatter, read_json, render_frontmatter, write_json
+from gtm.util import (
+    dump_json,
+    dump_yaml,
+    load_yaml,
+    read_frontmatter,
+    read_json,
+    render_frontmatter,
+    write_json,
+    write_text,
+)
 
 SHARED_ALLOWED = (
     "lessons/",
@@ -182,9 +191,9 @@ def _load(path: Path, fmt: str) -> tuple[dict[str, Any], str]:
 
 def _save(path: Path, fmt: str, data: dict[str, Any], body: str) -> None:
     if fmt == "md":
-        path.write_text(render_frontmatter(data, body), encoding="utf-8")
+        write_text(path, render_frontmatter(data, body))
     elif fmt == "yaml":
-        path.write_text(dump_yaml(data), encoding="utf-8")
+        write_text(path, dump_yaml(data))
     else:
         write_json(path, data)
 
@@ -257,7 +266,7 @@ def export_main(argv: Sequence[str] | None = None) -> int:
         print(f"export_jsonl: {exc}", file=sys.stderr)
         return 1
     if args.out:
-        args.out.write_text(text, encoding="utf-8")
+        write_text(args.out, text)
     else:
         sys.stdout.write(text)
     return 0

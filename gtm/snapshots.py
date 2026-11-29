@@ -21,7 +21,7 @@ from typing import Any
 from gtm import anonymize, provenance
 from gtm import index as gindex
 from gtm.schema import validate as schema_validate
-from gtm.util import NOW_HELP, SCHEMA_VERSION, dump_json, fmt_ts, override_clock, utcnow
+from gtm.util import NOW_HELP, SCHEMA_VERSION, dump_json, fmt_ts, override_clock, utcnow, write_text
 
 # Channel-agnostic aggregate counters (spec §0.1.7).
 NUMERIC_FIELDS = (
@@ -171,7 +171,7 @@ def store(root: Path, snapshot: Mapping[str, Any]) -> Path:
     if path.exists():
         raise SnapshotError(f"{path.name} already exists; snapshots are immutable")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump_json(dict(snapshot)), encoding="utf-8")
+    write_text(path, dump_json(dict(snapshot)))
     return path
 
 

@@ -39,6 +39,7 @@ from gtm.util import (
     read_frontmatter,
     read_json,
     render_frontmatter,
+    write_text,
 )
 
 SCHEMA_VERSION = 1
@@ -839,7 +840,7 @@ def _hold(by: Sequence[str], today: date, until: str, return_to: str) -> dict[st
 
 def _save(path: Path, data: Mapping[str, Any], body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_frontmatter(data, body), encoding="utf-8")
+    write_text(path, render_frontmatter(data, body))
 
 
 def _new_entry(
@@ -1035,7 +1036,7 @@ def _draft_playbooks(workspace: Path, report: Mapping[str, Any], skipped: list[s
             continue
         shared_pb["title"] = f"{TODO}: {shared_pb.get('title', 'playbook')}"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(dump_yaml(shared_pb), encoding="utf-8")
+        write_text(target, dump_yaml(shared_pb))
         written.append(target.relative_to(workspace).as_posix())
     return written
 
@@ -1051,7 +1052,7 @@ def write_noop_log(shared: Path, report: Mapping[str, Any], today: date) -> Path
         f"not sharing: {report.get('skipped_clients', 0)}",
         f"- Shared brain version: {report.get('shared_version')}",
     ]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text(path, "\n".join(lines) + "\n")
     return path
 
 
@@ -1080,7 +1081,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.out:
             report = build_report(args.workspace, today, audit=args.audit, plugin_data=args.plugin_data)
-            args.out.write_text(render_report(report), encoding="utf-8")
+            write_text(args.out, render_report(report))
             print(
                 json.dumps(
                     {

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from gtm import index as gindex
 from gtm.bootstrap import BootstrapError, commit_all, git, is_repo, semver
-from gtm.util import read_frontmatter, write_frontmatter
+from gtm.util import read_frontmatter, write_frontmatter, write_text
 
 PARTS = ("major", "minor", "patch")
 
@@ -45,7 +45,7 @@ def add_changelog_entry(shared: Path, version: str, today: date, notes: list[str
     entry = f"## {version} ({today.isoformat()})\n" + "".join(f"- {n}\n" for n in notes) + "\n"
     m = re.search(r"^## ", text, flags=re.M)
     text = text[: m.start()] + entry + text[m.start() :] if m else text.rstrip() + "\n\n" + entry
-    path.write_text(text, encoding="utf-8")
+    write_text(path, text)
 
 
 def mark_released(shared: Path, version: str) -> list[str]:
@@ -118,7 +118,7 @@ def release(
     new = next_version(current_version(shared), part)
     while is_repo(shared) and tag_exists(shared, f"v{new}"):
         new = next_version(new, "patch")  # never reuse a tag: it would still point at the old content
-    (shared / "VERSION").write_text(new + "\n", encoding="utf-8")
+    write_text(shared / "VERSION", new + "\n")
     add_changelog_entry(shared, new, today, notes)
     if mark:
         mark_released(shared, new)

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from gtm.config import load_config
+from gtm.util import write_text
 
 LABEL = "com.gtm.weekly"
 MARK_BEGIN = "# >>> gtm weekly jobs (managed by gtm schedule) >>>"
@@ -114,7 +115,7 @@ def install(gtm: Path, gtm_home: Path, shared: Path) -> dict[str, Any]:
             "StandardErrorPath": str(log),
             "RunAtLoad": False,
         }
-        path.write_bytes(plistlib.dumps(data))
+        write_text(path, plistlib.dumps(data))
         domain = f"gui/{os.getuid()}"
         _run(["launchctl", "bootout", domain, str(path)])  # replace an older copy; fine if none
         loaded = _run(["launchctl", "bootstrap", domain, str(path)])
