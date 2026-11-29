@@ -601,6 +601,20 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             if reason:
                 asks.append(Decision(DENY if review else ASK, "G8", f"This {reason}. Confirm with the operator."))
 
+        # Retiring a snapshot takes its numbers out of every test, and the usual reason a pull looks lower is that
+        # the new pull is partial, not that the stored one is wrong: the operator says yes first (stress trial 2, #7).
+        if any(
+            os.path.basename(w) == "snapshot.py" and words[i + 1 : i + 2] == ["retire"] for i, w in enumerate(words)
+        ):
+            asks.append(
+                Decision(
+                    DENY if review else ASK,
+                    "G8",
+                    "Retiring a snapshot takes its numbers out of every test. A lower pull is usually a partial one,"
+                    " not a wrong snapshot: confirm with the operator which snapshot is wrong.",
+                )
+            )
+
         # Inline interpreters that write files.
         if name.startswith(("python", "node", "ruby", "perl", "deno", "bun")) and any(
             a in {"-c", "-e", "--eval", "-p"} for a in args

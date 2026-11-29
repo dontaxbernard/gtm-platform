@@ -1430,3 +1430,18 @@ def test_session_key_in_a_file_fails_the_secret_scan(monkeypatch: pytest.MonkeyP
     assert anonymize.find_secrets(f"token: {key}\n") == []
     monkeypatch.setenv("GTM_SENDING_KEY", key)
     assert [f.match for f in anonymize.find_secrets(f"token: {key}\n")] == [key]
+
+
+def test_a_snapshot_retire_asks_the_operator_and_a_hand_delete_is_denied(client_ws: Path) -> None:
+    """Stress trial 2, problem 7: a bad snapshot is retired through the script once the operator says yes, never
+    removed by hand."""
+    reason = '--reason "the tool reported 10^18 sends"'
+    for script in (f"python3 {REPO}/scripts/snapshot.py", f"{REPO}/scripts/snapshot.py"):
+        retire = f"{script} retire 2026-11-20T1000Z-sending-c1abc123.json {reason}"
+        assert decide(client_ws, "Bash", {"command": retire}) == ("ask", "G8")
+    # Negative: storing typed numbers through the same script still runs unprompted.
+    store = f"python3 {REPO}/scripts/snapshot.py --source manual --file numbers.json"
+    assert decide(client_ws, "Bash", {"command": store}) == ("pass", "-")
+    assert decide(client_ws, "Bash", {"command": "rm snapshots/2026-11-20T1000Z-sending-c1abc123.json"})[0] == "deny"
+    mv = "mv snapshots/2026-11-20T1000Z-sending-c1abc123.json snapshots/retired/"
+    assert decide(client_ws, "Bash", {"command": mv})[0] == "deny"
