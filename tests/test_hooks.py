@@ -396,6 +396,8 @@ CLIENT_BASH = [
     ("cat $UNSET_VAR_FOR_TEST/x", "ask"),
     ("rm index.json", "deny"),
     ("echo '{}' > snapshots/x.json", "deny"),
+    ("rm snapshots/x.json", "deny"),  # a deleted pull would move a re-check's pick
+    ("mv snapshots/x.json /tmp/x.json", "deny"),
     ("echo '{}' > ~/.config/gtm/pulls/northwind-pay/abc.json", "deny"),
     ("cp x.json gtm/pulls/", "deny"),
     ("awk 'BEGIN{print 1 > \"gtm/pulls/a.json\"}'", "deny"),

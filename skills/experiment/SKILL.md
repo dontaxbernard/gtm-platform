@@ -60,11 +60,33 @@ Report the computed result exactly as written in the file: outcome, confidence, 
   ```bash
   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py promote-winner <id> --mechanism "..." --falsifier "..." --boundary "..." --title "..."
   ```
+- **`outcome: win` with `guardrail_watch` on the winning arm** → the test won, but its safety is unproven. It gets one re-check, which is a safety check, not a second chance for the lift: confidence can't rise above what the numbers at conclusion supported. Conclude prints `recheck`: the winning arm and the running total of delivered it must reach, twice what it had (1 complaint in 690 delivered sets a total of 1,380, so about 690 more, not 1,380 more). That number is fixed now, so the re-check can't wait for a lucky dip. Tell the operator:
+  - Keep the same campaign sending the winning arm to the same audience, with the same copy and sending domain: don't add leads, change the copy or swap domains, or the re-check no longer tests the winner. The engine can't see this, so it is the operator's promise: before the extra sends start, write in the decision's notes which leads they go to. Stopping the losing arms is fine; their counts stay as they were.
+  - This sends that arm to more people while its safety is unproven. If complaints look real in the sending tool, pause it and abandon the re-check.
+  - Pull numbers often as the arm nears the number (`/gtm:sending-tool`), and pause or slow that arm once it reaches it. Every rate is worked out against exactly the number (1,380), and every bounce, complaint and unsubscribe up to the later pull counts against it, so sends past the number can only raise the rates. If the first pull past it is more than 10% past the number (over 1,518 for 1,380), the re-check is spent and the win stays at `low`.
+  - Pull again at least 7 days later: bounces, complaints and unsubscribes are read from the first pull after those 7 days, because complaints and unsubscribes arrive late.
+  - A clean re-check only means the sending tool saw no more complaints. Some inboxes don't report complaints one by one (Gmail only shows totals in Postmaster Tools), so check those too before promoting.
+  Then run:
+  ```bash
+  python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py recheck <id>
+  ```
+  It picks those two pulls itself; you never choose numbers. While a pull is missing it refuses, says what it waits for and changes nothing, and that refusal doesn't use up the re-check. It also refuses while any snapshot can't be read or a pull of this campaign fails its seal: restore it from git. The new results replace the old ones: a cleared watch can be promoted as above, a watch that stays keeps it at `low`, and a breach makes it a loss. It can't be run again. If the new numbers were typed by hand, a second person must run `new_entry.py verify <id> --by @handle` after the re-check before it can be promoted. If the arm never reaches the number, the win stays at `low`.
 - **`outcome: loss`** → offer to log an anti-pattern with the failure mode, suspected cause and what to do instead. Guardrail losses are tagged `failure_class: deliverability` automatically.
   ```bash
   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py log-anti-pattern <id> --failure-mode "..." --suspected-cause "..." --do-instead "..."
   ```
 - **`inconclusive`** → record what was learned in the notes; suggest a larger or sharper follow-up test as a new decision.
+
+### Results recorded under an older rule
+When `validate.py` says results "do not match a recomputation", a rule may have changed since the test concluded (for example the guardrail rule, which once called one spam complaint a loss). List them; this changes nothing:
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py rejudge
+```
+Each row shows `was` and `now`. Show the operator every row and let them approve each one; never apply one they haven't. `now` may say `abandoned`: the test was stopped early on a breach the current rule doesn't count, so its numbers can't give a result. `recheck` means it is now a watched win (see above); its re-check uses pulls made after the test's original conclusion, so one taken months later is likely to be far past the number and spent. `blocked_by` names a winner or anti-pattern in this workspace built from the old result: it must be deleted first, with the operator's yes, so say plainly that it will be gone. It doesn't see a lesson already released into the shared brain: check `/gtm:shared-brain` for one whose evidence names this decision and tell the operator before applying. Then, for one approved decision:
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py rejudge <id> --apply
+```
+The old result is kept in full under `rejudged`.
 
 ### Abandon
 Changing the design of a running test means abandoning it and planning a new one:

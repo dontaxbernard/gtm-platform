@@ -394,6 +394,87 @@
         "string",
         "null"
       ]
+    },
+    "recheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "first_arm_map",
+        "late_snapshot",
+        "rechecked_at"
+      ],
+      "properties": {
+        "first_arm_map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "snapshot",
+              "arm_ref"
+            ],
+            "properties": {
+              "snapshot": {
+                "type": "string",
+                "pattern": "^snap-\\d{8}T\\d{4}Z-[a-z0-9]+-[a-z0-9]+$"
+              },
+              "arm_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "rechecked_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+        },
+        "late_snapshot": {
+          "type": "string",
+          "pattern": "^snap-\\d{8}T\\d{4}Z-[a-z0-9]+-[a-z0-9]+$"
+        }
+      }
+    },
+    "rejudged": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "was"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z$"
+          },
+          "was": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "outcome",
+              "confidence"
+            ],
+            "properties": {
+              "outcome": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "confidence": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "results": {
+            "type": "object"
+          }
+        }
+      }
     }
   }
 }
