@@ -11,13 +11,14 @@ Results are only ever computed here, from hashed snapshots. Nothing in a
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from gtm import anonymize, compliance, prereg, provenance, stats
 from gtm import index as gindex
@@ -27,6 +28,7 @@ from gtm.util import (
     NOW_HELP,
     SCHEMA_VERSION,
     FrontmatterError,
+    WorkspaceBusy,
     fmt_ts,
     override_clock,
     rand4,
@@ -34,6 +36,7 @@ from gtm.util import (
     read_json,
     slugify,
     utcnow,
+    workspace_lock,
     write_frontmatter,
 )
 from gtm.validation import peeking_error, winner_rule_errors
@@ -114,6 +117,25 @@ class ClientRepo:
 
     def reindex(self) -> None:
         gindex.write_index(self.root)
+
+
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def _one_at_a_time(step: Callable[Concatenate[ClientRepo, P], R]) -> Callable[Concatenate[ClientRepo, P], R]:
+    """Run a step that reads the company's tests and then changes one under the workspace lock, so two sessions
+    can't both pass a check (overlap, send cap, still running) and then both write."""
+
+    @functools.wraps(step)
+    def run(repo: ClientRepo, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            with workspace_lock(repo.root):
+                return step(repo, *args, **kwargs)
+        except WorkspaceBusy as exc:
+            raise EntryError(str(exc)) from None
+
+    return run
 
 
 def _owner(value: str | None) -> str:
@@ -270,6 +292,7 @@ def plan(
     return path
 
 
+@_one_at_a_time
 def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
     """Lock the pre-registration at launch (status: running)."""
     path, d, body = repo.decision(decision_id)
@@ -328,6 +351,7 @@ def _check_daily_cap(repo: ClientRepo, decision_id: str, d: Mapping[str, Any]) -
         )
 
 
+@_one_at_a_time
 def attach_snapshot(repo: ClientRepo, decision_id: str, mapping: Mapping[str, tuple[str, str]]) -> dict[str, Any]:
     """Map arms to snapshot arms: {arm_id: (snapshot_id, arm_ref)}."""
     path, d, body = repo.decision(decision_id)
@@ -354,6 +378,7 @@ def attach_snapshot(repo: ClientRepo, decision_id: str, mapping: Mapping[str, tu
     return d
 
 
+@_one_at_a_time
 def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
     """Compute results from snapshots and conclude. Enforces peeking rules."""
     now = now or utcnow()
@@ -404,6 +429,7 @@ def sample_check(d: Mapping[str, Any], results: Mapping[str, Any], th: Mapping[s
     }
 
 
+@_one_at_a_time
 def reseal(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
     """Upgrade a decision locked before seal v2 (which also covers type and channel), or seal a running
     non-experiment from before such decisions had to be locked."""
@@ -417,6 +443,7 @@ def reseal(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> d
     return sealed
 
 
+@_one_at_a_time
 def verify_manual(repo: ClientRepo, decision_id: str, verifier: str) -> dict[str, Any]:
     """A second person verifies hand-entered numbers; recomputes results if concluded."""
     path, d, body = repo.decision(decision_id)
@@ -434,6 +461,7 @@ def verify_manual(repo: ClientRepo, decision_id: str, verifier: str) -> dict[str
     return d
 
 
+@_one_at_a_time
 def abandon(repo: ClientRepo, decision_id: str, reason: str, now: datetime | None = None) -> dict[str, Any]:
     path, d, body = repo.decision(decision_id)
     if d.get("status") not in ("planned", "running"):
@@ -451,6 +479,7 @@ def abandon(repo: ClientRepo, decision_id: str, reason: str, now: datetime | Non
     return d
 
 
+@_one_at_a_time
 def promote_winner(
     repo: ClientRepo,
     decision_id: str,
@@ -500,6 +529,7 @@ def promote_winner(
     return path
 
 
+@_one_at_a_time
 def recheck(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
     """The one re-check of a watched win, on numbers picked by rule (`provenance.recheck_arm_map`): sends counted
     when the winning arm reached the sample set at conclusion, complaints a week later. They replace the results,
@@ -532,6 +562,7 @@ def recheck(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> 
     return new
 
 
+@_one_at_a_time
 def rejudge(
     repo: ClientRepo, decision_id: str | None = None, *, apply: bool = False, now: datetime | None = None
 ) -> list[dict[str, Any]]:

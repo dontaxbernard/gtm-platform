@@ -24,12 +24,14 @@ from gtm.schema import validate as schema_validate
 from gtm.util import (
     NOW_HELP,
     SCHEMA_VERSION,
+    WorkspaceBusy,
     dump_json,
     fmt_ts,
     override_clock,
     read_frontmatter,
     read_json,
     utcnow,
+    workspace_lock,
     write_text,
 )
 
@@ -236,6 +238,15 @@ def _users(root: Path, snap_id: str) -> tuple[list[str], list[str]]:
 
 
 def retire(root: Path, ref: str, *, reason: str, by: str, now: datetime | None = None) -> tuple[Path, list[str]]:
+    """See `_retire`; run under the workspace lock, so a test can't be attached to the snapshot meanwhile."""
+    try:
+        with workspace_lock(root):
+            return _retire(root, ref, reason=reason, by=by, now=now)
+    except WorkspaceBusy as exc:
+        raise SnapshotError(str(exc)) from None
+
+
+def _retire(root: Path, ref: str, *, reason: str, by: str, now: datetime | None = None) -> tuple[Path, list[str]]:
     """Move a bad snapshot out of use, with who, when and why: (where it went, notes for the operator). It goes to
     ``snapshots/retired/`` whole, so the record stays, but nothing reads its numbers any more: not tests, not the
     next pull's went-backwards check. A concluded or locked decision whose numbers come from it blocks the retire,

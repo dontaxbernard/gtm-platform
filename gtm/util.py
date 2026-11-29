@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -11,7 +12,9 @@ import re
 import secrets
 import stat
 import string
-from collections.abc import Iterable, Mapping
+import threading
+import time
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -99,6 +102,56 @@ def write_text(path: Path, data: str | bytes, *, mode: int | None = None) -> Non
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         raise
+
+
+class WorkspaceBusy(RuntimeError):
+    pass
+
+
+_HELD = threading.local()
+LOCK_WAIT = 10.0  # seconds a change waits for another one in the same workspace
+
+
+@contextlib.contextmanager
+def workspace_lock(root: Path, wait: float | None = None) -> Iterator[None]:
+    """One change to a company's tests at a time (stress trial 2, problem 6: launches fired at the same moment
+    from two sessions all passed the overlap and send-cap checks, since each read the tests before the others
+    wrote). The lock is ``.gtm/decisions.lock`` in the workspace; a second change waits for the first, then reads
+    what it wrote. Nested use in one thread is a no-op, so a locked step can call another."""
+    # shortcut: what this doesn't do:
+    # - it serializes gtm's own commands in one checkout only: two sessions in separate git worktrees or clones of
+    #   the company repo each have their own lock and their own decisions, and the clash shows only at merge;
+    # - a hand edit (which the guard blocks), a git pull, `plan` and importing pulls of one campaign aren't locked;
+    # - flock is advisory and local: two computers sharing the folder over a network drive aren't covered;
+    # - it guards gtm's record, not the sending tool: a send started there by hand isn't stopped;
+    # - a change still waiting after LOCK_WAIT seconds stops with a message rather than waiting longer;
+    # - tested on Linux only (CI); flock works the same on macOS.
+    key = os.path.realpath(root)
+    held: set[str] = getattr(_HELD, "roots", set())
+    if key in held:
+        yield
+        return
+    path = Path(key) / ".gtm" / "decisions.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
+    with path.open("a") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise WorkspaceBusy(
+                        "another gtm command is changing this company's tests right now; run this again when it"
+                        " finishes. Nothing was changed"
+                    ) from None
+                time.sleep(0.05)
+        _HELD.roots = held | {key}
+        try:
+            yield
+        finally:
+            _HELD.roots = held
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def write_json(path: Path, obj: Any) -> None:

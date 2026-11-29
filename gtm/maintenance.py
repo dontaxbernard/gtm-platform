@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -25,12 +26,14 @@ from gtm import index as gindex
 from gtm.bootstrap import BootstrapError, git
 from gtm.schema import validate as schema_validate
 from gtm.util import (
+    WorkspaceBusy,
     dump_json,
     dump_yaml,
     load_yaml,
     read_frontmatter,
     read_json,
     render_frontmatter,
+    workspace_lock,
     write_json,
     write_text,
 )
@@ -199,7 +202,17 @@ def _save(path: Path, fmt: str, data: dict[str, Any], body: str) -> None:
 
 
 def migrate(root: Path, *, apply: bool = False) -> list[dict[str, Any]]:
-    """Every file below the current schema version, with the steps that would bring it up (applied if asked)."""
+    """Every file below the current schema version, with the steps that would bring it up (applied if asked).
+    Applying in a company workspace takes the workspace lock, so it can't rewrite a test another step is changing."""
+    lock = workspace_lock(root) if apply and gindex.repo_kind(root) == "client" else contextlib.nullcontext()
+    try:
+        with lock:
+            return _migrate(root, apply=apply)
+    except WorkspaceBusy as exc:
+        raise MaintenanceError(str(exc)) from None
+
+
+def _migrate(root: Path, *, apply: bool) -> list[dict[str, Any]]:
     out = []
     for path, kind, fmt in _entries(root):
         if not path.is_file():

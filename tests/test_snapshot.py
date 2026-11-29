@@ -155,7 +155,9 @@ def _stored(root: Path, contacted: int, at: str) -> tuple[Path, dict]:
 
 
 def _tree(root: Path) -> dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    # .gtm/ holds local state such as the workspace lock, never the company's data.
+    files = (p for p in sorted(root.rglob("*")) if p.is_file() and ".gtm" not in p.relative_to(root).parts)
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in files}
 
 
 def test_retire_moves_a_bad_snapshot_out_of_use_with_who_when_and_why(client_repo: Path) -> None:
