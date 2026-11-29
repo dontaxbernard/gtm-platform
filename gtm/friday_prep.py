@@ -372,8 +372,17 @@ def build_report(
         pattern_keys = keys_text.split("+")
         fresh = by_group[key]
         existing = by_key.get(key)
-        known = {str(x.get("decision_id")) for x in (existing.data.get("evidence") or [])} if existing else set()
-        new = [ev for ev in fresh if ev["decision_id"] not in known]
+        known = (
+            {str(x.get("decision_id")): x.get("confidence") for x in (existing.data.get("evidence") or [])}
+            if existing
+            else {}
+        )
+        # A listed result whose confidence rose since (a re-check, or numbers verified by a second person) is new
+        # again. A drop is not new evidence: counting it would mark a weakened lesson as freshly supported.
+        # shortcut: a drop is not shown anywhere yet; add a "weakened" signal if a rejudge ever lowers one.
+        new = [
+            ev for ev in fresh if ev["decision_id"] not in known or _rose(known[ev["decision_id"]], ev["confidence"])
+        ]
         # Evidence already in the entry (possibly from companies no longer read) counts too.
         carried = (
             [
@@ -589,6 +598,12 @@ def build_report(
         "version_bump": _version_bump(groups, [*deprecations, *held, *hold_reviews], due, changed_efficacy, noop),
     }
     return report
+
+
+def _rose(stored: Any, now: str) -> bool:
+    """True if `now` is a higher confidence than `stored`; an unknown stored value never counts as a rise."""
+    order = stats.CONFIDENCE_ORDER
+    return stored in order and order.index(now) > order.index(stored)
 
 
 def _on_hold(data: Mapping[str, Any]) -> bool:

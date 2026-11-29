@@ -64,6 +64,7 @@ def experiment(
     start: datetime = START,
     conclude: bool = True,
     root: Path | None = None,
+    source: str = "sending",
 ) -> str:
     repo = entries.ClientRepo(root or home / "clients" / f"gtm-client-{cid}")
     path = entries.plan(
@@ -83,6 +84,7 @@ def experiment(
         repo.root,
         {"arm-a": arm_counts(*a), "arm-b": arm_counts(*b)},
         ts(8, start),
+        source=source,
         campaign_ref=f"camp-{slug[:6]}{int(start.timestamp()) % 1000}",
     )
     entries.attach_snapshot(repo, dec_id, {"A": (snap["id"], "arm-a"), "B": (snap["id"], "arm-b")})
@@ -581,6 +583,68 @@ def test_missing_workspace_and_cli(home: Path, tmp_path: Path, capsys: Any) -> N
     assert friday_prep.main(["--workspace", str(home), "--out", str(out)]) == 1
     assert "workspace is not under" in capsys.readouterr().err
     assert friday_prep.main(["--workspace", str(tmp_path / "nowhere"), "--out", str(out)]) == 1
+
+
+def test_a_listed_result_whose_confidence_rises_counts_as_new_evidence(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    dec_id = experiment(home, "ledgerly", MEDIUM_WIN, source="manual")  # unverified hand numbers: capped at low
+    first = report(home)
+    assert group(first)["verdict"] == "candidate" and group(first)["new_evidence"] == 2
+    friday_prep.apply(home, first, TODAY)
+    path = home / group(first)["entry_path"]
+    finish(path)
+    assert read_frontmatter(path)[0]["status"] == "candidate"
+    # Nothing changed: the listed results are not new.
+    assert group(report(home, date(2026, 12, 11)))["new_evidence"] == 0
+    entries.verify_manual(entries.ClientRepo(home / "clients" / "gtm-client-ledgerly"), dec_id, "@second-person")
+    later = report(home, date(2026, 12, 11))
+    g = group(later)
+    assert g["existing_entry"] == path.stem and g["verdict"] == "promote_segment" and g["new_evidence"] == 1
+    friday_prep.apply(home, later, date(2026, 12, 11))
+    data, _ = read_frontmatter(path)
+    assert data["status"] == "active" and sorted(ev["confidence"] for ev in data["evidence"]) == ["medium", "medium"]
+    # Stored at its new confidence, it is not new again the week after.
+    assert group(report(home, date(2026, 12, 18)))["new_evidence"] == 0
+
+
+def test_a_listed_result_whose_confidence_drops_is_not_new_evidence(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    dec_id = experiment(home, "ledgerly", MEDIUM_WIN)
+    first = report(home)
+    friday_prep.apply(home, first, TODAY)
+    path = home / group(first)["entry_path"]
+    finish(path)
+    before = read_frontmatter(path)[0]
+    assert before["status"] == "active"
+    # A later re-judgement lowers one result: that is not support, so the lesson is not re-validated.
+    repo = entries.ClientRepo(home / "clients" / "gtm-client-ledgerly")
+    dpath, d, body = repo.decision(dec_id)
+    d["results"]["confidence"] = "low"
+    repo.save_decision(dpath, d, body)
+    later = report(home, date(2026, 12, 11))
+    assert group(later)["new_evidence"] == 0 and later["version_bump"]["level"] != "MINOR"
+    done = friday_prep.apply(home, later, date(2026, 12, 11))
+    after = read_frontmatter(path)[0]
+    assert group(later)["entry_path"] not in done.written
+    assert (after["review_by"], after["last_validated"], after["evidence"]) == (
+        before["review_by"],
+        before["last_validated"],
+        before["evidence"],
+    )
+
+
+def test_a_listed_result_with_no_stored_confidence_is_not_new_evidence(home: Path) -> None:
+    experiment(home, "northwind-pay", MEDIUM_WIN)
+    experiment(home, "ledgerly", MEDIUM_WIN)
+    first = report(home)
+    friday_prep.apply(home, first, TODAY)
+    path = home / group(first)["entry_path"]
+    finish(path)
+    data, body = read_frontmatter(path)
+    for ev in data["evidence"]:
+        del ev["confidence"]  # an entry edited by hand, or written before confidence was stored
+    path.write_text(render_frontmatter(data, body))
+    assert group(report(home, date(2026, 12, 11)))["new_evidence"] == 0
 
 
 def test_candidate_becomes_active_when_a_second_company_agrees(home: Path) -> None:
