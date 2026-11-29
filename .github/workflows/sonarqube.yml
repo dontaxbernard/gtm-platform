@@ -1,0 +1,111 @@
+name: sonarqube
+
+# Weekly SonarQube Community scan, plus a pip-audit of the scanners' own packages. The SonarQube server
+# runs inside this job and is thrown away with it: no hosted service, and no stored token (a one-time
+# password and token are made here). The job fails if the scan breaks, if SonarQube's findings differ
+# from the reviewed list below, or if a scanner package has a new known vulnerability.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sonarqube:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: pip-audit of the scanners' own packages
+        run: |
+          python -m venv ~/scan && ~/scan/bin/pip install --require-hashes --no-deps -r requirements-security.txt
+          ~/scan/bin/pip-audit -r requirements-security.txt --require-hashes --disable-pip --no-deps \
+            --progress-spinner off
+          # Semgrep 1.185.0 pins these exactly. They are in its MCP server, telemetry and file-matching
+          # libraries; it runs only in CI on this repository with telemetry off, and none of it ships.
+          # shortcut: ignored by id until Semgrep releases newer pins; drop each line when it does.
+          ~/scan/bin/pip-audit -r requirements-semgrep.txt --require-hashes --disable-pip --no-deps \
+            --progress-spinner off \
+            --ignore-vuln CVE-2026-59951 --ignore-vuln CVE-2026-116684 --ignore-vuln CVE-2026-116685 \
+            --ignore-vuln CVE-2026-116686 --ignore-vuln CVE-2026-115563 \
+            --ignore-vuln CVE-2026-114603 --ignore-vuln CVE-2026-126360 \
+            --ignore-vuln CVE-2026-132276
+      - name: Start SonarQube Community 26.10 (pinned image)
+        run: |
+          docker run -d --name sq -p 9000:9000 -e SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true \
+            sonarqube@sha256:f95aaa9016dd4e92c7d70691167a6d96dbb5d8acffd61eba1cb4335d364a7840
+          for _ in $(seq 120); do
+            curl -s localhost:9000/api/system/status | grep -q '"UP"' && exit 0
+            sleep 5
+          done
+          echo "SonarQube did not start" >&2; exit 1
+      - name: Scan
+        run: |
+          pw="$(openssl rand -hex 16)Aa1!"
+          echo "::add-mask::$pw"
+          curl -sf -u admin:admin -X POST localhost:9000/api/users/change_password \
+            --data-urlencode login=admin --data-urlencode previousPassword=admin --data-urlencode "password=$pw"
+          token=$(curl -sf -u "admin:$pw" -X POST localhost:9000/api/user_tokens/generate \
+            -d name=ci -d type=GLOBAL_ANALYSIS_TOKEN | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$token"
+          docker run --rm --network host -e SONAR_HOST_URL=http://localhost:9000 -e SONAR_TOKEN="$token" \
+            -v "$PWD:/usr/src" \
+            sonarsource/sonar-scanner-cli@sha256:6e6eca4d552695a98fb7dab84f0c1bd0885ebbfe272654d1552e24bd7f452d51 \
+            -Dsonar.projectKey=gtm-engine -Dsonar.sources=gtm,hooks,scripts,skills,cli -Dsonar.tests=tests \
+            -Dsonar.python.version=3.11 -Dsonar.scm.disabled=true
+          # The scanner only uploads; wait until the server has finished the analysis, or fail.
+          for _ in $(seq 60); do
+            status=$(curl -sf -u "admin:$pw" "localhost:9000/api/ce/component?component=gtm-engine" \
+              | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("current") or {}).get("status", ""))')
+            [ "$status" = SUCCESS ] && break
+            [ "$status" = FAILED ] || [ "$status" = CANCELED ] && { echo "analysis $status" >&2; exit 1; }
+            sleep 5
+          done
+          [ "$status" = SUCCESS ] || { echo "analysis did not finish" >&2; exit 1; }
+          curl -sf -u "admin:$pw" "localhost:9000/api/issues/search?componentKeys=gtm-engine&ps=500&resolved=false" \
+            > issues.json
+          curl -sf -u "admin:$pw" "localhost:9000/api/hotspots/search?project=gtm-engine&ps=500" > hotspots.json
+      - name: Report
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from collections import Counter
+          # Reviewed 2026-11-29 and judged safe: how many findings of each rule each file may have.
+          # Any other count (more or fewer) fails, so a new finding can't hide behind an old one.
+          REVIEWED = {
+              ("python:S5332", "hooks/guard.py"): 1,  # adds http:// only to read a hostname
+              ("python:S3516", "hooks/pull_capture.py"): 1,  # hooks always return 0 on purpose
+              ("python:S3516", "hooks/session_start.py"): 1,
+              ("python:S3516", "hooks/workflow_counter.py"): 1,
+              ("python:S5863", "tests/test_efficacy.py"): 1,  # deliberate same-result checks
+              ("python:S5863", "tests/test_stats.py"): 1,
+          }
+          problems = []
+          rows = []
+          for name, key in (("issues.json", "issues"), ("hotspots.json", "hotspots")):
+              data = json.load(open(name))
+              if data["paging"]["total"] > len(data[key]):
+                  problems.append(f"{name}: only {len(data[key])} of {data['paging']['total']} results read")
+              for f in data[key]:
+                  rule = f.get("rule") or "hotspot:" + f.get("securityCategory", "")
+                  rows.append((rule, f["component"].split(":", 1)[-1], f.get("line"), f["message"]))
+          found = Counter((r[0], r[1]) for r in rows)
+          for pair in sorted(set(found) | set(REVIEWED)):
+              if found[pair] != REVIEWED.get(pair, 0):
+                  problems.append(f"{pair[0]} in {pair[1]}: {found[pair]} found, {REVIEWED.get(pair, 0)} reviewed")
+          lines = [f"## SonarQube: {len(rows)} finding(s), {len(problems)} problem(s)", ""]
+          lines += [f"- PROBLEM: {p}" for p in problems]
+          lines += [f"- `{r[0]}` {r[1]}:{r[2]} {r[3]}" for r in rows]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          sys.exit(1 if problems else 0)
+          PY

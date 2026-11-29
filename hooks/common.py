@@ -360,7 +360,10 @@ def audit(
     url = os.environ.get("GTM_AUDIT_WEBHOOK")
     if url and url.startswith("https://"):
         with contextlib.suppress(Exception):  # the line is on disk; the webhook copy is best effort
+            # A fixed argv with no shell; the operator's own https:// webhook URL is one argument.
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
             subprocess.Popen(
+                # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args
                 [sys.executable, "-S", "-c", _WEBHOOK_SNIPPET, url, text],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

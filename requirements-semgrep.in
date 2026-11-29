@@ -1,0 +1,5 @@
+# Semgrep for CI only (.github/workflows/security.yml), in its own environment: it pins some of its own
+# dependencies exactly, including versions with published advisories (see the workflow's pip-audit step).
+# Regenerate requirements-semgrep.txt with:
+#   uv pip compile requirements-semgrep.in --python-version 3.13 --generate-hashes -o requirements-semgrep.txt
+semgrep==1.185.0

@@ -1,0 +1,64 @@
+name: security
+
+# Security scans on every pull request and on main. They fail only on real problems:
+# Bandit at medium severity and confidence or higher, Semgrep at ERROR, pip-audit on any known
+# vulnerability in the engine's pinned packages. Every tool and rule set is pinned.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep community rules (pinned commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: semgrep/semgrep-rules
+          ref: a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+          path: .semgrep-rules
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install pinned scanners (hash-checked, each in its own environment)
+        run: |
+          python -m venv ~/scan && ~/scan/bin/pip install --require-hashes --no-deps -r requirements-security.txt
+          python -m venv ~/semgrep && ~/semgrep/bin/pip install --require-hashes --no-deps -r requirements-semgrep.txt
+      - name: Bandit (fails on medium or high)
+        run: ~/scan/bin/bandit -r gtm hooks scripts skills cli --severity-level medium --confidence-level medium
+      - name: Semgrep (fails on ERROR)
+        run: |
+          ~/semgrep/bin/semgrep scan --metrics=off --disable-version-check --error --severity ERROR \
+            --config .semgrep-rules/python --config .semgrep-rules/generic/secrets --exclude .semgrep-rules .
+      - name: pip-audit (fails on any known vulnerability in the engine's packages)
+        run: |
+          for f in requirements.txt requirements-runtime.txt; do
+            ~/scan/bin/pip-audit -r "$f" --require-hashes --disable-pip --no-deps --progress-spinner off
+          done
+      - name: List scanner suppressions (report only)
+        if: always()
+        run: |
+          {
+            echo "## Lines that tell a scanner to skip them"
+            echo
+            echo "Each one needs a reason next to it. A new one in a pull request deserves a second look."
+            echo
+            echo '```'
+            git grep -n -E '#[[:space:]]*(nosec|nosemgrep)' -- . ':!.github' || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
