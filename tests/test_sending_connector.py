@@ -14,7 +14,7 @@ import pytest
 from conftest import FIXTURES
 from hook_helpers import REPO
 
-from gtm import provenance
+from gtm import provenance, snapshots
 from gtm.connectors import sending
 from gtm.util import load_yaml, read_json
 from gtm.validation import validate_repo
@@ -835,3 +835,28 @@ def test_rollback_keeps_other_files_and_removes_a_new_index(client_repo: Path, m
         sending.import_sequence(client_repo, SEQUENCE, slug="x-y", title="Some title", compliance=ATTESTED)
     assert (client_repo / "bodies" / "keep.md").exists()
     assert not (client_repo / "index.json").exists()
+
+
+def test_an_impossible_count_is_refused_and_a_stored_glitch_can_be_retired(hook_env: Path) -> None:
+    """Stress trial 2, problem 7: one absurd report must not be stored, and one that was must not lock the
+    campaign out."""
+    write_adapter(hook_env, ADAPTER)
+    kw: dict[str, Any] = {"pulled_by": "@alex-operator"}
+    absurd = copy(RAW_OTHER)
+    absurd["report"]["variants"][0]["sent"] = 10**18
+    with pytest.raises(snapshots.SnapshotError, match="arm arm-a: contacted is 1,000,000,000,000,000,000, more than"):
+        sending.import_metrics(hook_env, [capture(hook_env, absurd)], now="2026-11-20T10:00:00Z", **kw)
+    assert not (hook_env / "snapshots").exists() or not list((hook_env / "snapshots").glob("*.json"))
+    assert list(pulls_dir(hook_env).glob("*.json")) == []
+    # A glitch under the cap gets stored, and the next real pull looks like it went backwards...
+    glitch = copy(RAW_OTHER)
+    glitch["report"]["variants"][0]["sent"] = 9_000_000
+    _, bad, _ = sending.import_metrics(hook_env, [capture(hook_env, glitch)], now="2026-11-20T11:00:00Z", **kw)
+    with pytest.raises(sending.ConnectorError, match=rf"usual cause. Only if {bad.name} itself is wrong .*retire"):
+        sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-21T10:00:00Z", **kw)
+    # ...until it is retired with a reason; then the real pull imports.
+    snapshots.retire(hook_env, bad.name, reason="the tool reported 9 million sends", by="@alex-operator")
+    snap, _, warnings = sending.import_metrics(
+        hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-21T10:01:00Z", **kw
+    )
+    assert snap["arms"][0]["contacted"] == 500 and warnings == []

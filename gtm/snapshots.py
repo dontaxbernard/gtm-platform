@@ -21,7 +21,17 @@ from typing import Any
 from gtm import anonymize, provenance
 from gtm import index as gindex
 from gtm.schema import validate as schema_validate
-from gtm.util import NOW_HELP, SCHEMA_VERSION, dump_json, fmt_ts, override_clock, utcnow, write_text
+from gtm.util import (
+    NOW_HELP,
+    SCHEMA_VERSION,
+    dump_json,
+    fmt_ts,
+    override_clock,
+    read_frontmatter,
+    read_json,
+    utcnow,
+    write_text,
+)
 
 # Channel-agnostic aggregate counters (spec §0.1.7).
 NUMERIC_FIELDS = (
@@ -40,7 +50,12 @@ NUMERIC_FIELDS = (
     "calls",
     "connects",
 )
+# No real campaign sends ten million messages from one arm; a count above this is a tool glitch or a typo, and
+# storing it would make every later real pull look like it went backwards (stress trial 2, problem 7).
+# shortcut: one fixed cap. A count under it that is still far beyond the plan's daily sends is not caught yet.
+MAX_COUNT = 10_000_000
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+HANDLE_RE = re.compile(r"^@[A-Za-z0-9][A-Za-z0-9-]*\Z")
 SOURCE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 CONNECTOR_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+\Z")
 
@@ -75,6 +90,11 @@ def normalize_arm(raw: Mapping[str, Any]) -> dict[str, Any]:
     for field in NUMERIC_FIELDS:
         if field in raw and raw[field] is not None:
             arm[field] = _count(raw[field], field)
+            if arm[field] > MAX_COUNT:
+                raise SnapshotError(
+                    f"arm {arm['arm_ref']}: {field} is {arm[field]:,}, more than {MAX_COUNT:,} for one arm, so it can't"
+                    " be a real count (a glitch in the tool's report, or a typo). Nothing was stored"
+                )
     if "contacted" in arm and "delivered" in arm and arm["delivered"] > arm["contacted"]:
         raise SnapshotError(f"arm {arm['arm_ref']}: delivered exceeds contacted")
     for num in ("positive_replies", "replies", "spam_complaints", "unsubscribes", "meetings"):
@@ -127,7 +147,7 @@ def normalize(
         raise SnapshotError(f"source '{source}' must be a lowercase slug")
     if not CONNECTOR_VERSION_RE.match(connector_version):
         raise SnapshotError("connector_version must be semver, e.g. 1.0.0")
-    if not re.match(r"^@[A-Za-z0-9][A-Za-z0-9-]*\Z", pulled_by):
+    if not HANDLE_RE.match(pulled_by):
         raise SnapshotError("pulled_by must be a GitHub handle like @operator")
     arms_raw = raw.get("arms")
     if not isinstance(arms_raw, list) or not arms_raw:
@@ -175,7 +195,138 @@ def store(root: Path, snapshot: Mapping[str, Any]) -> Path:
     return path
 
 
+# --------------------------------------------------------------------------- #
+# Retiring a bad snapshot
+# --------------------------------------------------------------------------- #
+
+RETIRED_DIR = "retired"
+REASON_LEN = (10, 300)
+
+
+def _refs(decision: Mapping[str, Any]) -> set[str]:
+    """The snapshot ids a decision's numbers come from: its arm map, and a re-check's first arm map and late pull."""
+    raw = decision.get("recheck")
+    recheck: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    maps = [decision.get("arm_map"), recheck.get("first_arm_map")]
+    refs = {
+        str(ref.get("snapshot"))
+        for arm_map in maps
+        if isinstance(arm_map, Mapping)
+        for ref in arm_map.values()
+        if isinstance(ref, Mapping)
+    }
+    return refs | {str(recheck["late_snapshot"])} if recheck.get("late_snapshot") else refs
+
+
+def _users(root: Path, snap_id: str) -> tuple[list[str], list[str]]:
+    """(decisions whose numbers are fixed and come from `snap_id`, running decisions that use it). A decision that
+    can't be read counts as fixed, since it may use it."""
+    fixed: list[str] = []
+    running: list[str] = []
+    folder = root / "decisions"
+    for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+        try:
+            data = read_frontmatter(path)[0]
+        except (ValueError, OSError):
+            fixed.append(f"decisions/{path.name} (can't be read, so it may)")
+            continue
+        if snap_id in _refs(data):
+            (running if data.get("status") == "running" else fixed).append(str(data.get("id") or path.stem))
+    return fixed, running
+
+
+def retire(root: Path, ref: str, *, reason: str, by: str, now: datetime | None = None) -> tuple[Path, list[str]]:
+    """Move a bad snapshot out of use, with who, when and why: (where it went, notes for the operator). It goes to
+    ``snapshots/retired/`` whole, so the record stays, but nothing reads its numbers any more: not tests, not the
+    next pull's went-backwards check. A concluded or locked decision whose numbers come from it blocks the retire,
+    since that would change its result; a running one is named, to be attached to a good snapshot again."""
+    # shortcut: what this doesn't do:
+    # - a snapshot a concluded decision used can't be retired at all (that needs a reopen or supersede flow);
+    # - no un-retire command: move the file back by hand with git (the guard asks first);
+    # - the change isn't committed for you, and exports, migrations and `gtm validate` skip snapshots/retired/;
+    # - lessons already built from the bad numbers aren't flagged;
+    # - only decisions are searched for users: winners and anti-patterns name decisions, not snapshots.
+    snaps = provenance.load_snapshots(root)
+    name = Path(ref).name  # an id, a file name, or snapshots/<file name>
+    found = [(p, s) for sid, (p, s) in snaps.items() if name in (sid, p.name, p.stem)]
+    if not found:
+        raise SnapshotError(f"no snapshot '{ref}' in snapshots/ (give its id or file name). Nothing was changed")
+    path, snap = found[0]
+    text = " ".join(reason.split())
+    if not REASON_LEN[0] <= len(text) <= REASON_LEN[1]:
+        raise SnapshotError(
+            f"say why in {REASON_LEN[0]} to {REASON_LEN[1]} characters, e.g. 'the tool reported 10^18 sends'"
+        )
+    try:
+        anonymize.assert_clean(text, (), "the reason")
+    except anonymize.AnonymizeError as exc:
+        raise SnapshotError(f"{exc}; describe the problem without names, addresses or keys") from exc
+    if not HANDLE_RE.match(by):
+        raise SnapshotError("--by must be a GitHub handle like @operator")
+    fixed, running = _users(root, str(snap["id"]))
+    if fixed:
+        raise SnapshotError(
+            f"{', '.join(fixed)} took {'its' if len(fixed) == 1 else 'their'} numbers from {snap['id']}, so retiring"
+            " it would change a result that is already fixed. Nothing was changed"
+        )
+    notes = [
+        f"{dec} is running with numbers from {snap['id']}: attach it to a good snapshot again before it concludes"
+        for dec in running
+    ]
+    dest = root / "snapshots" / RETIRED_DIR / path.name
+    if dest.exists():
+        try:
+            done = read_json(dest).get("snapshot") == snap
+        except (ValueError, AttributeError):
+            done = False
+        if not done:
+            raise SnapshotError(f"snapshots/{RETIRED_DIR}/{path.name} already exists. Nothing was changed")
+        path.unlink()  # a retire that stopped after writing its record: finish it, keeping the first record
+        return dest, notes
+    record = {
+        "schema_version": SCHEMA_VERSION,
+        "retired_at": fmt_ts(now or utcnow()),
+        "retired_by": by,
+        "reason": text,
+        "snapshot": dict(snap),
+    }
+    dest.parent.mkdir(exist_ok=True)
+    write_text(dest, dump_json(record))  # the record first: a stop between the two leaves both, and a rerun ends it
+    path.unlink()
+    return dest, notes
+
+
+def retire_main(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="snapshot.py retire",
+        description="Take a bad snapshot (for example a glitch in the tool's report) out of use, with a reason. "
+        "It moves to snapshots/retired/ with who, when and why, and nothing reads its numbers again.",
+    )
+    ap.add_argument("snapshot", help="the snapshot's id or file name")
+    ap.add_argument("--reason", required=True, help="why it is wrong, without names, addresses or keys")
+    ap.add_argument("--root", type=Path, default=Path.cwd(), help="client repo root")
+    ap.add_argument("--by", default=None, help="GitHub handle (default: $GTM_OPERATOR)")
+    ap.add_argument("--now", help=NOW_HELP)
+    ap.add_argument("--no-index", action="store_true", help="skip rebuilding index.json")
+    args = ap.parse_args(argv)
+    by = args.by or os.environ.get("GTM_OPERATOR") or ""
+    by = by if not by or by.startswith("@") else "@" + by
+    root = args.root.resolve()
+    try:
+        dest, notes = retire(root, args.snapshot, reason=args.reason, by=by, now=override_clock(args.now))
+        if not args.no_index and gindex.repo_kind(root) == "client":
+            gindex.write_index(root)
+    except (SnapshotError, OSError) as exc:
+        print(f"snapshot: error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({"retired": args.snapshot, "path": dest.relative_to(root).as_posix(), "warnings": notes}))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["retire"]:
+        return retire_main(argv[1:])
     ap = argparse.ArgumentParser(
         prog="snapshot.py",
         description="Store hand-entered numbers as a sealed snapshot. Numbers from the sending tool go through "

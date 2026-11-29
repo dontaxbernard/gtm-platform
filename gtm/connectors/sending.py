@@ -375,7 +375,9 @@ def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> list[str]:
             if any(f in GROWING for f in lower):
                 raise ConnectorError(
                     f"arm {arm['arm_ref']}: contacted is lower than in {path.name}. Counts are campaign-to-date, so "
-                    "this pull is partial (one page or a date window); capture every page and import them together"
+                    "this pull is partial (one page or a date window); capture every page and import them together. "
+                    f"That is the usual cause. Only if {path.name} itself is wrong (a glitch in the tool's report), ask"
+                    f" the operator to retire it: scripts/snapshot.py retire {path.name} --reason \"...\""
                 )
             if lower:
                 warnings.append(f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}")
