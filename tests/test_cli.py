@@ -732,8 +732,18 @@ def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     assert live.returncode != 0 and "still running inside" in live.stderr and "process 77" in live.stderr
     assert ws.exists() and "gtm-sending-acme" in keychain(env)  # stopped before deleting anything
 
+    (Path(env["HOME"]) / "Downloads").mkdir(parents=True, exist_ok=True)
+    # A breakdown path inside gtm's folders stops offboarding before the key or anything else is deleted.
+    inside = gtm(env, "offboard", "acme", "--yes", "--breakdown", str(ws / "x.md"))
+    assert inside.returncode != 0 and "nothing was deleted" in inside.stderr
+    assert ws.exists() and "gtm-sending-acme" in keychain(env) and not (ws / "x.md").exists()
     proc = gtm(env, "offboard", "acme", stdin="acme\n")
     assert proc.returncode == 0, proc.stderr
+    # The company's data breakdown goes to Downloads by default, named in the plan and at the end.
+    made = sorted((Path(env["HOME"]) / "Downloads").glob("acme-data-breakdown-*.md"))
+    assert len(made) == 1 and "Offboarding is complete." in made[0].read_text()
+    assert f"first write a breakdown of the company's data for you to send them: {made[0]} (delete it once sent" in proc.stderr
+    assert f"breakdown is at {made[0]}" in proc.stdout
     assert "Not touched by this command" in proc.stdout and "revoke the sending-tool key" in proc.stdout
     assert "# Offboarding receipt: Acme" in proc.stdout and "deleted from your keychain" in proc.stdout
     assert "none of the company's names or domains appear" in proc.stdout
@@ -743,6 +753,11 @@ def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     again = gtm(env, "offboard", "acme", "--yes")
     assert again.returncode == 0 and "already offboarded" in again.stderr
     assert "no keychain item" not in again.stdout
+    # A rerun never overwrites the first breakdown: it writes a numbered one.
+    assert len(list((Path(env["HOME"]) / "Downloads").glob("acme-data-breakdown-*.md"))) == 2
+    assert gtm(env, "offboard", "acme", "--yes", "--breakdown").returncode != 0
+    picked = tmp_path / "picked.md"
+    assert gtm(env, "offboard", "acme", "--yes", "--breakdown", str(picked)).returncode == 0 and picked.is_file()
     # A new company with the same id can be onboarded again later.
     assert gtm(env, "onboard", "acme", "--yes", "--domain", "acme.test").returncode == 0
 
