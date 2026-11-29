@@ -481,3 +481,7 @@ Projected token cost
 ```
 The plugin is named `gtm`, so the skills run as `/gtm:client-brain`, `/gtm:experiment` and so on (0.4).
 
+
+## Build tools (not shipped)
+
+The tools used to build and review the engine, and their pins, are listed in [BUILD_TOOLS.md](BUILD_TOOLS.md).
