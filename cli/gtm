@@ -92,7 +92,7 @@ Environment:
   GTM_REVIEW_DIR      Your personal home (default \$GTM_HOME/gtm-review)
   GTM_CLIENTS_DIR     Where company workspaces live (default \$GTM_REVIEW_DIR/clients)
   GTM_REF_SALT_REF    Where the client_ref salt is stored (default keychain:gtm-ref-salt)
-  GTM_OPERATOR        Your GitHub handle for audit lines (default: from gh or git config)
+  GTM_OPERATOR        Your GitHub username for records and audit lines (default: from gh or git config)
 USAGE
 }
 
@@ -217,12 +217,16 @@ resolve_salt() {  # prints the client_ref salt
   resolve_secret "$SALT_REF"
 }
 
-operator_handle() {
+operator_handle() {  # prints @handle, or nothing when unknown (so records can't be stamped with a made-up owner)
   if [[ -n "${GTM_OPERATOR:-}" ]]; then printf '%s' "$GTM_OPERATOR"; return; fi
   local login=""
   if command -v gh >/dev/null; then login="$(gh api user --jq .login 2>/dev/null || true)"; fi
   [[ -n "$login" ]] || login="$(git config --get github.user 2>/dev/null || true)"
-  if [[ -n "$login" ]]; then printf '@%s' "${login#@}"; else printf 'unknown'; fi
+  [[ -z "$login" ]] || printf '@%s' "${login#@}"
+}
+
+username_help() {  # the one command that tells gtm your GitHub username
+  printf 'gtm could not find your GitHub username. Set it once with: git config --global github.user YOUR-USERNAME (your GitHub username, no @, for example octocat).'
 }
 
 drop_pasted_ahead() {  # on a terminal: drop the lines a multi-line paste left waiting; prints how many; fails if it can't
@@ -316,7 +320,8 @@ launch_claude() {  # launch_claude <workspace> [prompt]: resolve the key, then e
   key="$(resolve_secret "$ref")" || die "could not resolve the sending-tool key for $id"
   [[ -n "$key" ]] || die "the sending-tool key for $id is empty (replace it with: gtm key $id)"
   operator="$(operator_handle)"
-  info "starting Claude Code for $id as $operator (plugin $VERSION)"
+  info "starting Claude Code for $id as ${operator:-unknown} (plugin $VERSION)"
+  [[ -n "$operator" ]] || warn "$(username_help) Until then this session's audit lines say unknown, and new tests and lessons can't be saved without an owner."
   cd "$dir"
   # One company per session: the key exists only in this process environment.
   unset GTM_MODE GTM_REF_SALT
@@ -439,8 +444,8 @@ cmd_onboard() {
     aliases=(${trimmed[@]+"${trimmed[@]}"})
   fi
   [[ -n "$owner" ]] || owner="$(operator_handle)"
-  if [[ "$owner" == unknown ]]; then
-    [[ -z "$yes" ]] || die "pass --owner @your-github-handle"
+  if [[ -z "$owner" ]]; then
+    [[ -z "$yes" ]] || die "pass --owner @YOUR-USERNAME. $(username_help)"
     owner="$(ask "Your GitHub handle (for example @you):" "")"
   fi
   [[ "$owner" == @* ]] || owner="@$owner"
