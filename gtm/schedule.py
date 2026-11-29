@@ -78,6 +78,8 @@ def _env(gtm_home: Path) -> dict[str, str]:
 
 
 def _run(cmd: list[str], stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    # Callers pass fixed crontab/launchctl argument lists, never a shell string.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
     return subprocess.run(cmd, input=stdin, capture_output=True, text=True, check=False)
 
 

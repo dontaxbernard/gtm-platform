@@ -1,0 +1,5 @@
+# Security scanners for CI only (.github/workflows/security.yml); never installed with the engine.
+# Regenerate requirements-security.txt with:
+#   uv pip compile requirements-security.in --python-version 3.13 --generate-hashes -o requirements-security.txt
+bandit==1.9.4
+pip-audit==2.10.1
