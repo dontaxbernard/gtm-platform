@@ -403,6 +403,9 @@ def attach_snapshot(repo: ClientRepo, decision_id: str, mapping: Mapping[str, tu
         provenance.arm_counts(snaps[snap_id][1], arm_ref)
         arm_map[arm_id] = {"snapshot": snap_id, "arm_ref": arm_ref}
     d["arm_map"] = {k: arm_map[k] for k in sorted(arm_map)}
+    mixed = provenance.pull_problems(d, snaps)
+    if mixed:
+        raise EntryError("; ".join(mixed))
     sources = {snaps[v["snapshot"]][1].get("source") for v in d["arm_map"].values() if v["snapshot"] in snaps}
     d["provenance"] = "manual" if sources & provenance.MANUAL_SOURCES else "api"
     repo.save_decision(path, d, body)
@@ -428,6 +431,9 @@ def conclude(repo: ClientRepo, decision_id: str, now: datetime | None = None) ->
     if problems:
         raise EntryError("; ".join(problems))
     snaps = provenance.load_snapshots(repo.root)
+    stale = provenance.pull_problems(d, snaps, now)
+    if stale:
+        raise EntryError("; ".join(stale))
     try:
         results, counts, prov = provenance.compute_results(d, snaps, repo.config)
     except (provenance.ProvenanceError, stats.StatsError) as exc:

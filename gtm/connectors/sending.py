@@ -62,6 +62,7 @@ from gtm import index as gindex
 from gtm import provenance
 from gtm.schema import validate as schema_validate
 from gtm.snapshots import NUMERIC_FIELDS, SnapshotError, normalize, store
+from gtm.stats import GUARDRAILS
 from gtm.util import (
     NOW_HELP,
     dump_yaml,
@@ -350,6 +351,8 @@ def read_capture(root: Path, path: Path) -> tuple[str, Any]:
 # Others can legitimately fall (late bounces lower delivered, replies get relabelled), so a drop
 # there is reported, not refused.
 GROWING = ("contacted",)
+# shortcut: a capture doesn't keep the request's date window, so a first pull that starts after launch (or a window
+# that still grew) passes as campaign-to-date; upgrade by recording the window and checking it against the launch.
 
 
 def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> list[str]:
@@ -382,6 +385,20 @@ def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> list[str]:
             if lower:
                 warnings.append(f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}")
     return warnings
+
+
+def unguarded(adapter: Mapping[str, Any]) -> list[str]:
+    """A warning for each guardrail the adapter can't read: an unmapped counter reads as zero, so that guardrail
+    would never fire (the pilot's report has no complaint count)."""
+    counters = adapter["metrics"]["counters"]
+    # shortcut: said on every import, and not stored, so a concluded result still shows this guardrail as passed;
+    # upgrade by recording it as unmeasured in the snapshot and the result.
+    return [
+        f"connectors/sending.json maps no {num} count, so the {name.replace('_', ' ')} guardrail can't fire; map it"
+        " if the tool reports it, or watch that rate in the sending tool"
+        for name, num, _, _ in GUARDRAILS
+        if num not in counters
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -577,7 +594,7 @@ def import_metrics(
             captures=digests,
             adapter_sha256=adapter_sha256(adapter),
         )
-        warnings = _check_cumulative(root, snap)
+        warnings = _check_cumulative(root, snap) + unguarded(adapter)
         try:
             path = store(root, snap)
         except SnapshotError as exc:
