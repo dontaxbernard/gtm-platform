@@ -11,9 +11,13 @@ import pytest
 from conftest import ARMS_AB, add_snapshot, arm_counts, ts
 from test_bootstrap import COMPANIES, SALT, doc
 
-from gtm import anonymize, bootstrap, entries, friday_prep, offboard, registry
-from gtm.util import parse_ts, read_frontmatter, read_json, render_frontmatter
-from gtm.validation import validate_repo
+from gtm.core.util import parse_ts, read_frontmatter, read_json, render_frontmatter
+from gtm.digest import friday_prep
+from gtm.experiments import entries
+from gtm.offboarding import offboard
+from gtm.safety import anonymize
+from gtm.safety.validation import validate_repo
+from gtm.setup import bootstrap, registry
 
 TODAY = date(2026, 12, 4)
 START = parse_ts("2026-11-10T17:00:00Z")
@@ -153,7 +157,7 @@ def finish(path: Path) -> None:
     data["how_to_apply"] = "Phrase the subject as a question about {{trigger_event}}."
     data["boundary"] = "Untested outside fintech engineering buyers."
     path.write_text(render_frontmatter(data, body))
-    from gtm import index as gindex
+    from gtm.brain import index as gindex
 
     gindex.write_index(path.parents[1])
 
@@ -667,8 +671,8 @@ def test_candidate_becomes_active_when_a_second_company_agrees(home: Path) -> No
 def test_winning_playbook_is_drafted_anonymized(home: Path) -> None:
     from test_sending_connector import ATTESTED, SEQUENCE
 
-    from gtm.connectors import sending
-    from gtm.util import dump_yaml, load_yaml
+    from gtm.core.util import dump_yaml, load_yaml
+    from gtm.sending import connector as sending
 
     dec = experiment(home, "northwind-pay", MEDIUM_WIN)
     experiment(home, "ledgerly", MEDIUM_WIN)
@@ -728,7 +732,7 @@ def test_apply_rejects_unknown_mode(home: Path) -> None:
 
 
 def test_release_marks_new_lessons(home: Path) -> None:
-    from gtm import release
+    from gtm.brain import release
 
     experiment(home, "northwind-pay", MEDIUM_WIN)
     rep = report(home)
@@ -762,7 +766,7 @@ def _ev(cid: str, lift: float, vertical: str) -> dict[str, Any]:
 
 
 def test_helper_edge_cases(tmp_path: Path) -> None:
-    from gtm.config import DEFAULT_CONFIG
+    from gtm.core.config import DEFAULT_CONFIG
 
     (tmp_path / "broken.md").write_text("---\n: [\n---\n")
     assert friday_prep._frontmatters(tmp_path) == []
@@ -800,7 +804,7 @@ def test_ops_metrics_ignore_other_rows_and_states(tmp_path: Path) -> None:
 
 
 def test_apply_edge_cases(home: Path) -> None:
-    from gtm.util import dump_yaml
+    from gtm.core.util import dump_yaml
 
     experiment(home, "northwind-pay", MEDIUM_WIN)
     experiment(home, "ledgerly", MEDIUM_WIN)

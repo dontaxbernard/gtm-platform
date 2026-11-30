@@ -1,4 +1,4 @@
-"""Property tests for offboarding's zero-data guarantee on the shared brain (gtm/offboard.py)."""
+"""Property tests for offboarding's zero-data guarantee on the shared brain (gtm/offboarding/offboard.py)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_offboard import SALT, ev, lesson
 
-from gtm import anonymize, offboard, promotion
-from gtm.config import load_config
-from gtm.util import read_frontmatter, render_frontmatter
+from gtm.core.config import load_config
+from gtm.core.util import read_frontmatter, render_frontmatter
+from gtm.experiments import promotion
+from gtm.offboarding import offboard
+from gtm.safety import anonymize
 
 COMPANIES = ("northwind-pay", "ledgerly", "carewell-clinics", "brightpath-health")
 TODAY = date(2026, 12, 4)

@@ -12,7 +12,7 @@ from test_bootstrap import _git_identity as _git_identity
 from test_bootstrap import home as home
 from test_friday_prep import MEDIUM_WIN, experiment
 
-from gtm import breakdown, claude_history, offboard
+from gtm.offboarding import breakdown, claude_history, offboard
 
 
 def _ws(home: Path, cid: str) -> Path:

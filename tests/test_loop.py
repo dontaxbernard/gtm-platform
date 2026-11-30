@@ -14,8 +14,11 @@ import pytest
 from test_bootstrap import COMPANIES, SALT, doc
 from test_friday_prep import ARMS_AB, HIGH_LOSS, MEDIUM_WIN, experiment, finish
 
-from gtm import bootstrap, entries, friday_prep, loop, registry, release, review
-from gtm.util import parse_ts, read_frontmatter, render_frontmatter
+from gtm.brain import loop, release
+from gtm.core.util import parse_ts, read_frontmatter, render_frontmatter
+from gtm.digest import friday_prep, review
+from gtm.experiments import entries
+from gtm.setup import bootstrap, registry
 
 NOW = parse_ts("2026-12-04T21:00:00Z")
 
@@ -178,7 +181,7 @@ def test_digest_flags_retired_lessons_and_a_stale_brain(home: Path) -> None:
     data["status"] = "deprecated"
     data["deprecation_reason"] = "test"
     next((home / "shared").glob(f"*/{lesson_id}.md")).write_text(render_frontmatter(data, body))
-    from gtm import release
+    from gtm.brain import release
 
     release.release(home / "shared", "minor", ["test"], NOW.date())
     text, actions = loop.digest_text(ws, home, NOW)
@@ -234,7 +237,7 @@ def test_digest_stays_quiet_about_lessons_when_the_latest_brain_cant_be_read(hom
 
 def test_problem_11_replay_digest_warns_as_the_lessons_companies_leave(home: Path) -> None:
     """Stress trial 2, S6: a third company's live test applies a lesson two companies built; they leave one by one."""
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     lesson_id = seed_active_lesson(home)
     ws = home / "clients" / "gtm-client-carewell-clinics"
@@ -354,7 +357,7 @@ def test_review_noop_session_and_errors(home: Path, tmp_path: Path, capsys: Any)
 
 
 def test_offboarding_clears_the_review_workspace(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from gtm import claude_history, offboard
+    from gtm.offboarding import claude_history, offboard
 
     experiment(home, "northwind-pay", MEDIUM_WIN)
     commit(home / "clients" / "gtm-client-northwind-pay")
@@ -504,7 +507,7 @@ def test_local_today_uses_the_brain_time_zone(home: Path) -> None:
 
 
 def test_digest_edge_cases(home: Path) -> None:
-    from gtm import entries
+    from gtm.experiments import entries
 
     nw = home / "clients" / "gtm-client-northwind-pay"
     repo = entries.ClientRepo(nw)
@@ -668,7 +671,7 @@ def _ref(home: Path, cid: str) -> str:
 
 
 def test_offboarding_deletes_a_collected_review_that_holds_the_companys_evidence(home: Path, tmp_path: Path) -> None:
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     dest = tmp_path / "review-session"
@@ -693,7 +696,7 @@ def test_offboarding_deletes_a_collected_review_that_holds_the_companys_evidence
 
 
 def test_accept_refuses_and_deletes_a_review_collected_after_the_company_left(home: Path, tmp_path: Path) -> None:
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     dest = tmp_path / "review-session"
@@ -714,7 +717,7 @@ def test_accept_refuses_and_deletes_a_review_collected_after_the_company_left(ho
 
 
 def test_offboarding_ends_every_unaccepted_review_even_one_without_the_company(home: Path, tmp_path: Path) -> None:
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     dest = tmp_path / "review-session"
@@ -729,7 +732,7 @@ def test_offboarding_ends_every_unaccepted_review_even_one_without_the_company(h
 
 
 def test_collect_refuses_a_review_prepared_before_a_company_left(home: Path, tmp_path: Path) -> None:
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     dest = tmp_path / "review-session"
@@ -745,7 +748,7 @@ def test_collect_refuses_a_review_prepared_before_a_company_left(home: Path, tmp
 
 
 def test_collect_refuses_when_a_company_is_onboarded_again_meanwhile(home: Path, tmp_path: Path) -> None:
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     dest = tmp_path / "review-session"
     _review_with_new_evidence(home, dest)
@@ -781,7 +784,7 @@ def test_accept_refuses_while_the_brain_still_holds_a_departed_company(home: Pat
 
 def test_accept_checks_the_merged_result_whatever_the_route(home: Path, tmp_path: Path) -> None:
     """A review written after the company left, with its evidence pasted back in by hand, is refused too."""
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     seed_active_lesson(home)
@@ -831,7 +834,7 @@ def test_undo_never_puts_back_a_departed_companys_evidence(home: Path) -> None:
 
 def test_a_company_onboarded_again_brings_back_no_old_test(home: Path, tmp_path: Path) -> None:
     """Onboarding again is a clean start: tests from before it are never read, and its old code stays departed."""
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     seed_active_lesson(home)
@@ -858,7 +861,7 @@ def test_a_company_onboarded_again_brings_back_no_old_test(home: Path, tmp_path:
 
 
 def test_rerunning_offboarding_leaves_reviews_written_after_the_company_left(home: Path, tmp_path: Path) -> None:
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     shared = home / "shared"
     offboard.offboard_company(home, "carewell-clinics")
@@ -894,7 +897,7 @@ def test_no_release_goes_out_while_the_brain_holds_a_departed_company(home: Path
     assert git(shared, "tag", "--list") == tags and git(shared, "rev-parse", "HEAD") == head
     assert (shared / "VERSION").read_text().strip() == release.current_version(shared)
     # The offboarding records may name the code; they alone don't block a release.
-    from gtm import offboard
+    from gtm.offboarding import offboard
 
     offboard.offboard_company(home, "northwind-pay", workspace=home / "clients" / "gtm-client-northwind-pay")
     assert ref in (shared / "CHANGELOG.md").read_text()

@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 from test_bootstrap import _git_identity as _git_identity
 
-from gtm import bootstrap, breakdown, review, util
+from gtm.core import util
+from gtm.digest import review
+from gtm.offboarding import breakdown
+from gtm.setup import bootstrap
 
 ORPHAN = ".lesson.md.abcd1234.tmp"  # what a hard kill mid-save leaves behind
 
@@ -131,7 +134,7 @@ def test_every_save_in_the_engine_goes_through_write_text() -> None:
     """A guard: a plain write_text/write_bytes/open-for-write in gtm/ would bring half files back. Appends (the
     loop lock) are left out on purpose."""
     pattern = re.compile(r"\.write_text\(|\.write_bytes\(|\bopen\([^)]*[\"'][wx]b?\+?[\"']")
-    root = Path(util.__file__).parent
+    root = Path(util.__file__).parents[1]  # all of gtm/, not just gtm/core/
     offenders = [
         f"{path.relative_to(root)}:{n}"
         for path in sorted(root.rglob("*.py"))

@@ -11,6 +11,6 @@ ruff>=0.8
 mypy>=1.13
 types-pyyaml
 hypothesis>=6.150
-# Test-only answer key for gtm/stats.py. The newest SciPy needs Python 3.12; uv picks the newest that still
+# Test-only answer key for gtm/experiments/stats.py. The newest SciPy needs Python 3.12; uv picks the newest that still
 # supports 3.11, so the same pin runs on 3.11 to 3.13.
 scipy>=1.17

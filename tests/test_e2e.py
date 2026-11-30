@@ -28,9 +28,13 @@ import yaml
 from hook_helpers import REPO, payload, run_hook
 from test_stats import exact_p_beat
 
-from gtm import anonymize, bootstrap, entries, registry, review, snapshots
-from gtm import index as gindex
-from gtm.util import parse_ts, read_frontmatter, render_frontmatter
+from gtm.brain import index as gindex
+from gtm.core.util import parse_ts, read_frontmatter, render_frontmatter
+from gtm.digest import review
+from gtm.experiments import entries
+from gtm.safety import anonymize
+from gtm.sending import snapshots
+from gtm.setup import bootstrap, registry
 
 SCRIPTS = REPO / "scripts"
 SALT = "e2e-salt-not-secret"

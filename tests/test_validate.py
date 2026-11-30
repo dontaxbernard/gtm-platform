@@ -11,10 +11,10 @@ import pytest
 import yaml
 from conftest import T0, RunExperiment, build_client, build_shared, client_fixture, ts
 
-from gtm import entries
-from gtm import index as gindex
-from gtm.util import read_frontmatter, render_frontmatter, write_frontmatter, write_json
-from gtm.validation import Issue, main, validate_repo
+from gtm.brain import index as gindex
+from gtm.core.util import read_frontmatter, render_frontmatter, write_frontmatter, write_json
+from gtm.experiments import entries
+from gtm.safety.validation import Issue, main, validate_repo
 
 
 def rules(issues: list[Issue]) -> set[str]:

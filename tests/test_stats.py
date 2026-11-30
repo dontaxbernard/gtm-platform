@@ -11,7 +11,7 @@ import math
 
 import pytest
 
-from gtm import stats
+from gtm.experiments import stats
 
 AB = [{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}]
 

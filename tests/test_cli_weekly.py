@@ -8,7 +8,7 @@ from pathlib import Path
 from test_cli import INST_KEY, _exe, env, git_out, gtm, recorded, review_dir  # noqa: F401  (env is a fixture)
 from test_friday_prep import MEDIUM_WIN, experiment, finish
 
-from gtm.util import read_frontmatter
+from gtm.core.util import read_frontmatter
 
 
 def onboard_two(env: dict[str, str], tmp_path: Path) -> list[Path]:  # noqa: F811

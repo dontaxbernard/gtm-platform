@@ -35,7 +35,7 @@ from hook_helpers import (
     run_hook,
 )
 
-from gtm import config as gconfig
+from gtm.core import config as gconfig
 
 FRIDAY = "2026-11-27T21:30:00Z"  # Friday 13:30 America/Los_Angeles
 THURSDAY = "2026-11-26T21:30:00Z"
@@ -142,7 +142,7 @@ def test_hook_defaults_match_core_config() -> None:
 
 
 def test_hook_pii_patterns_match_core() -> None:
-    from gtm import anonymize
+    from gtm.safety import anonymize
 
     assert common.EMAIL_RE.pattern == anonymize.EMAIL_RE.pattern
     assert common.PHONE_RE.pattern == anonymize.PHONE_RE.pattern
@@ -151,7 +151,7 @@ def test_hook_pii_patterns_match_core() -> None:
 
 
 def test_client_ref_matches_core(monkeypatch: pytest.MonkeyPatch) -> None:
-    from gtm import anonymize
+    from gtm.safety import anonymize
 
     monkeypatch.setenv("GTM_REF_SALT", "s3cret-salt")
     assert common.client_ref("northwind-pay") == anonymize.client_ref("northwind-pay")
@@ -518,6 +518,7 @@ def test_g8_long_whitespace_is_fast(client_ws: Path) -> None:
 ATTESTATION_SAMPLES = [
     "python3 scripts/sending_import.py sequence --opt-out",
     "python3 -m gtm.connectors.sending x\t--suppression",
+    "python3 -m gtm.sending.connector x\t--suppression",
     "python3 scripts/sending_import.py --physical-address",
     "python3 scripts/sending_import.py sequence --opt-outs",
     "python3 scripts/sending_import.py sequence -opt-out",
@@ -529,10 +530,16 @@ ATTESTATION_SAMPLES = [
 ]
 
 
+def test_attestation_covers_old_and_new_connector_paths() -> None:
+    """The connector moved from gtm/connectors/sending.py to gtm/sending/connector.py; both spellings attest."""
+    assert guard.attests("python3 -m gtm.sending.connector sequence --suppression")
+    assert guard.attests("python3 -m gtm.connectors.sending sequence --suppression")
+
+
 @pytest.mark.parametrize("command", ATTESTATION_SAMPLES)
 def test_attestation_matches_old_pattern(command: str) -> None:
     old = re.compile(
-        r"(?:sending_import\.py|gtm\.connectors\.sending)\b.*\s--(?:opt-out|physical-address|suppression)\b",
+        r"(?:sending_import\.py|gtm\.sending\.connector|gtm\.connectors\.sending)\b.*\s--(?:opt-out|physical-address|suppression)\b",
         re.DOTALL,
     )
     assert guard.attests(command) is bool(old.search(command))
@@ -737,7 +744,7 @@ def test_programs_written_into_the_workspace_ask(client_ws: Path, review_ws: Pat
     for cmd in ("python3 stage/w.py", "bash stage/run.sh", "./stage/run.sh", "cd stage && python3 w.py"):
         assert decide(client_ws, "Bash", {"command": cmd}) == ("ask", "G8"), cmd
     assert decide(client_ws, "Bash", {"command": f"python3 {REPO}/scripts/validate.py ."}) == ("pass", "-")
-    assert decide(client_ws, "Bash", {"command": "python3 -m gtm.connectors.sending metrics --pull x"}) == ("ask", "G8")
+    assert decide(client_ws, "Bash", {"command": "python3 -m gtm.sending.connector metrics --pull x"}) == ("ask", "G8")
     for cmd in (
         "cat > x.py <<'EOF'\nprint(1)\nEOF\npython3 x.py",  # written and run in one command
         "python3 - <<'EOF'\nprint(1)\nEOF",
@@ -778,7 +785,7 @@ def test_programs_written_into_the_workspace_ask(client_ws: Path, review_ws: Pat
          "--title 'Some title' --opt-out --physical-address --suppression", ("ask", "G8")),
         ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py sequence --file .gtm/s.json --slug a "
          "--title 'Some title'", ("pass", "-")),
-        ("python3 -m gtm.connectors.sending sequence --file s.json --slug a --title 'Some title' --suppression",
+        ("python3 -m gtm.sending.connector sequence --file s.json --slug a --title 'Some title' --suppression",
          ("ask", "G8")),
         ("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/sending_import.py metrics --pull 0123456789ab", ("pass", "-")),
     ],
@@ -1445,7 +1452,7 @@ def test_other_ways_to_read_the_key_are_denied(
 
 
 def test_session_key_in_a_file_fails_the_secret_scan(monkeypatch: pytest.MonkeyPatch) -> None:
-    from gtm import anonymize
+    from gtm.safety import anonymize
 
     key = "0123456789abcdef0123456789abcdef"
     assert anonymize.find_secrets(f"token: {key}\n") == []

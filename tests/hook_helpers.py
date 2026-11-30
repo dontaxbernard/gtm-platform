@@ -14,8 +14,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from gtm import index as gindex
-from gtm.util import render_frontmatter, write_json
+from gtm.brain import index as gindex
+from gtm.core.util import render_frontmatter, write_json
 
 REPO = Path(__file__).resolve().parent.parent
 HOOKS = REPO / "hooks"

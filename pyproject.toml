@@ -9,7 +9,7 @@ dependencies = ["jsonschema", "PyYAML", "email-validator>=2.4"]
 include = ["gtm*"]
 
 [tool.setuptools.package-data]
-gtm = ["schemas/*.schema.json"]
+"gtm.core" = ["schemas/*.schema.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

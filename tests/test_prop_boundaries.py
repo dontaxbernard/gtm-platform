@@ -18,8 +18,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_hooks import client_ws, plugin_data  # noqa: F401  (fixtures)
 
-from gtm import anonymize
-from gtm.connectors import sending
+from gtm.safety import anonymize
+from gtm.sending import connector as sending
 
 lower_word = st.text(string.ascii_lowercase, min_size=3, max_size=10)
 prose = st.text(st.characters(codec="utf-8", exclude_categories=["Cs"]), max_size=60)
@@ -31,7 +31,7 @@ json_values = st.recursive(
 
 
 # --------------------------------------------------------------------------- #
-# Privacy scrubbing (gtm/anonymize.py)
+# Privacy scrubbing (gtm/safety/anonymize.py)
 # --------------------------------------------------------------------------- #
 
 
@@ -88,7 +88,7 @@ def test_secret_refs_with_trailing_junk_are_refused(ref: str, junk: str) -> None
 
 
 # --------------------------------------------------------------------------- #
-# Sending-tool import (gtm/connectors/sending.py)
+# Sending-tool import (gtm/sending/connector.py)
 # --------------------------------------------------------------------------- #
 
 

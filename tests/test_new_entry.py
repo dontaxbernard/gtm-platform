@@ -1,4 +1,4 @@
-"""Decision lifecycle via gtm.entries and the new_entry.py CLI (acceptance #2-#4 at the script level)."""
+"""Decision lifecycle via gtm.experiments.entries and the new_entry.py CLI (acceptance #2-#4 at the script level)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from conftest import ARMS_AB, T0, RunExperiment, add_snapshot, arm_counts, ts
 
-from gtm import entries, prereg
-from gtm.util import read_frontmatter, read_json, write_frontmatter
-from gtm.validation import validate_repo
+from gtm.core.util import read_frontmatter, read_json, write_frontmatter
+from gtm.experiments import entries, prereg
+from gtm.safety.validation import validate_repo
 
 
 def test_full_lifecycle_produces_a_valid_repo(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
@@ -759,7 +759,7 @@ def test_cli_lock_display_never_fails_a_sealed_plan(client_repo: Path, monkeypat
 
 def test_an_empty_operator_is_no_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     # gtm start passes an empty GTM_OPERATOR when it can't find the username: records must not get a made-up owner.
-    from gtm.entries import EntryError, _owner
+    from gtm.experiments.entries import EntryError, _owner
 
     monkeypatch.setenv("GTM_OPERATOR", "")
     with pytest.raises(EntryError, match="owner is required"):

@@ -13,8 +13,8 @@ import pytest
 import yaml
 from test_offboard import ev, lesson
 
-from gtm import index as gindex
-from gtm.util import render_frontmatter
+from gtm.brain import index as gindex
+from gtm.core.util import render_frontmatter
 
 REPO = Path(__file__).resolve().parents[1]
 SKILLS = REPO / "skills"

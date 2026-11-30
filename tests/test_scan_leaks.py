@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from conftest import client_fixture
 
-from gtm import leaks
-from gtm.util import write_frontmatter, write_json
+from gtm.core.util import write_frontmatter, write_json
+from gtm.safety import leaks
 
 
 def test_shared_brain_alias_is_a_leak(shared_brain: Path) -> None:

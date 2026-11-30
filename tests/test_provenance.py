@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from conftest import T0, add_snapshot, arm_counts
 
-from gtm import provenance
+from gtm.experiments import provenance
 
 
 def test_seal_and_verify() -> None:

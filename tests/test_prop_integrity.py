@@ -11,8 +11,9 @@ from conftest import examples
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from gtm import prereg, provenance, snapshots
-from gtm.util import SEGMENT_DIMENSIONS, canonical_json, dump_json, segments_overlap
+from gtm.core.util import SEGMENT_DIMENSIONS, canonical_json, dump_json, segments_overlap
+from gtm.experiments import prereg, provenance
+from gtm.sending import snapshots
 
 NOW = datetime(2026, 11, 26, 17, 0, tzinfo=UTC)
 words = st.text(st.characters(codec="utf-8", exclude_categories=["Cs"]), min_size=1, max_size=12)
@@ -198,7 +199,7 @@ def test_refs_with_newlines_or_spaces_are_refused(bad: str) -> None:
 
 @given(st.lists(refs, min_size=2, max_size=6, unique=True))
 def test_snapshot_ids_differ_per_campaign_and_map_to_valid_file_names(campaigns: list[str]) -> None:
-    from gtm.validation import SNAPSHOT_FILE_RE
+    from gtm.safety.validation import SNAPSHOT_FILE_RE
 
     ids = [snapshots.snapshot_id(NOW, "sending", c) for c in campaigns]
     assert len(set(ids)) == len(ids)

@@ -22,7 +22,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.provisional import domains
 
-from gtm import leads
+from gtm.sending import leads
 
 # --- a stand-in DNS resolver --------------------------------------------------------------------
 

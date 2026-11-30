@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 from conftest import RunExperiment, add_snapshot, arm_counts, ts
 
-from gtm import entries, provenance, stats
-from gtm.util import read_frontmatter, write_frontmatter
-from gtm.validation import validate_repo
+from gtm.core.util import read_frontmatter, write_frontmatter
+from gtm.experiments import entries, provenance, stats
+from gtm.safety.validation import validate_repo
 
 MECH = dict(
     mechanism="Technical buyers mid-audit read a question subject as a peer checking on a live problem, "

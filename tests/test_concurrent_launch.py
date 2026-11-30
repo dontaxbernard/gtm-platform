@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 from conftest import ARMS_AB, T0, ts
 
-from gtm import entries, maintenance, snapshots, util
+from gtm.brain import maintenance
+from gtm.core import util
+from gtm.experiments import entries
+from gtm.sending import snapshots
 
 HYPOTHESIS = "Question subjects lift positive replies for technical buyers with an audit trigger."
 
