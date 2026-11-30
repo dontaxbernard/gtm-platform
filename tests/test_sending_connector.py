@@ -591,7 +591,9 @@ def test_cumulative_counts_cannot_go_down(hook_env: Path) -> None:
     later["report"]["variants"][0]["reply_labels"]["not_interested"] = 10
     _, _, warnings = sending.import_metrics(hook_env, [capture(hook_env, later)], now="2026-11-21T10:00:00Z", **kw)
     assert warnings == [
-        "arm arm-a: delivered, positive_replies lower than in 2026-11-20T1000Z-sending-camp91734033.json"
+        "arm arm-a: delivered, positive_replies lower than in 2026-11-20T1000Z-sending-camp91734033.json",
+        "connectors/sending.json maps no spam_complaints count, so the spam complaint rate guardrail can't fire; "
+        "map it if the tool reports it, or watch that rate in the sending tool",
     ]
     # A new mapping (new version) starts a new series, so it isn't compared with the old one.
     write_adapter(hook_env, {**ADAPTER, "version": "2.2.0", "notes": "remapped"})
@@ -859,4 +861,4 @@ def test_an_impossible_count_is_refused_and_a_stored_glitch_can_be_retired(hook_
     snap, _, warnings = sending.import_metrics(
         hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-21T10:01:00Z", **kw
     )
-    assert snap["arms"][0]["contacted"] == 500 and warnings == []
+    assert snap["arms"][0]["contacted"] == 500 and warnings == sending.unguarded(ADAPTER)

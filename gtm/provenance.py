@@ -97,6 +97,54 @@ def resolve_arm_map(
     return counts, ("manual" if manual else "api")
 
 
+def _campaign(snap: Mapping[str, Any]) -> tuple[Any, ...]:
+    # No source: hand-typed numbers for a campaign are the same series as its tool pulls, so they can't be mixed in.
+    return (snap.get("channel"), snap.get("campaign_ref"))
+
+
+def pull_problems(
+    decision: Mapping[str, Any],
+    snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
+    now: datetime | None = None,
+) -> list[str]:
+    """Why the pulls the arms point to can't stand for the test: a pull from before launch, arms reading different
+    pulls of one campaign (different days side by side), or, when `now` is given, a newer pull of that campaign
+    already stored (calling the test on an older, luckier pull)."""
+    # shortcut: with one campaign per arm, the arms can still read different days; upgrade by requiring pulls of
+    # every campaign within a day of each other if a test is ever run that way.
+    locked = (decision.get("prereg") or {}).get("locked_at")
+    problems: list[str] = []
+    used: dict[tuple[Any, ...], set[str]] = {}
+    for arm_id, ref in sorted((decision.get("arm_map") or {}).items()):
+        snap_id = str((ref or {}).get("snapshot"))
+        if snap_id not in snapshots:
+            continue  # resolve_arm_map names a missing snapshot
+        snap = snapshots[snap_id][1]
+        if locked and parse_ts(str(snap["pulled_at"])) < parse_ts(str(locked)):
+            problems.append(f"arm {arm_id}: {snap_id} was pulled before the test launched ({locked})")
+        used.setdefault(_campaign(snap), set()).add(snap_id)
+    for key, ids in used.items():
+        if len(ids) > 1:
+            problems.append(
+                f"the arms read {len(ids)} different pulls of campaign {key[1]} ({', '.join(sorted(ids))}); attach one"
+                " pull to every arm so the arms are compared on the same day"
+            )
+        elif now is not None:
+            mine = snapshots[next(iter(ids))][1]
+            newer = sorted(
+                str(s["id"])
+                for _, s in snapshots.values()
+                if _campaign(s) == key and parse_ts(str(mine["pulled_at"])) < parse_ts(str(s["pulled_at"])) <= now
+            )
+            if newer:
+                problems.append(
+                    f"a newer pull of campaign {key[1]} is stored ({newer[-1]}); attach it to every arm before"
+                    " concluding, so the result uses the latest numbers. If that pull is wrong, the operator can retire"
+                    " it: scripts/snapshot.py retire <snapshot> --reason \"...\""
+                )
+    return problems
+
+
 def earliest_pull(
     decision: Mapping[str, Any], snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]]
 ) -> datetime | None:

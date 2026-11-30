@@ -175,9 +175,9 @@ def test_a_fresh_campaign_cannot_stand_in_for_the_test(run_experiment: RunExperi
 
 def test_numbers_pulled_before_conclusion_do_not_count(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
     dec_id, _ = run_experiment(a=(700, 8), b=(690, 30), b_extra={"spam_complaints": 1}, conclude=False)
-    _pull(repo, dec_id, 8.5, 1400)  # pulled before the conclusion below
-    _pull(repo, dec_id, 16, 1400)  # would be 7 days after it if it counted
     entries.conclude(repo, dec_id, ts(9))
+    _pull(repo, dec_id, 8.5, 1400)  # dated before the conclusion, stored after it (conclude refuses a newer stored pull)
+    _pull(repo, dec_id, 16, 1400)  # would be 7 days after it if it counted
     with pytest.raises(entries.EntryError, match="reached 1380 delivered in the numbers pulled 2026-11-20T17:00:00Z"):
         entries.recheck(repo, dec_id, ts(17))
 
