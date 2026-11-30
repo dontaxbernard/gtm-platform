@@ -12,10 +12,13 @@ from typing import Any
 import pytest
 from test_offboard import ev, lesson
 
-from gtm import anonymize, bootstrap, claude_history, offboard, registry, release
-from gtm import index as gindex
-from gtm.util import read_frontmatter, render_frontmatter
-from gtm.validation import validate_repo
+from gtm.brain import index as gindex
+from gtm.brain import release
+from gtm.core.util import read_frontmatter, render_frontmatter
+from gtm.offboarding import claude_history, offboard
+from gtm.safety import anonymize
+from gtm.safety.validation import validate_repo
+from gtm.setup import bootstrap, registry
 
 SALT = "test-salt-not-secret"
 TODAY = date(2026, 12, 4)
@@ -517,7 +520,7 @@ def test_company_main(home: Path, capsys: Any) -> None:
 
 
 def test_mcp_config_and_connect(tmp_path: Path) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     cfg = bootstrap.mcp_config("https://mcp.sender.example:8443/v2/mcp", header="X-Token", scheme="Token")
     assert cfg["mcpServers"]["sending"]["headers"] == {"X-Token": "Token ${GTM_SENDING_KEY}"}
@@ -642,7 +645,7 @@ def test_cli_client_without_a_registry(tmp_path: Path) -> None:
 
 
 def test_connect_local_command_keeps_the_key_out_of_config_and_args(tmp_path: Path) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -668,7 +671,7 @@ def test_connect_local_command_keeps_the_key_out_of_config_and_args(tmp_path: Pa
     ["bridge --api-key=abc", "bridge?api_key=abc", "${GTM_SENDING_KEY}", "bridge\nX: 1", "'quoted'", "a\\b"],
 )
 def test_connect_refuses_bad_local_paths_and_writes_nothing(tmp_path: Path, name: str) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     (tmp_path / "client.json").write_text("{}")
     bridge = tmp_path / name  # a real executable, so only the path rule can refuse it
@@ -686,7 +689,7 @@ def test_connect_refuses_bad_local_paths_and_writes_nothing(tmp_path: Path, name
 
 
 def test_connect_local_refuses_missing_or_non_executable_and_header_flags(tmp_path: Path) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     (tmp_path / "client.json").write_text("{}")
     existing = {"mcpServers": {"sending": {"type": "http", "url": "https://mcp.sender.example/mcp"}}}
@@ -717,7 +720,7 @@ def _executable(path: Path) -> Path:
 
 
 def test_connect_refuses_a_local_tool_the_assistant_could_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -736,7 +739,7 @@ def test_connect_refuses_a_local_tool_the_assistant_could_edit(tmp_path: Path, m
 
 
 def test_connect_stores_the_resolved_path(tmp_path: Path) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -753,7 +756,7 @@ def test_connect_stores_the_resolved_path(tmp_path: Path) -> None:
 
 
 def test_changing_the_sending_tool_clears_its_declared_reads(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    from gtm import bootstrap
+    from gtm.setup import bootstrap
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -775,7 +778,7 @@ def test_changing_the_sending_tool_clears_its_declared_reads(tmp_path: Path, cap
 
 
 def test_a_mention_left_in_the_brain_or_a_linux_key_is_called_out(home: Path) -> None:
-    from gtm import leaks
+    from gtm.safety import leaks
 
     receipt = offboard.render_receipt(
         {

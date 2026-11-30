@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from gtm import claude_history
+from gtm.offboarding import claude_history
 
 
 def _config() -> Path:

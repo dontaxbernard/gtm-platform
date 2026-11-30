@@ -11,7 +11,8 @@ from test_bootstrap import _git_identity as _git_identity
 from test_bootstrap import home as home
 from test_friday_prep import MEDIUM_WIN, experiment
 
-from gtm import offboard, registry
+from gtm.offboarding import offboard
+from gtm.setup import registry
 
 
 def _snapshot(root: Path) -> dict[str, str]:

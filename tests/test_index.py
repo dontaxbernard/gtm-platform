@@ -8,8 +8,8 @@ import pytest
 import yaml
 from conftest import RunExperiment
 
-from gtm import index as gindex
-from gtm.util import read_json, render_frontmatter
+from gtm.brain import index as gindex
+from gtm.core.util import read_json, render_frontmatter
 
 
 def test_repo_kind(tmp_path: Path, client_repo: Path, shared_brain: Path) -> None:

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Thin CLI wrapper; logic lives in gtm/bootstrap.py so it is unit-tested and type-checked."""
+"""Thin CLI wrapper; logic lives in gtm/setup/bootstrap.py so it is unit-tested and type-checked."""
 
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from gtm.bootstrap import main
+from gtm.setup.bootstrap import main
 
 if __name__ == "__main__":
     sys.exit(main())

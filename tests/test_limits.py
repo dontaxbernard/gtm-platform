@@ -7,10 +7,11 @@ from pathlib import Path
 import pytest
 from conftest import ARMS_AB, T0, ts
 
-from gtm import bootstrap, entries, prereg
-from gtm.config import DEFAULT_LIMITS
-from gtm.util import read_frontmatter, read_json, write_json
-from gtm.validation import validate_repo
+from gtm.core.config import DEFAULT_LIMITS
+from gtm.core.util import read_frontmatter, read_json, write_json
+from gtm.experiments import entries, prereg
+from gtm.safety.validation import validate_repo
+from gtm.setup import bootstrap
 
 
 def _locked(floor: int, min_delivered: int = 500) -> dict:

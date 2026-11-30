@@ -29,7 +29,7 @@ MODE_CLIENT = "client"
 MODE_REVIEW = "review"
 MODE_PLATFORM = "platform"
 
-# Mirrors gtm/config.py DEFAULT_CONFIG (spec §5 plus addenda A3). Hooks cannot import the
+# Mirrors gtm/core/config.py DEFAULT_CONFIG (spec §5 plus addenda A3). Hooks cannot import the
 # package, so tests/test_hooks.py checks that the two stay in sync.
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema_version": 1,
@@ -64,7 +64,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 # ---------------------------------------------------------------------------
-# PII patterns (G6). Same patterns as gtm/anonymize.py (tests check); placeholders are allowed.
+# PII patterns (G6). Same patterns as gtm/safety/anonymize.py (tests check); placeholders are allowed.
 # ---------------------------------------------------------------------------
 EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])")
 PHONE_RE = re.compile(
@@ -86,7 +86,7 @@ def is_placeholder_email(addr: str) -> bool:
 
 
 def find_pii(text: str) -> list[str]:
-    """Emails and phone numbers that are not placeholders (patterns as gtm/anonymize.py)."""
+    """Emails and phone numbers that are not placeholders (patterns as gtm/safety/anonymize.py)."""
     if not text:
         return []
     hits = [m.group(0) for m in EMAIL_RE.finditer(text) if not is_placeholder_email(m.group(0))]
@@ -206,7 +206,7 @@ def capture_root(client_id: str) -> str:
 
     Outside every workspace, under the account's real home folder (not $HOME, which a command can
     override), so Claude's tools can't write there: the guard denies Write, Edit and shell paths
-    outside the workspace. gtm/connectors/sending.py resolves the same folder.
+    outside the workspace. gtm/sending/connector.py resolves the same folder.
     """
     import pwd
 
@@ -248,7 +248,7 @@ def _deep_merge(base: dict[str, Any], over: Mapping[str, Any]) -> dict[str, Any]
 
 
 def load_config(root: str) -> dict[str, Any]:
-    """Merge config/gtm.json or shared/config/gtm.json over the defaults (as gtm/config.py)."""
+    """Merge config/gtm.json or shared/config/gtm.json over the defaults (as gtm/core/config.py)."""
     for rel in ("config/gtm.json", "shared/config/gtm.json"):
         data = load_json_or(os.path.join(root, rel), None)
         if isinstance(data, dict):
@@ -281,7 +281,7 @@ def _local_salt() -> str:
 
 
 def client_ref(client_id: str | None) -> str:
-    """``c-`` + first 8 hex of HMAC-SHA256(key=salt, msg=client_id), as gtm/anonymize.py."""
+    """``c-`` + first 8 hex of HMAC-SHA256(key=salt, msg=client_id), as gtm/safety/anonymize.py."""
     if not client_id:
         return "none"
     salt = os.environ.get("GTM_REF_SALT")

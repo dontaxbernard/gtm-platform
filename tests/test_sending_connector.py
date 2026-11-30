@@ -14,10 +14,11 @@ import pytest
 from conftest import FIXTURES
 from hook_helpers import REPO
 
-from gtm import provenance, snapshots
-from gtm.connectors import sending
-from gtm.util import load_yaml, read_json
-from gtm.validation import validate_repo
+from gtm.core.util import load_yaml, read_json
+from gtm.experiments import provenance
+from gtm.safety.validation import validate_repo
+from gtm.sending import connector as sending
+from gtm.sending import snapshots
 
 REAL_CAPTURE_ROOT = sending.capture_root  # before conftest points it at tmp_path
 TEMPLATE = REPO / "templates" / "client-repo" / "connectors" / "sending.json"
@@ -819,9 +820,9 @@ def test_import_metrics_without_reindex(hook_env: Path) -> None:
 
 
 def test_rollback_keeps_other_files_and_removes_a_new_index(client_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import gtm.validation
+    import gtm.safety.validation
 
-    real = gtm.validation.validate_repo
+    real = gtm.safety.validation.validate_repo
     calls: list[int] = []
 
     def flaky(root: Path, *a: Any, **kw: Any) -> list[Any]:
@@ -832,7 +833,7 @@ def test_rollback_keeps_other_files_and_removes_a_new_index(client_repo: Path, m
         return ["new problem"]
 
     (client_repo / "index.json").unlink()
-    monkeypatch.setattr(gtm.validation, "validate_repo", flaky)
+    monkeypatch.setattr(gtm.safety.validation, "validate_repo", flaky)
     with pytest.raises(sending.ConnectorError, match="not saved"):
         sending.import_sequence(client_repo, SEQUENCE, slug="x-y", title="Some title", compliance=ATTESTED)
     assert (client_repo / "bodies" / "keep.md").exists()

@@ -8,7 +8,7 @@ import hmac
 import pytest
 from conftest import client_fixture
 
-from gtm import anonymize as an
+from gtm.safety import anonymize as an
 
 
 def test_client_ref_requires_salt_and_is_not_reproducible_without_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,7 +162,7 @@ def test_anonymize_playbook() -> None:
     assert v["subject"] == "Audit season at {{company}}?"
     assert shared["title"] == "{{company}} audit sequence"
     assert shared["compliance"]["tracking"] == shared["deliverability"]["tracking"] == {"opens": False, "links": False}
-    from gtm import compliance
+    from gtm.safety import compliance
 
     assert compliance.check_playbook_compliance(shared) == []
 

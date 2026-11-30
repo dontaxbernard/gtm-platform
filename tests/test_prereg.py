@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from conftest import T0, ts
 
-from gtm import prereg
+from gtm.experiments import prereg
 
 
 def decision(**over: Any) -> dict[str, Any]:

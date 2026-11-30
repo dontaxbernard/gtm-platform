@@ -70,7 +70,7 @@ Each workspace pins the shared brain to a release tag recorded in its tracked `S
 | Sending tool ↔ Claude | Declared reads run without a prompt. Everything else asks. | Credential, OAuth and webhook tools (always denied). Any call in review mode. | Guard G9 to G12, `mcp_server.source == "project"` (D14) |
 | Key ↔ everything else | The key goes from the keychain into one Claude Code process, then into the sending tool's header | Files, commands, tool inputs, logs (a program the guard can't inspect asks first, G8) | `gtm start`, guard G14 and G8, secret scan |
 | Web ↔ Claude | `WebFetch` to allowlisted domains; `WebSearch` in company sessions | Other domains without a prompt (company) or at all (review); `WebSearch` in review | Guard G13 (no native web rules are set in the workspace template) |
-| Automated jobs ↔ the rest | Efficacy, retirements and review dates in the brain. A digest file in each workspace. | New lessons, first-time publication, sends, any other company-repo change, pushes | `gtm/loop.py` (refuses while entries wait for a release or a review is open; commits only the digest path) |
+| Automated jobs ↔ the rest | Efficacy, retirements and review dates in the brain. A digest file in each workspace. | New lessons, first-time publication, sends, any other company-repo change, pushes | `gtm/brain/loop.py` (refuses while entries wait for a release or a review is open; commits only the digest path) |
 
 ## Connector interface
 

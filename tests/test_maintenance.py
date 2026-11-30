@@ -11,8 +11,9 @@ import pytest
 from test_bootstrap import COMPANIES, SALT, doc
 from test_friday_prep import MEDIUM_WIN, experiment
 
-from gtm import bootstrap, maintenance, registry
-from gtm.util import read_frontmatter, read_json, render_frontmatter
+from gtm.brain import maintenance
+from gtm.core.util import read_frontmatter, read_json, render_frontmatter
+from gtm.setup import bootstrap, registry
 
 
 @pytest.fixture(autouse=True)
@@ -148,7 +149,7 @@ def test_invalid_after_migration_is_refused(home: Path, monkeypatch: pytest.Monk
 
 
 def test_schedule_module(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
-    from gtm import schedule
+    from gtm.digest import schedule
 
     calls: list[list[str]] = []
     tab = {"text": ""}
@@ -192,7 +193,7 @@ def test_schedule_module(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_release_main(home: Path, capsys: Any) -> None:
-    from gtm import release
+    from gtm.brain import release
 
     shared = home / "shared"
     reg = str(home / "registry" / "clients.json")
@@ -259,7 +260,7 @@ def test_migrate_yaml_json_and_missing_files(home: Path, tmp_path: Path, monkeyp
 
 
 def test_schedule_edge_cases(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from gtm import schedule
+    from gtm.digest import schedule
 
     assert schedule._run(["true"]).returncode == 0
     state = {"tab": "MAILTO=me\n", "fail": ""}
@@ -302,7 +303,7 @@ def test_schedule_edge_cases(home: Path, tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def test_release_refuses_a_loose_folder_and_an_invalid_brain(home: Path, tmp_path: Path, capsys: Any) -> None:
-    from gtm import release
+    from gtm.brain import release
 
     loose = tmp_path / "loose"
     loose.mkdir()

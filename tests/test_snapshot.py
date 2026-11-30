@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 from conftest import FIXTURES, T0, RunExperiment, add_snapshot, arm_counts, ts
 
-from gtm import entries, provenance, snapshots
-from gtm.util import parse_ts, read_json, write_frontmatter
+from gtm.core.util import parse_ts, read_json, write_frontmatter
+from gtm.experiments import entries, provenance
+from gtm.sending import snapshots
 
 RAW = json.loads((FIXTURES / "raw" / "sending-campaign.json").read_text())
 

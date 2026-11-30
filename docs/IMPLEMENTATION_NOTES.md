@@ -227,7 +227,7 @@ Checked against code.claude.com/docs/en/plugins, /plugin-marketplaces and the pl
 - `plugin.json` declares `engines.claude-code: >=2.1.332`.
 - `hooks/workflows.json` follows addendum A2.
 - `hooks/hooks.json` ships with an empty `hooks` object until Phase 3; skills ship as stubs until Phase 4.
-- `requirements.txt` is compiled from `requirements.in` with `uv pip compile --python-version 3.11 --generate-hashes`, and verified with `pip install --require-hashes --no-deps` on Python 3.11. Hooks stay stdlib-only; the pins serve scripts, tests and CI. email-validator (with dnspython and idna) is the one runtime library added for `gtm leads check`; only `gtm/leads.py` imports it, so other commands run without it. Hypothesis (property tests) and SciPy with NumPy (the answer key for the stats math) are test-only: nothing in `gtm/` or `hooks/` imports them, and `tests/test_prop_support.py` fails if anything does. SciPy is held at the newest release that still supports Python 3.11 (1.17.x), so one pin serves 3.11 to 3.13.
+- `requirements.txt` is compiled from `requirements.in` with `uv pip compile --python-version 3.11 --generate-hashes`, and verified with `pip install --require-hashes --no-deps` on Python 3.11. Hooks stay stdlib-only; the pins serve scripts, tests and CI. email-validator (with dnspython and idna) is the one runtime library added for `gtm leads check`; only `gtm/sending/leads.py` imports it, so other commands run without it. Hypothesis (property tests) and SciPy with NumPy (the answer key for the stats math) are test-only: nothing in `gtm/` or `hooks/` imports them, and `tests/test_prop_support.py` fails if anything does. SciPy is held at the newest release that still supports Python 3.11 (1.17.x), so one pin serves 3.11 to 3.13.
 - CI pins every third-party action to a full commit SHA (tag in a trailing comment) and uses `contents: read` except for the release job.
 
 ### Deviations
@@ -278,7 +278,7 @@ Delivered: `hooks/common.py`, `guard.py` (PreToolUse, G1 to G13), `session_start
 - **Fail closed.** Malformed stdin, a missing `tool_name`, a non-object `tool_input` or any exception prints a `deny`; `onFailure: "block"` covers crashes and timeouts (D2). Every decision, pass-through included, writes one audit line with the spec's seven fields and no tool content.
 - **Platform mode** passes everything through except the sending tool, which is denied (G9) because there is no client.
 - **G4** compares the `results:` block and `prereg_hash` before and after the write (Edit/MultiEdit are applied in memory), so Claude can edit notes and rationale in a decision but cannot add, change or remove computed fields. If an Edit cannot be simulated and touches those keys, it is denied.
-- **G6** applies to file writes and Bash commands, using the same patterns as `gtm/anonymize.py` (a test keeps them identical) plus `noreply@…` addresses so commit trailers pass. It does not inspect MCP inputs: sending-tool writes are already behind G10's ask, and reading contact data is the sending tool's job.
+- **G6** applies to file writes and Bash commands, using the same patterns as `gtm/safety/anonymize.py` (a test keeps them identical) plus `noreply@…` addresses so commit trailers pass. It does not inspect MCP inputs: sending-tool writes are already behind G10's ask, and reading contact data is the sending tool's job.
 - **G7** builds its denylist from `registry/clients.json`, every `clients/*/client.json` and `CLIENT_DENYLIST`, ignoring terms shorter than 3 characters. Hyphenated ids also match with spaces or no separator.
 - **G8** (heuristic, see SECURITY.md) splits compound commands (`;`, `&&`, `||`, `|`, newlines, `$(…)`, backticks, process substitution), follows `cd` within a line, expands `$VAR` from the hook environment, recurses into `bash|sh -c` and `eval`, and checks every path-like argument, redirect target and attached option value (`-C../x`, `--out=/x`). Writes into `shared/` (client), `clients/` (review), `snapshots/`, `index.json`, `.claude/`, `.github/`, `.git/`, `.mcp.json` and `CODEOWNERS` are denied. In review mode, shell writes into `shared/` are also denied so all shared-brain writes go through G7. Unparseable commands and unresolved variables in paths are `ask` in client mode and `deny` in review mode. Network tools may reach only `webfetch_allowed_domains`, never with a request body or write method.
 - **G9** requires a client workspace, `status: active`, `GTM_CLIENT == client.json.id`, a non-empty `GTM_SENDING_KEY`, and `mcp_server.source == "project"` on MCP calls (D14; a missing `mcp_server` field is denied).
@@ -329,8 +329,8 @@ The spec assumes an agency: platform admins, a central `gtm-review` runner with 
 - `sending-tool` documents the guard's tool classes for whichever tool the company connects.
 
 ### Offboarding core
-- `gtm/promotion.py` holds the promotion bars as pure functions (`scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`), shared by offboarding now and `friday_prep.py` later.
-- `gtm/offboard.py` (`scripts/offboard_evidence.py`) removes one `client_ref` from every lesson, pattern, anti-pattern and playbook, recomputes effect ranges and confidence, demotes (universal → segment, active → candidate, no evidence → deprecated with `deprecation_reason`), retires playbooks with no sources left and rebuilds the index. The lesson schema has no field for a demotion note, so it goes in the body. The summary carries `client_ref` only.
+- `gtm/experiments/promotion.py` holds the promotion bars as pure functions (`scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`), shared by offboarding now and `friday_prep.py` later.
+- `gtm/offboarding/offboard.py` (`scripts/offboard_evidence.py`) removes one `client_ref` from every lesson, pattern, anti-pattern and playbook, recomputes effect ranges and confidence, demotes (universal → segment, active → candidate, no evidence → deprecated with `deprecation_reason`), retires playbooks with no sources left and rebuilds the index. The lesson schema has no field for a demotion note, so it goes in the body. The summary carries `client_ref` only.
 - Phase 5 replaced the interim `gtm offboard` (which opened the skill) with the one-command flow below.
 
 ## Phase 5: templates, bootstrap and the company lifecycle
@@ -360,7 +360,7 @@ Everything local lives under `$GTM_HOME` (default `~/gtm`): `gtm-review/` is the
 
 ### Requirements on Phase 7
 - `friday_prep.py` must read only companies whose registry entry is `active` with `share_lessons: true`, and `gtm review` must build a temporary review workspace containing only those workspaces, so a review session can't even read an opted-out company's files.
-- `gtm release` reuses `gtm/release.py`.
+- `gtm release` reuses `gtm/brain/release.py`.
 
 ## Vendor neutrality (D24)
 
@@ -379,7 +379,7 @@ The owner delegated the naming on 2026-11-26 ("lets just continue"), so the plac
 3. **Describe a sequence**: steps, delays, send window, stop conditions, variants and their copy, tracking and daily cap. Read.
 4. **Change a campaign**: create, start, pause, enroll contacts. Always operator-approved (G10).
 
-How it is built (`hooks/pull_capture.py`, `gtm/connectors/sending.py`, `scripts/sending_import.py`; operator guide in `docs/SENDING_ADAPTER.md`):
+How it is built (`hooks/pull_capture.py`, `gtm/sending/connector.py`, `scripts/sending_import.py`; operator guide in `docs/SENDING_ADAPTER.md`):
 - **Captures, not transcription.** A PostToolUse hook saves the response of each tool declared in `connectors.sending.metrics_tools` (and also in `read_tools`) verbatim to `~/.config/gtm/pulls/<company>/<sha256>.json`. The name is the hash of the file's bytes, and the hook tells Claude the pull id. Only campaign-report tools are captured, never contact or reply tools.
   - The folder is under the account's real home folder (from the password database, not `$HOME`), outside every workspace and repository.
   - Claude's Write and Edit can't reach it, and shell paths outside the workspace are denied (G1, G8). Any command that names the folder is denied too, as is a `cd` the guard can't follow (bare `cd`, `cd ~`, `cd -`, option-only `cd`, `pushd`, `popd`) and any command that sets `HOME`, `CDPATH`, `OLDPWD` or `PWD`. `find -exec` and awk programs that write or run commands ask. In client and review modes, an interpreter running anything other than a script under the plugin root (a workspace file, `-m`, standard input), or a program run by path from the workspace, asks the operator (G8; review mode denies).
@@ -430,7 +430,7 @@ Left for the owner to decide (not built):
 - Offboarding refuses while a Claude Code session runs in the review workspace too, deletes the company's copy there (and `report.json`), and deletes the review sessions' Claude Code history when the company shared lessons. Digests live in the company's workspace, so they go with it.
 
 ### Maintenance tools
-- `check_diff_isolation.py`, `export_jsonl.py` and `migrate.py` (all in `gtm/maintenance.py`). No migrations exist yet; `CURRENT` and `MIGRATIONS` show where they go.
+- `check_diff_isolation.py`, `export_jsonl.py` and `migrate.py` (all in `gtm/brain/maintenance.py`). No migrations exist yet; `CURRENT` and `MIGRATIONS` show where they go.
 
 ### Not built, and why
 - Snapshot pruning by `data_retention_days` (spec §9.3): a scheduled job would be a third automated job, which the owner ruled out, and validation re-checks every decision's results against its snapshots, so deleting one would break verification. Open item: a prune command that keeps a hash of each removed snapshot so results stay verifiable.
@@ -451,7 +451,7 @@ Left for the owner to decide (not built):
 ## Phase 9: acceptance tests
 
 - `tests/test_e2e.py` automates acceptance tests 1 to 14 in a temp dir. Every test starts from the shipped templates through `bootstrap`, and runs the real scripts and hooks as subprocesses where the operator or Claude Code would: `bootstrap.py`, `validate.py`, `new_entry.py`, `scan_leaks.py`, `friday_prep.py`, `review_session.py`, `release_shared.py`, `learning_loop.py`, and the four hook scripts reading JSON on stdin. `HOME` is a temp folder and `cli/` is on `PATH`, so the workspaces' own pre-commit check runs on every commit.
-- Two steps are stubbed, as the spec allows. Sending-tool numbers are stored through `gtm.snapshots` (the connector's job, which needs a live tool). The review's LLM step is `reviewer_stub`, which writes the reviewer's text into every drafted entry.
+- Two steps are stubbed, as the spec allows. Sending-tool numbers are stored through `gtm.sending.snapshots` (the connector's job, which needs a live tool). The review's LLM step is `reviewer_stub`, which writes the reviewer's text into every drafted entry.
 - Test 1 builds the review workspace with `review_session.py prepare` rather than a template copy, because under D16 the review workspace is generated each week from the home.
 - Test 14's "submodule bump" is `bootstrap.py sync` (D17): the workspace's `SHARED_VERSION` and SessionStart's "Shared brain: vX pinned" line both move to the new release.
 - Writing the tests found one bug, and the Council review found another: `gtm connect --read-tool` changed `client.json` without rebuilding `index.json`, so the next `gtm start` refused to open. `declare_tools` now rebuilds the index, and `tests/test_cli.py` runs connect then start.

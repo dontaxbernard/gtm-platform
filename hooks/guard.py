@@ -41,7 +41,7 @@ MCP_RESOURCE_TOOLS = {"ReadMcpResourceTool", "ListMcpResourcesTool"}
 SENDING_ALWAYS_DENY = re.compile(r"api_?keys?|credential|oauth|webhook", re.IGNORECASE)
 # A sequence import with compliance flags records the operator's attestation, so the operator approves it.
 # Two searches, not one `prefix.*flag` pattern: that restarts at every repeat of the prefix (quadratic).
-ATTESTATION_PREFIX = re.compile(r"(?:sending_import\.py|gtm\.connectors\.sending)\b")
+ATTESTATION_PREFIX = re.compile(r"(?:sending_import\.py|gtm\.sending\.connector|gtm\.connectors\.sending)\b")
 ATTESTATION_FLAG = re.compile(r"\s--(?:opt-out|physical-address|suppression)\b")
 
 

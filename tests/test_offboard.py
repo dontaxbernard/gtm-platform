@@ -10,9 +10,11 @@ from typing import Any
 import pytest
 import yaml
 
-from gtm import anonymize, offboard, promotion
-from gtm.util import read_frontmatter, render_frontmatter
-from gtm.validation import validate_repo
+from gtm.core.util import read_frontmatter, render_frontmatter
+from gtm.experiments import promotion
+from gtm.offboarding import offboard
+from gtm.safety import anonymize
+from gtm.safety.validation import validate_repo
 
 SALT = "test-salt-not-secret"
 TODAY = date(2026, 12, 4)

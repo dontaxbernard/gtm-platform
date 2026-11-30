@@ -24,11 +24,12 @@ from conftest import T0, examples, ts
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gtm import entries, prereg, provenance, snapshots, stats
-from gtm.config import DEFAULT_CONFIG
-from gtm.connectors import sending
-from gtm.snapshots import MAX_COUNT, SnapshotError
-from gtm.util import read_json, write_json
+from gtm.core.config import DEFAULT_CONFIG
+from gtm.core.util import read_json, write_json
+from gtm.experiments import entries, prereg, provenance, stats
+from gtm.sending import connector as sending
+from gtm.sending import snapshots
+from gtm.sending.snapshots import MAX_COUNT, SnapshotError
 
 TOOL = "mcp__sending__sequence_analytics"
 CAMPAIGN = 4715750

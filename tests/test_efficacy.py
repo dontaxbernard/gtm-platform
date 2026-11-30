@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from gtm import efficacy
+from gtm.experiments import efficacy
 
 LESSON = {
     "id": "les-20261010-trigger-event-angle-q7d1",

@@ -7,7 +7,7 @@ status: seed
 
 # Measurement standard
 
-Implemented in `gtm/stats.py`. Thresholds live in `config/gtm.json`; this page explains them.
+Implemented in `gtm/experiments/stats.py`. Thresholds live in `config/gtm.json`; this page explains them.
 
 ## Metric hierarchy
 Positive reply rate (leading) → meetings per 1,000 delivered → qualified pipeline per 1,000 delivered → closed-won per 1,000 delivered (North Star). Every lesson states the deepest level its evidence reaches (`validation_level`). **Open rates are never a success metric**: privacy proxies make them noise, and tracking pixels hurt deliverability.

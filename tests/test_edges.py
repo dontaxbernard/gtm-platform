@@ -11,10 +11,14 @@ import pytest
 from conftest import T0, RunExperiment, client_fixture, ts
 from test_anonymize import _client_playbook
 
-from gtm import anonymize, compliance, entries, prereg, promotion, provenance, registry, snapshots, util
-from gtm import index as gindex
-from gtm.util import read_frontmatter, write_frontmatter
-from gtm.validation import validate_repo, winner_rule_errors
+from gtm.brain import index as gindex
+from gtm.core import util
+from gtm.core.util import read_frontmatter, write_frontmatter
+from gtm.experiments import entries, prereg, promotion, provenance
+from gtm.safety import anonymize, compliance
+from gtm.safety.validation import validate_repo, winner_rule_errors
+from gtm.sending import snapshots
+from gtm.setup import registry
 
 # --------------------------------------------------------------------------- #
 # anonymize, compliance, provenance, util, promotion, registry, snapshots

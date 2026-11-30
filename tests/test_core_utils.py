@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from gtm import schema, util
-from gtm.config import DEFAULT_CONFIG, load_config
-from gtm.util import write_json
+from gtm.core import schema, util
+from gtm.core.config import DEFAULT_CONFIG, load_config
+from gtm.core.util import write_json
 
 
 def test_frontmatter_roundtrip_keeps_dates_as_strings(tmp_path: Path) -> None:

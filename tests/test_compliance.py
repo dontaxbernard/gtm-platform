@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from gtm import compliance
-from gtm.util import write_json
+from gtm.core.util import write_json
+from gtm.safety import compliance
 
 BLOCK = {"opt_out_mechanism": True, "physical_address": True, "suppression_honored": True,
          "tracking": {"opens": False, "links": False}}  # fmt: skip

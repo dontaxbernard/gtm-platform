@@ -1,4 +1,4 @@
-"""Property tests for the measurement standard (gtm/stats.py).
+"""Property tests for the measurement standard (gtm/experiments/stats.py).
 
 Each test states a rule that must hold for every input, and Hypothesis searches for a counterexample.
 """
@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 from scipy import integrate as scipy_integrate
 from scipy import stats as scipy_stats
 
-from gtm import stats
+from gtm.experiments import stats
 
 ARMS = [{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}]
 
@@ -209,7 +209,7 @@ def test_p_beat_matches_the_exact_answer(n_c: int, n_t: int, r_c: float, r_t: fl
 @given(st.integers(1, 500), st.integers(1, 500), st.floats(0, 1), st.floats(0, 1))
 @settings(max_examples=examples(25))
 def test_efficacy_p_better_matches_the_exact_answer(n_a: int, n_b: int, r_a: float, r_b: float) -> None:
-    from gtm import efficacy
+    from gtm.experiments import efficacy
 
     w_a, w_b = int(n_a * r_a), int(n_b * r_b)
     tol = 4 * 0.5 / efficacy.DRAWS**0.5
@@ -282,7 +282,7 @@ def test_lift_interval_matches_an_independent_simulation(n_c: int, n_t: int, r_c
 )
 @settings(max_examples=examples(20))
 def test_learning_loop_efficacy_matches_the_exact_answer(applied: list[str], baseline: list[str]) -> None:
-    from gtm import efficacy
+    from gtm.experiments import efficacy
 
     lesson = {"id": "les-1", "channel": "email", "applies_to": {}}
     tests = [efficacy.TestRecord(f"d{i}", "email", {}, ("les-1",), o) for i, o in enumerate(applied)]

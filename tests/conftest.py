@@ -16,9 +16,10 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, settings
 
-from gtm import entries, snapshots
-from gtm import index as gindex
-from gtm.util import parse_ts, render_frontmatter, write_json
+from gtm.brain import index as gindex
+from gtm.core.util import parse_ts, render_frontmatter, write_json
+from gtm.experiments import entries
+from gtm.sending import snapshots
 
 # Property tests (Hypothesis). "ci" is fixed and repeatable: the same examples every run, no saved
 # example database, no timing limits. "deep" searches much harder for a local bug hunt:
@@ -103,7 +104,7 @@ def _captures_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 
     import hook_helpers  # noqa: F401  (puts hooks/ on sys.path)
 
-    from gtm.connectors import sending
+    from gtm.sending import connector as sending
 
     common = importlib.import_module("common")
 
@@ -116,7 +117,7 @@ def _captures_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
 @pytest.fixture(autouse=True)
 def _deterministic_ids(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     counter = iter(f"{i:04d}" for i in range(10_000))
-    monkeypatch.setattr("gtm.entries.rand4", lambda: next(counter))
+    monkeypatch.setattr("gtm.experiments.entries.rand4", lambda: next(counter))
     monkeypatch.delenv("CLIENT_DENYLIST", raising=False)
     monkeypatch.delenv("GTM_REF_SALT", raising=False)
     monkeypatch.setenv("GTM_OPERATOR", "@alex-operator")

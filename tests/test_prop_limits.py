@@ -15,9 +15,9 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 from scipy import stats as scipy_stats
 
-from gtm import entries, prereg, stats
-from gtm.config import DEFAULT_CONFIG, DEFAULT_LIMITS, EXTREME_BREACHES
-from gtm.util import read_json, write_json
+from gtm.core.config import DEFAULT_CONFIG, DEFAULT_LIMITS, EXTREME_BREACHES
+from gtm.core.util import read_json, write_json
+from gtm.experiments import entries, prereg, stats
 
 TH = DEFAULT_CONFIG["thresholds"]
 NOW = datetime(2026, 11, 26, tzinfo=UTC)

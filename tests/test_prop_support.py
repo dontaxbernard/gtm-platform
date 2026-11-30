@@ -1,5 +1,5 @@
 """Property tests for the supporting modules: config merging, compliance, the company registry, the leak scan,
-and the hook copies of the privacy checks (which must agree with gtm/anonymize.py).
+and the hook copies of the privacy checks (which must agree with gtm/safety/anonymize.py).
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ from conftest import build_shared, examples
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gtm import anonymize, compliance, config, leaks, registry
+from gtm.core import config
+from gtm.safety import anonymize, compliance, leaks
+from gtm.setup import registry
 
 ids = st.from_regex(r"[a-z][a-z0-9]{2,8}(-[a-z0-9]{2,6})?", fullmatch=True)
 fragment = st.one_of(

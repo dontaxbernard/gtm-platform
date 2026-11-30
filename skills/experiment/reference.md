@@ -1,6 +1,6 @@
 # Experiment reference
 
-Supporting detail for `/gtm:experiment`. The authoritative implementation is `gtm/entries.py`, `gtm/stats.py` and `gtm/prereg.py`; the measurement standard is `shared/frameworks/measurement-standard.md`.
+Supporting detail for `/gtm:experiment`. The authoritative implementation is `gtm/experiments/entries.py`, `gtm/experiments/stats.py` and `gtm/experiments/prereg.py`; the measurement standard is `shared/frameworks/measurement-standard.md`.
 
 ## Decision types
 

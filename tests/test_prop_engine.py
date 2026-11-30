@@ -17,8 +17,9 @@ from conftest import ARMS_AB, build_client, build_shared, examples
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from gtm import bootstrap, entries, friday_prep, loop, prereg, promotion, release, review
-from gtm.util import (
+from gtm.brain import loop, release
+from gtm.core.schema import SCHEMA_DIR
+from gtm.core.util import (
     fmt_ts,
     is_slug,
     load_yaml,
@@ -27,6 +28,9 @@ from gtm.util import (
     render_frontmatter,
     slugify,
 )
+from gtm.digest import friday_prep, review
+from gtm.experiments import entries, prereg, promotion
+from gtm.setup import bootstrap
 
 aware = st.datetimes(datetime(2000, 1, 1), datetime(2099, 12, 31), timezones=st.just(UTC))
 keys = st.text(string.ascii_lowercase + "_", min_size=1, max_size=10)
@@ -37,7 +41,7 @@ yaml_safe = st.recursive(
 
 
 # --------------------------------------------------------------------------- #
-# Shared helpers (gtm/util.py)
+# Shared helpers (gtm/core/util.py)
 # --------------------------------------------------------------------------- #
 
 
@@ -82,7 +86,7 @@ def test_next_line_characters_survive_a_frontmatter_round_trip(a: str, b: str) -
 
 
 # --------------------------------------------------------------------------- #
-# Planning and holdouts (gtm/entries.py)
+# Planning and holdouts (gtm/experiments/entries.py)
 # --------------------------------------------------------------------------- #
 
 
@@ -117,7 +121,7 @@ def test_holdout_is_accepted_only_between_0_and_50_percent(pct: float) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Promotion rules (gtm/promotion.py)
+# Promotion rules (gtm/experiments/promotion.py)
 # --------------------------------------------------------------------------- #
 
 PROMO = {"min_confidence": "medium", "min_clients_segment": 2, "min_clients_universal": 3, "min_verticals_universal": 2}
@@ -162,7 +166,7 @@ def test_mixed_directions_are_always_flagged(ups: list[dict[str, Any]], downs: l
 
 
 # --------------------------------------------------------------------------- #
-# Releases and onboarding inputs (gtm/release.py, gtm/bootstrap.py)
+# Releases and onboarding inputs (gtm/brain/release.py, gtm/setup/bootstrap.py)
 # --------------------------------------------------------------------------- #
 
 versions = st.tuples(st.integers(0, 999), st.integers(0, 999), st.integers(0, 999))
@@ -203,7 +207,7 @@ def test_sending_tool_url_refuses_credentials_queries_and_line_breaks(url: str, 
 # Friday review, learning loop and review session ids
 # --------------------------------------------------------------------------- #
 
-LESSON_ID = json.loads((Path(friday_prep.__file__).parent / "schemas" / "lesson.schema.json").read_text())[
+LESSON_ID = json.loads((SCHEMA_DIR / "lesson.schema.json").read_text())[
     "properties"
 ]["id"]["pattern"].rstrip("$")
 pattern_keys = st.lists(st.from_regex(r"[a-z]{2,10}(_[a-z]{2,8})?\.[a-z]{2,10}(_[a-z]{2,8})?", fullmatch=True), min_size=1, max_size=4)
