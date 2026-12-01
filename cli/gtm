@@ -86,6 +86,7 @@ offboard options: --yes  --key-deleted (you deleted a key kept in 1Password, Vau
                  Offboarding is final: every lesson and key copy goes; onboarding again starts clean
 leads options:   --column NAME (the email column's header; found automatically if left out)
                  --offline (format only: no DNS lookups)  --json
+                 --suppress FILE (repeatable: a do-not-contact CSV of addresses or @domain entries)
 review options:  --accept [--date YYYY-MM-DD]  --resume (reopen an unfinished review)  --keep
                  --fresh (throw away an unfinished review and start over; asks first)
 
@@ -885,7 +886,7 @@ cmd_schedule() {
 # status / validate
 # --------------------------------------------------------------------------- #
 cmd_leads() {
-  [[ "${1:-}" == check && $# -ge 2 ]] || die "usage: gtm leads check <list.csv> [--column NAME] [--offline] [--json]"
+  [[ "${1:-}" == check && $# -ge 2 ]] || die "usage: gtm leads check <list.csv> [--column NAME] [--offline] [--json] [--suppress FILE]"
   shift
   python3 -c 'import email_validator' 2>/dev/null \
     || die "gtm leads check needs the email-validator package. Install the pinned packages once with: python3 -m venv ~/.gtm-venv && ~/.gtm-venv/bin/pip install --require-hashes --no-deps -r $GTM_ROOT/requirements-runtime.txt  then put ~/.gtm-venv/bin first on your PATH"

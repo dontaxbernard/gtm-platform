@@ -1,7 +1,8 @@
 """Lead-list email check: `gtm leads check list.csv`.
 
-Advise only. It reads a CSV, checks each address's format and (unless --offline) whether its
-domain accepts email, and prints counts plus the spreadsheet rows to fix. It never prints an
+Advise only. It reads a CSV, checks each address's format, whether it is on a do-not-contact list
+(--suppress), how many contacts share one company domain and (unless --offline) whether its domain
+accepts email, and prints counts plus the spreadsheet rows to fix. It never prints an
 address, never writes a file and never blocks anything. DNS lookups send only domain names,
 each one once per run.
 """
@@ -33,6 +34,18 @@ DUPLICATE = "duplicate of row {}"
 ROLE = "role address (reaches a team, not a person)"
 NO_MX = "domain has no mail server record"
 UNCHECKED = "domain could not be checked"
+SUPPRESSED = "on a do-not-contact list"
+CROWDED = "more than {} contacts at one company domain (its first contact is row {})"
+MAX_PER_DOMAIN = 3  # more cold emails than this to one company's mail server reads as a blast to its filter
+# shortcut: counted within one file only, not across past uploads (pass earlier lists to --suppress), and
+# eu.acme.com counts apart from acme.com; upgrade with a per-company send history.
+# Personal mailbox providers: many prospects share these domains, so they are never "one company".
+# shortcut: a short fixed list of big providers; extend it if a regional provider gets flagged.
+FREEMAIL = frozenset({
+    "aol.com", "gmail.com", "googlemail.com", "hotmail.com", "icloud.com", "live.com", "mac.com", "me.com",
+    "msn.com", "outlook.com", "proton.me", "protonmail.com", "yahoo.com", "ymail.com", "yahoo.co.uk",
+    "hotmail.co.uk", "hotmail.fr", "outlook.de", "gmx.de", "gmx.net", "web.de", "orange.fr", "free.fr", "t-online.de",
+})  # fmt: skip
 
 # Local parts that reach a shared inbox rather than a person.
 ROLE_NAMES = frozenset({
@@ -136,9 +149,72 @@ def is_role(local_part: str) -> bool:
     return local_part.lower().split("+", 1)[0] in ROLE_NAMES
 
 
-def classify(values: Iterable[tuple[int, str]], lookup: Lookup | None) -> Iterator[Row]:
+@dataclass(frozen=True)
+class Suppression:
+    addresses: frozenset[str] = frozenset()  # from person_key()
+    domains: frozenset[str] = frozenset()  # ASCII, lowercase; "@acme.com" also blocks every subdomain of it
+    loaded: tuple[str, ...] = ()  # one line per file: what was read from which column, for the operator to check
+
+    def blocks(self, person: str, domain: str) -> bool:
+        return person in self.addresses or any(domain == d or domain.endswith("." + d) for d in self.domains)
+
+
+def person_key(email: Any) -> str:
+    """Lowercase address without a +tag, so jo+news@acme.com matches a do-not-contact entry for jo@acme.com."""
+    # shortcut: provider rules such as Gmail ignoring dots are not applied; add them if a dotted variant slips by.
+    return f"{email.local_part.lower().split('+', 1)[0]}@{email.ascii_domain.lower()}"
+
+
+def load_suppression(paths: Iterable[Path]) -> Suppression:
+    """Read do-not-contact lists: an email column holding addresses or "@domain" entries. An entry that is neither
+    stops the check, since silently skipping it would let that person be emailed. Blank cells are skipped."""
+    addresses: set[str] = set()
+    domains: set[str] = set()
+    loaded: list[str] = []
+    for path in paths:
+        entries = 0
+        try:
+            column, cells = read_cells(path, None)
+            for row, raw in cells:
+                value = raw.strip()
+                if not value:
+                    continue
+                entries += 1
+                if "@" not in value:
+                    raise LeadsError(f"row {row} is not an address; to block a whole company write @{value}")
+                try:
+                    if value.startswith("@"):
+                        domains.add(validate_email("x" + value, check_deliverability=False).ascii_domain.lower())
+                    else:
+                        addresses.add(person_key(validate_email(value, check_deliverability=False)))
+                except EmailNotValidError:
+                    if value.startswith("@"):
+                        raise LeadsError(f"row {row} is not a usable @domain; fix or remove it") from None
+                    if any(c.isspace() or c in '<>,;:"' for c in value):
+                        # A display name, mailto: or a second address would be stored whole and never match anyone.
+                        raise LeadsError(f"row {row} is not a single plain address; fix or remove it") from None
+                    # Bounce exports hold malformed addresses; keep them as written so they still match.
+                    local, _, domain = value.lower().rpartition("@")
+                    addresses.add(f"{local.split('+', 1)[0]}@{domain.rstrip('.')}")
+            if not entries:
+                raise LeadsError(f'column "{column}" holds no entries')
+        except (OSError, LeadsError) as exc:
+            # Name the do-not-contact file, so its problem is never read as the lead list's.
+            why = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+            why = why.replace("; name it with --column", " (its header must name the email column)")
+            raise LeadsError(f"do-not-contact list {path.name}: {why}; nothing was checked") from exc
+        loaded.append(f'gtm leads check: do-not-contact list {path.name}: read column "{column}", '
+                      f"entries: {entries:,}")
+    return Suppression(frozenset(addresses), frozenset(domains), tuple(loaded))
+
+
+def classify(
+    values: Iterable[tuple[int, str]], lookup: Lookup | None, suppress: Suppression | None = None
+) -> Iterator[Row]:
     """Yield one Row per (row number, cell value). `lookup` None means format checks only."""
+    suppress = suppress or Suppression()
     first_row: dict[str, int] = {}
+    per_domain: dict[str, list[int]] = {}
     for row, raw in values:
         value = raw.strip()
         if not value:
@@ -150,6 +226,10 @@ def classify(values: Iterable[tuple[int, str]], lookup: Lookup | None) -> Iterat
             yield Row(row, INVALID, BAD_FORMAT)
             continue
         key = email.normalized.lower()
+        company = email.ascii_domain.lower()
+        if suppress.blocks(person_key(email), company):
+            yield Row(row, INVALID, SUPPRESSED)
+            continue
         if key in first_row:
             yield Row(row, RISKY, DUPLICATE.format(first_row[key]))
             continue
@@ -157,12 +237,18 @@ def classify(values: Iterable[tuple[int, str]], lookup: Lookup | None) -> Iterat
         domain = lookup(email.ascii_domain, email.domain) if lookup else "ok"
         if domain == "no_mail":
             yield Row(row, INVALID, NO_MAIL)
-        elif is_role(email.local_part):
+            continue
+        # Every row that could still be emailed (a role inbox too) counts toward its company's share, in file order.
+        seen = per_domain.setdefault(company, [])
+        seen.append(row)
+        if is_role(email.local_part):
             yield Row(row, RISKY, ROLE)
         elif domain == "no_mx":
             yield Row(row, RISKY, NO_MX)
         elif domain == "unknown":
             yield Row(row, RISKY, UNCHECKED)
+        elif len(seen) > MAX_PER_DOMAIN and company not in FREEMAIL:
+            yield Row(row, RISKY, CROWDED.format(MAX_PER_DOMAIN, seen[0]))
         else:
             yield Row(row, VALID, "")
 
@@ -215,11 +301,14 @@ def read_cells(path: Path, column: str | None) -> tuple[str, Iterator[tuple[int,
     return header[index].strip(), cells()
 
 
-def check(path: Path, *, column: str | None = None, lookup: Lookup | None = None) -> Report:
+def check(
+    path: Path, *, column: str | None = None, lookup: Lookup | None = None, suppress: Suppression | None = None
+) -> Report:
     name, cells = read_cells(path, column)
-    rows = list(classify(cells, lookup))
+    rows = list(classify(cells, lookup, suppress))
     reasons = Counter(r.reason for r in rows)
-    looked_up = len(rows) - reasons[BLANK] - reasons[BAD_FORMAT] - sum(r.reason.startswith("duplicate") for r in rows)
+    skipped = reasons[BLANK] + reasons[BAD_FORMAT] + reasons[SUPPRESSED]
+    looked_up = len(rows) - skipped - sum(r.reason.startswith("duplicate") for r in rows)
     if lookup is not None and looked_up >= MAX_SILENT and reasons[NO_MAIL] == looked_up:
         raise LeadsError(
             "every domain came back as not accepting email, which usually means this network's DNS blocks or "
@@ -235,6 +324,13 @@ def check(path: Path, *, column: str | None = None, lookup: Lookup | None = None
     )
 
 
+def short(reason: str) -> str:
+    """A reason without its row numbers, for counting."""
+    if reason.startswith("duplicate"):
+        return "duplicate"
+    return f"more than {MAX_PER_DOMAIN} at one company" if reason.startswith("more than") else reason
+
+
 def render(report: Report) -> str:
     checks = "format and domain checks" if report.dns_checked else "format checks only, --offline"
     passed = "Valid:" if report.dns_checked else "Format OK:"
@@ -246,7 +342,7 @@ def render(report: Report) -> str:
     if report.rows:
         out.append("Rows to look at (spreadsheet row numbers; the header is row 1):")
         out += [f"  row {r.row:<6} {r.status:<8} {r.reason}" for r in report.rows]
-    reasons = Counter("duplicate" if r.reason.startswith("duplicate") else r.reason for r in report.rows)
+    reasons = Counter(short(r.reason) for r in report.rows)
     if reasons:
         out.insert(4, "By reason: " + ", ".join(f"{n:,} {reason}" for reason, n in sorted(reasons.items())))
     bad_format = reasons[BAD_FORMAT]
@@ -258,8 +354,14 @@ def render(report: Report) -> str:
                    "run again with --offline and compare.")
     if any(r.reason == UNCHECKED for r in report.rows):
         out.append(f"Some domains gave no answer within {DNS_TIMEOUT:g} seconds; run the check again later.")
+    if reasons[SUPPRESSED]:
+        out.append("Rows on a do-not-contact list are counted as invalid: delete them before upload. This check "
+                   "blocks nothing, and emailing them again ignores an unsubscribe or repeats a bounce.")
+    if reasons[short(CROWDED)]:
+        out.append(f"Rows past the first {MAX_PER_DOMAIN} at one company (counted in this file only) are flagged: "
+                   "move them to a later send.")
     if report.rows:
-        out.append("Invalid rows will bounce or reach no one: fix or remove them. Risky rows are worth a look.")
+        out.append("Other invalid rows will bounce or reach no one: fix or remove them. Risky rows are worth a look.")
     out.append("This can't tell whether a mailbox exists, or whether a domain accepts mail for any name. "
                "For a bought or very old list, a mailbox check before sending is worth it.")
     out.append("This is advice only. Nothing was saved, and no address was printed.")
@@ -274,15 +376,27 @@ def main(argv: Sequence[str] | None = None, *, resolver: Any = None) -> int:
     ap.add_argument("--column", help="the header of the email column (found automatically if left out)")
     ap.add_argument("--offline", action="store_true", help="check format only; make no DNS lookups")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument(
+        "--suppress",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a do-not-contact CSV (unsubscribes, bounces, customers, past uploads): addresses or @domain entries"
+        " in its email column; repeatable",
+    )
     args = ap.parse_args(argv)
     try:
+        suppress = load_suppression(args.suppress)
+        for line in suppress.loaded:
+            print(line, file=sys.stderr)
         lookup = None
         if not args.offline:
             resolver = resolver if resolver is not None else default_resolver()
             check_resolver(resolver)
             lookup = make_lookup(resolver)
             print(NOTICE, file=sys.stderr)
-        report = check(args.file, column=args.column, lookup=lookup)
+        report = check(args.file, column=args.column, lookup=lookup, suppress=suppress)
     except (OSError, LeadsError) as exc:
         print(f"gtm leads check: {exc}", file=sys.stderr)
         return 2
@@ -290,4 +404,5 @@ def main(argv: Sequence[str] | None = None, *, resolver: Any = None) -> int:
         print(f"gtm leads check: unexpected {type(exc).__name__}; nothing was saved", file=sys.stderr)
         return 2
     print(json.dumps(report.to_json(), indent=2) if args.json else render(report))
-    return 0
+    # Still advice only, but a script that uploads on success must not go ahead with do-not-contact rows in.
+    return 1 if any(r.reason == SUPPRESSED for r in report.rows) else 0
