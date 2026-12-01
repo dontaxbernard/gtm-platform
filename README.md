@@ -1,17 +1,76 @@
 # gtm-platform
 
-The GTM Brain Platform: a personal, portable learning system for a GTM engineer. It turns every outbound experiment, at every company you work for, into reusable, evidence-backed knowledge, while each company's data stays with that company.
+**The funnel problem:** outbound teams change subject lines, angles and sequences every week, but almost nobody can say which change actually got more positive replies. Results sit in a sending tool's dashboard, get read by eye after a few days, and are lost when the GTM engineer changes jobs. Each new company starts from zero, and "what worked" is a hunch.
 
-This repository holds:
-- the Claude Code plugin **`gtm`** (skills invoked as `/gtm:<name>`, hooks, schemas);
-- a private plugin marketplace (`.claude-plugin/marketplace.json`);
-- the `gtm` Python package and scripts used by hooks and CI;
-- the `cli/gtm` operator CLI (install it on your PATH with `cli/install.sh`);
-- templates for your shared brain, your personal `gtm-review` home and each company's `gtm-client-<id>` workspace.
+**What this engine does:** it runs every outbound A/B test as an experiment written down and locked before launch (hypothesis, versions, metric, minimum sample), reads each version's numbers directly from the sending tool's report instead of anyone retyping them, and calls a winner only when the statistics support it, never by peeking at an unfinished test. Each win or loss is stored in that company's own repository. Only anonymized lessons, from companies that opt in, go into the operator's personal lesson library (the "shared brain"), so the playbook gets better with each company instead of resetting. No company's data or contacts leave with the operator: offboarding deletes them and prints a receipt.
 
-New here? Read [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), then [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) for day-to-day use. For employers: [docs/YOUR_DATA.md](docs/YOUR_DATA.md). How a company's campaign numbers are read: [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md).
+Funnel stage: **top of funnel, cold outbound email** (list hygiene, send, reply, meeting). Primary metric: **positive reply rate per delivered email**. Meetings are recorded but do not decide winners.
 
-> Status: beta. Every build phase (0 to 9) is complete: the deterministic core, hooks and CLI, skills, templates with one-command onboarding and offboarding, the vendor-neutral sending-tool connector, the weekly loop (`gtm review`, the automated learning loop and Friday digest), the guides and runbooks, and end-to-end acceptance tests. It has not yet been used with a live sending tool, so check the first real import against the tool's own report. What was built and how to set it up: [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: `CHANGELOG.md`.
+Targeting for the first pilot: small IT-services firms that won a federal contract in the last six months, written to with that award as the reason for the email (a public buying signal, from USASpending).
+
+> **Status: beta, pre-launch. 0 real sends, 0 replies, 0 meetings (as of 1 Dec 2026).** The first real campaign (two first-email versions) is built in the sending tool but not started; it holds 20 verified contacts so far, toward a planned ~230. At that size it tests the plumbing end to end and can catch a broken list or a bounce problem, but it is too small to pick a winning email (see Known limitations). Every number below is marked real or simulated.
+
+## How it works
+
+An "arm" below means one version of the email in an A/B test.
+
+```mermaid
+flowchart LR
+    L["Lead list CSV"] -->|"gtm leads check"| H{"Hygiene: format, dead domains,<br/>role addresses, duplicates"}
+    H -->|"operator uploads"| S["Sending tool<br/>sends, unsubscribes,<br/>bounce pause"]
+    P["Experiment plan<br/>locked with a hash"] -->|"operator approves launch"| S
+    S -->|"read-only report"| C["Capture hook<br/>saves raw report"]
+    C --> I["Import<br/>counts per arm"]
+    I --> D["Conclude: Bayesian stats<br/>plus bounce, spam, unsubscribe guardrails"]
+    D --> W["Winner or loser<br/>in the company repo"]
+    W -->|"opted-in companies only, anonymized"| B[("Shared brain<br/>versioned lessons")]
+    B -->|"gtm sync"| N["Next company's sessions<br/>start with matching lessons"]
+```
+
+Every step that sends, launches, uploads or changes a campaign asks the operator first. Only two jobs run on their own: the weekly learning loop and the Friday digest. Both run on the operator's computer, change only files, and `gtm undo` takes any run back. More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Protecting the sending domain
+
+The company's sending tool does the sending. The engine checks lists before upload, refuses launches over the daily volume, and stops tests that damage the domain.
+
+| Risk | How it is handled |
+|---|---|
+| Bad or dead addresses | `gtm leads check`: format, domains that accept no mail, no mail-server record, role inboxes (info@, sales@), duplicates within the file. Advise-only; never prints an address. It cannot tell whether a mailbox exists, so lists also go through an email-verification service before upload. |
+| Too much volume | Every test states its planned daily sends. The engine refuses to lock a test for launch if that plan plus the running tests' plans exceeds the company's daily cap (default 350 a day, `limits.daily_send_cap`), and validation flags it if running tests ever add up to more. Per-inbox caps (`daily_cap_per_inbox`) are checked on every imported sequence and enforced by the sending tool. |
+| Bounces, spam complaints, unsubscribes | Guardrails on every test (`gtm/core/config.py`): bounce rate over 3% of contacted, spam complaints over 0.1% and unsubscribes over 1% of delivered. A breach stops an arm only when it is statistically clear (5% significance) and the arm has 100+ delivered, or at once when it is extreme (10+ bounces at 9%+, or 3+ complaints at 1%+). A win with a guardrail still in doubt gets one re-check before it counts. The sending tool is also set to pause a campaign at 3% bounces. |
+| Missing opt-out | The compliance lint fails any playbook without a working opt-out, a physical address and `suppression_honored: true`. Sequence stop rules (reply, bounce, unsubscribe, meeting) are kept on import, and an unknown one is refused. |
+| Deceptive tactics | A banned list (fake RE: prefixes, false urgency, false legal threats, impersonation, hidden opt-out, purchased consumer lists) is enforced by the same lint. |
+
+## Results so far
+
+| What | Number | Real or simulated |
+|---|---|---|
+| Emails sent to prospects | **0** | Real |
+| Replies / meetings booked | **0 / 0** | Real |
+| Pilot lead list | 24 contacts found; 20 kept after an email-verification service (83%); 13 of the 20 have a recent federal award to cite | Real (list building only; nothing sent) |
+| Rehearsal (29 Nov 2026) | 50 A/B tests on 5 made-up companies, about 245,000 pretend sends over 26 simulated weeks. Of 35 tests with a real difference built in, 34 reached a result and none picked the wrong version (one was stopped early by a guardrail). Of 15 tests with no real difference, 2 wrongly named a winner. Peeks at unfinished tests: 49 of 49 refused. | **Simulated** |
+| False-win rate when there is no real difference | 10.6% across 3,000 simulated tests, slightly above the 10% it is designed for; 5.2% at the high-confidence level | **Simulated** |
+| Automated tests | 1,477 test cases (pytest count) on Python 3.11, 3.12 and 3.13 on every pull request; 100% line and branch coverage of the `gtm/` package | Real (test suite) |
+
+The simulated rows come from a simulator built for this project: they show the statistics behave as designed on data that follows the simulator's assumptions, not that the engine works on real email. The simulator and its report are build tooling kept outside this repository. Real reply rates and meetings will be added here only after the pilot sends, read from the sending tool's own report.
+
+## Known limitations
+
+- **Never run against live sending.** All campaign numbers so far come from test files and a simulator. The first real import must be checked against the sending tool's own report.
+- **The engine does not send.** Unsubscribe handling, bounce pausing and per-inbox daily caps are the sending tool's job; the engine checks the settings and watches the rates.
+- **One guardrail is blind on the pilot.** The pilot's sending-tool report has no spam-complaint count, so that guardrail can't fire there. Import warns about it, but a concluded result still shows it as passed; complaints must be watched in the sending tool.
+- **Lead hygiene is per file.** `gtm leads check` finds duplicates inside one list. It does not yet compare against a do-not-contact list or flag too many contacts at one company (planned).
+- **Small samples decide nothing.** A winner needs at least 7 days, 5 positive replies per arm, and 300, 500 or 1,000 delivered emails per arm for low, medium or high confidence.
+- **One operator.** Built for one GTM engineer at one company at a time. No CRM connector yet: pipeline and revenue fields exist in the schema but are unfilled, so results stop at replies and meetings.
+- **Hand-entered numbers stay low-confidence** until a second person verifies them, which a solo operator can't do.
+
+Further reading: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md), for employers [docs/YOUR_DATA.md](docs/YOUR_DATA.md), how campaign numbers are read [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md), and what was built [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+
+## What is in this repo
+
+- the Claude Code plugin **`gtm`** (skills invoked as `/gtm:<name>`, hooks, schemas) and its private marketplace (`.claude-plugin/`);
+- the `gtm` Python package (`gtm/`, one folder per job, see `gtm/README.md`) and the `cli/gtm` operator CLI;
+- templates for the shared brain, the operator's `gtm-review` home and each company's `gtm-client-<id>` workspace.
 
 ## Install the plugin (operators)
 
