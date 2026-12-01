@@ -120,4 +120,4 @@ uv pip compile pyproject.toml --python-version 3.11 --generate-hashes -c require
 
 ## Docs
 
-[Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Operator guide](docs/OPERATOR_GUIDE.md) · [Admin guide](docs/ADMIN_GUIDE.md) · [RACI](docs/RACI.md) · [Implementation notes](docs/IMPLEMENTATION_NOTES.md) · [Runbooks](docs/runbooks/)
+[Architecture](docs/ARCHITECTURE.md) · [What runs on PR, merge and schedule](docs/CI_CD.md) · [Security](docs/SECURITY.md) · [Operator guide](docs/OPERATOR_GUIDE.md) · [Admin guide](docs/ADMIN_GUIDE.md) · [RACI](docs/RACI.md) · [Implementation notes](docs/IMPLEMENTATION_NOTES.md) · [Runbooks](docs/runbooks/)
