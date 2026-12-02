@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Contact: one line of data/contacts.jsonl (Contact Finder)",
+  "type": "object",
+  "required": ["id", "company", "name", "role_in_process", "source"],
+  "properties": {
+    "id": {"type": "string", "description": "<company domain>:<linkedin slug or name-slug>"},
+    "company": {"type": "string"},
+    "role_ids": {"type": "array", "items": {"type": "string"}},
+    "name": {"type": "string"},
+    "title": {"type": "string"},
+    "role_in_process": {"enum": ["hiring_manager", "gtm_leader", "recruiter", "founder", "referral"]},
+    "linkedin": {"type": ["string", "null"]},
+    "email": {"type": ["string", "null"], "description": "Only from a public source or an enrichment tool; never guessed"},
+    "email_source": {"type": ["string", "null"]},
+    "source": {"type": "string", "description": "Where this person was found"},
+    "warm_path": {"type": ["string", "null"], "description": "Shared employer, school, investor, mutual"}
+  }
+}

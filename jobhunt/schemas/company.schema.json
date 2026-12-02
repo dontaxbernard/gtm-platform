@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Company: one line of data/companies.jsonl (Funding Scout)",
+  "type": "object",
+  "required": ["id", "name", "tier", "sources"],
+  "properties": {
+    "id": {"type": "string", "description": "the company's domain, e.g. example.com"},
+    "name": {"type": "string"},
+    "tier": {"enum": ["startup", "established"]},
+    "last_round": {"type": ["string", "null"], "description": "pre-seed | seed | seed+ | series a | ..."},
+    "last_round_date": {"type": ["string", "null"], "format": "date"},
+    "last_round_amount_usd": {"type": ["number", "null"]},
+    "investors": {"type": "array", "items": {"type": "string"}},
+    "hq": {"type": ["string", "null"]},
+    "headcount": {"type": ["integer", "null"]},
+    "ats": {"enum": ["greenhouse", "lever", "ashby", null]},
+    "slug": {"type": ["string", "null"]},
+    "careers_url": {"type": ["string", "null"]},
+    "tracks": {"type": "array", "items": {"enum": ["gtme", "sdr"]}},
+    "why": {"type": "string", "description": "One line: why this company fits"},
+    "sources": {"type": "array", "minItems": 1, "items": {"type": "string", "format": "uri"},
+      "description": "Every funding claim needs a link"}
+  }
+}

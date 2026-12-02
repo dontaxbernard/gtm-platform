@@ -31,3 +31,6 @@ gtm-platform-*.tar.gz*
 .idea/
 .vscode/
 .hypothesis/
+
+# Job-hunt private workspace (resume, contacts, drafts): never commit
+jobhunt/private/

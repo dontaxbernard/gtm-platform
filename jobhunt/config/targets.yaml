@@ -1,0 +1,49 @@
+# What the hunters look for. Public on purpose: nothing personal belongs here (that goes in the
+# private workspace's profile/). Edit freely; `python -m jobhunt.hunt fetch` reads it every run.
+
+# Tracks are checked in order; a title lands on the first track it matches.
+tracks:
+  gtme:  # top priority
+    include:
+      - 'go[- ]to[- ]market engineer'
+      - '\bgtm engineer'
+      - '\bgtme\b'
+      - 'growth engineer'
+      - 'revenue (operations )?engineer'
+      - 'revops engineer'
+      - 'sales engineer(ing)? ?\(?automation'
+      - 'gtm (systems|automation|operations)'
+      - 'growth (operations|automation)'
+      - 'founding (gtm|growth)'
+    exclude:
+      - '\b(director|vp|vice president|head of|principal|staff)\b'
+  sdr:
+    include:
+      - 'sales development'
+      - 'business development rep'
+      - '\b(sdr|bdr)\b'
+      - 'account development rep'
+      - 'market development rep'
+    exclude:
+      - '\b(manager|director|vp|head of|lead|team lead|leader)\b'
+      - '\b(japanese|german|french|spanish|dach|emea|apac)\b'
+
+# A role is kept only if its location matches one of these. "Remote" means US-remote.
+locations:
+  San Francisco: [san francisco, sf bay, bay area, " sf", "sf,", palo alto, mountain view, oakland, south san francisco]
+  Los Angeles: [los angeles, " la,", santa monica, culver city, venice, el segundo, playa vista]
+  San Diego: [san diego, la jolla, carlsbad]
+  Remote: []
+
+# GTME targets: startups whose Seed or Series A closed within this many months.
+funding_window_months: 12
+funding_rounds: [pre-seed, seed, seed+, series a]
+
+# Cheap sort order before the Fit Scorer reads anything. Max 100.
+prescore:
+  track: {gtme: 50, sdr: 30}
+  funded_in_window: 20
+  established: 15
+  location: {San Francisco: 10, Remote: 10, Los Angeles: 8, San Diego: 8}
+  fresh_days: 7
+  fresh: 10

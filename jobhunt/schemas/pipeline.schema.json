@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pipeline event: one line of data/pipeline.jsonl (Tracker). Latest event per role_id is its stage.",
+  "type": "object",
+  "required": ["id", "role_id", "stage", "date"],
+  "properties": {
+    "id": {"type": "string", "description": "<role_id>:<stage>:<date>"},
+    "role_id": {"type": "string"},
+    "stage": {"enum": ["shortlisted", "drafted", "applied", "reached_out", "replied", "meeting_booked",
+                       "interviewing", "offer", "rejected", "withdrawn"]},
+    "date": {"type": "string", "format": "date"},
+    "contact_id": {"type": ["string", "null"]},
+    "next_action": {"type": ["string", "null"]},
+    "next_action_date": {"type": ["string", "null"], "format": "date"},
+    "note": {"type": ["string", "null"]}
+  }
+}

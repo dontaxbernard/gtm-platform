@@ -1,0 +1,29 @@
+# Seed list of company job boards the fetcher reads every run (public, read-only feeds; no keys).
+# The Funding Scout adds funded startups to the private data/companies.jsonl in the same shape,
+# and the fetcher reads both. Slugs here were written from memory and are not yet confirmed live:
+# the Board Crawler checks each one on its first run and fixes or removes any that 404.
+#
+#   ats:   greenhouse | lever | ashby
+#   slug:  the company's board name in that ATS (the last part of its jobs URL)
+#   tier:  established (SDR/BDR targets where the current employer name carries weight) | startup (GTME targets)
+#   tracks: which tracks to keep from this board (default: all)
+companies:
+  # Security, infra and devtools: the buyers and peers who know the brand best.
+  - {name: Cloudflare, ats: greenhouse, slug: cloudflare, tier: established, tracks: [sdr, gtme]}
+  - {name: Datadog, ats: greenhouse, slug: datadog, tier: established, tracks: [sdr, gtme]}
+  - {name: Wiz, ats: greenhouse, slug: wizinc, tier: established, tracks: [sdr, gtme]}
+  - {name: Samsara, ats: greenhouse, slug: samsara, tier: established, tracks: [sdr, gtme]}
+  - {name: GitLab, ats: greenhouse, slug: gitlab, tier: established, tracks: [sdr, gtme]}
+  - {name: MongoDB, ats: greenhouse, slug: mongodb, tier: established, tracks: [sdr, gtme]}
+  - {name: Databricks, ats: greenhouse, slug: databricks, tier: established, tracks: [sdr, gtme]}
+  - {name: Vercel, ats: greenhouse, slug: vercel, tier: established, tracks: [sdr, gtme]}
+  - {name: Figma, ats: greenhouse, slug: figma, tier: established, tracks: [sdr, gtme]}
+  - {name: Stripe, ats: greenhouse, slug: stripe, tier: established, tracks: [sdr, gtme]}
+  - {name: Anthropic, ats: greenhouse, slug: anthropic, tier: established, tracks: [sdr, gtme]}
+  - {name: Plaid, ats: lever, slug: plaid, tier: established, tracks: [sdr, gtme]}
+  - {name: Ramp, ats: ashby, slug: ramp, tier: established, tracks: [sdr, gtme]}
+  - {name: Notion, ats: ashby, slug: notion, tier: established, tracks: [sdr, gtme]}
+  - {name: Linear, ats: ashby, slug: linear, tier: established, tracks: [sdr, gtme]}
+  - {name: OpenAI, ats: ashby, slug: openai, tier: established, tracks: [sdr, gtme]}
+  # GTM-engineering hubs: companies that hire and train GTM engineers.
+  - {name: Clay, ats: ashby, slug: claylabs, tier: established, tracks: [gtme, sdr]}

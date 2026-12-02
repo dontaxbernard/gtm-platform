@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Role: one open job, one line of data/roles.jsonl",
+  "type": "object",
+  "required": ["id", "company", "title", "url", "track", "geo", "first_seen"],
+  "properties": {
+    "id": {"type": "string", "description": "<ats>:<slug>:<job id>, or web:<domain>:<hash> for roles found by search"},
+    "company": {"type": "string"},
+    "ats": {"enum": ["greenhouse", "lever", "ashby", "web"]},
+    "slug": {"type": "string"},
+    "title": {"type": "string"},
+    "location": {"type": "string"},
+    "remote": {"type": "boolean"},
+    "url": {"type": "string", "format": "uri"},
+    "posted_at": {"type": ["string", "null"]},
+    "comp": {"type": ["string", "null"]},
+    "track": {"enum": ["gtme", "sdr"]},
+    "geo": {"enum": ["San Francisco", "Los Angeles", "San Diego", "Remote"]},
+    "onsite_rule": {"type": ["string", "null"], "description": "Geo Filter: e.g. 'hybrid 3 days SF'"},
+    "prescore": {"type": "integer", "minimum": 0, "maximum": 100},
+    "fit_score": {"type": ["integer", "null"], "minimum": 0, "maximum": 100, "description": "Fit Scorer"},
+    "fit_reasons": {"type": "array", "items": {"type": "string"}},
+    "found_by": {"type": "string", "description": "Which hunter found it"},
+    "first_seen": {"type": "string", "format": "date"},
+    "status": {"enum": ["open", "closed", "skipped"], "default": "open"}
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch",
+      "Read",
+      "Edit",
+      "Write",
+      "Glob",
+      "Grep",
+      "Bash(python -m jobhunt.hunt:*)",
+      "Bash(python3 -m jobhunt.hunt:*)"
+    ],
+    "deny": [
+      "mcp__plugin_small-business_gmail__send_message",
+      "mcp__plugin_small-business_gmail__reply",
+      "mcp__plugin_small-business_gmail__forward",
+      "mcp__Clera__applyToJob",
+      "Bash(git push:*)",
+      "Bash(curl:*)"
+    ]
+  }
+}
