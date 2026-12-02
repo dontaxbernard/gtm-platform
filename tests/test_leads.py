@@ -173,6 +173,138 @@ def test_offline_never_looks_anything_up() -> None:
     assert rows == [leads.Row(2, "valid", "")]
 
 
+# --- do-not-contact lists and crowded domains ---------------------------------------------------
+
+
+def test_suppressed_addresses_and_domains_are_invalid_and_never_looked_up() -> None:
+    suppress = leads.Suppression(frozenset({"gone@good.example"}), frozenset({"customer.example"}))
+    looked: list[str] = []
+
+    def lookup(domain: str, _i18n: str) -> str:
+        looked.append(domain)
+        return "ok"
+
+    cells = ["GONE@good.example", "ana@CUSTOMER.example", "bo@good.example", "gone@good.example"]
+    rows = list(leads.classify(enumerate(cells, start=2), lookup, suppress))
+    assert [(r.status, r.reason) for r in rows] == [
+        ("invalid", leads.SUPPRESSED),
+        ("invalid", leads.SUPPRESSED),
+        ("valid", ""),
+        ("invalid", leads.SUPPRESSED),  # a later copy is still suppressed, not "duplicate"
+    ]
+    assert looked == ["good.example"]
+
+
+def test_more_than_three_at_one_company_is_risky_but_free_mail_is_not() -> None:
+    cells = [f"p{i}@acme.example" for i in range(5)] + [f"p{i}@gmail.com" for i in range(5)] + ["info@acme.example"]
+    rows = list(leads.classify(enumerate(cells, start=2), None))
+    crowded = leads.CROWDED.format(leads.MAX_PER_DOMAIN, 2)
+    assert [r.reason for r in rows[:5]] == ["", "", "", crowded, crowded]
+    assert all(r.status == "valid" for r in rows[5:10])
+    assert (rows[10].status, rows[10].reason) == ("risky", leads.ROLE)  # a role address keeps its own reason
+
+
+def test_a_dead_domain_outranks_crowding() -> None:
+    cells = [f"p{i}@dead.example" for i in range(4)]
+    rows = list(leads.classify(enumerate(cells, start=2), _lookup({"dead.example": "no_mail"})))
+    assert {r.reason for r in rows} == {leads.NO_MAIL}
+
+
+def test_a_mail_server_problem_is_not_hidden_by_crowding() -> None:
+    cells = [f"p{i}@nomx.example" for i in range(4)]
+    rows = list(leads.classify(enumerate(cells, start=2), _lookup({"nomx.example": "no_mx"})))
+    assert {r.reason for r in rows} == {leads.NO_MX}
+
+
+def test_plus_tags_and_subdomains_are_suppressed_too() -> None:
+    suppress = leads.Suppression(frozenset({"jo@acme.example"}), frozenset({"customer.example"}))
+    cells = ["Jo+News@acme.example", "ann@eu.customer.example", "ann@notcustomer.example", "jo.x@acme.example"]
+    rows = list(leads.classify(enumerate(cells, start=2), None, suppress))
+    assert [r.reason for r in rows] == [leads.SUPPRESSED, leads.SUPPRESSED, "", ""]
+
+
+def test_load_suppression(tmp_path: Path) -> None:
+    one = write_csv(
+        tmp_path / "unsub.csv",
+        [["Name", "Email"], ["A", " Gone+X@Good.example "], ["B", ""], ["C", "@Customer.EXAMPLE"], ["D", "Bob+y@Company."]],
+    )
+    two = write_csv(tmp_path / "bounced.csv", [["email"], ["x@other.example"]])
+    got = leads.load_suppression([one, two])
+    # A malformed address from a bounce export is kept as written (lowercase, no +tag) instead of stopping the check.
+    assert got.addresses == {"gone@good.example", "x@other.example", "bob@company"}
+    assert got.domains == {"customer.example"}
+    assert got.loaded == (
+        'gtm leads check: do-not-contact list unsub.csv: read column "Email", entries: 3',
+        'gtm leads check: do-not-contact list bounced.csv: read column "email", entries: 1',
+    )
+    assert leads.load_suppression([]) == leads.Suppression()
+
+
+@pytest.mark.parametrize(
+    ("bad", "message"),
+    [
+        ("not an address", "row 3 is not an address; to block a whole company write @not an address"),
+        ("customer.example", "write @customer.example"),
+        ("@", "row 3 is not a usable @domain"),
+        ("@bad domain.example", "row 3 is not a usable @domain"),
+        ("Jane Doe <jane@acme.example>", "row 3 is not a single plain address"),
+        ("mailto:bob@acme.example", "row 3 is not a single plain address"),
+        ("carl@acme.example;", "row 3 is not a single plain address"),
+        ("dan@acme.example, eve@acme.example", "row 3 is not a single plain address"),
+    ],
+)
+def test_a_bad_suppression_entry_stops_the_check(tmp_path: Path, bad: str, message: str) -> None:
+    path = write_csv(tmp_path / "dnc.csv", [["Email"], ["ok@good.example"], [bad]])
+    with pytest.raises(leads.LeadsError, match=r"^do-not-contact list dnc\.csv: .*nothing was checked$") as err:
+        leads.load_suppression([path])
+    assert message in str(err.value)
+
+
+def test_a_broken_suppression_file_is_named(tmp_path: Path) -> None:
+    no_column = write_csv(tmp_path / "dnc.csv", [["Name"], ["A"]])
+    with pytest.raises(leads.LeadsError, match=r"dnc\.csv: no email column found in the header \(its header must name"):
+        leads.load_suppression([no_column])
+    empty = tmp_path / "empty.csv"
+    empty.write_text("")
+    with pytest.raises(leads.LeadsError, match=r"do-not-contact list empty\.csv: the file is empty"):
+        leads.load_suppression([empty])
+    with pytest.raises(leads.LeadsError, match=r"do-not-contact list gone\.csv: No such file or directory"):
+        leads.load_suppression([tmp_path / "gone.csv"])
+    # A list that blocks nobody (header only, or a column of blanks) must not pass for a clean check.
+    blank = write_csv(tmp_path / "blank.csv", [["Name", "Email"], ["A", ""]])
+    with pytest.raises(leads.LeadsError, match=r'blank\.csv: column "Email" holds no entries; nothing was checked'):
+        leads.load_suppression([blank])
+
+
+def test_main_with_suppress(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = [["Email"], ["gone@good.example"], *([f"p{i}@good.example"] for i in range(4))]
+    path = write_csv(tmp_path / "l.csv", rows)
+    dnc = write_csv(tmp_path / "dnc.csv", [["Email"], ["gone@good.example"]])
+    assert leads.main([str(path), "--offline", "--suppress", str(dnc), "--suppress", str(dnc)]) == 1
+    out = capsys.readouterr()
+    assert out.err.count('dnc.csv: read column "Email", entries: 1') == 2
+    text = out.out
+    assert "Invalid:   1" in text and "Risky:     1" in text
+    assert "1 on a do-not-contact list" in text and "1 more than 3 at one company" in text
+    assert "delete them before upload" in text and "move them to a later send" in text
+    assert "@" not in text
+    # Without a do-not-contact hit the exit code stays 0, crowded rows or not.
+    assert leads.main([str(path), "--offline"]) == 0
+    capsys.readouterr()
+    bad = write_csv(tmp_path / "bad.csv", [["Email"], ["nope"]])
+    assert leads.main([str(path), "--offline", "--suppress", str(bad)]) == 2
+    assert "do-not-contact list bad.csv: row 2" in capsys.readouterr().err
+
+
+def test_suppressed_rows_do_not_count_as_dead_domains(tmp_path: Path) -> None:
+    n = leads.MAX_SILENT
+    rows = [["Email"], *([f"p{i}@d{i}.example"] for i in range(n)), ["ok@good.example"]]
+    suppress = leads.Suppression(frozenset({"ok@good.example"}))
+    table = {f"d{i}.example": "no_mail" for i in range(n)}
+    with pytest.raises(leads.LeadsError, match="--offline"):
+        leads.check(write_csv(tmp_path / "l.csv", rows), lookup=_lookup(table), suppress=suppress)
+
+
 # --- reading the file ----------------------------------------------------------------------------
 
 
