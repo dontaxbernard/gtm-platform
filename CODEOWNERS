@@ -10,6 +10,7 @@
 /requirements*.txt        @dontaxbernard
 /requirements.in          @dontaxbernard
 /gtm/safety/anonymize.py         @dontaxbernard
+/gtm/safety/workflows.py         @dontaxbernard
 /scripts/scan_leaks.py    @dontaxbernard
 /scripts/check_diff_isolation.py @dontaxbernard
 /docs/SECURITY.md         @dontaxbernard
