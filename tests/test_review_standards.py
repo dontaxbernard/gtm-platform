@@ -76,10 +76,57 @@ def test_every_rule_says_what_checks_it() -> None:
         assert len(cells) == 3 and all(cells), row
 
 
+PRESENT = ["Root cause", "What changed", "Test coverage", "Shortcuts", "Follow-up prediction", "Hook-readiness"]
+SHORTCUT = re.compile(r"shortcut:(.*)")
+
+
 def test_claude_md_stays_short_and_points_to_the_rules() -> None:
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    assert len(text.splitlines()) <= 60, "keep CLAUDE.md under 60 lines; detail goes in docs/ENTERPRISE_RULES.md"
+    assert len(text.splitlines()) <= 80, "keep CLAUDE.md under 80 lines; detail goes in docs/ENTERPRISE_RULES.md"
     assert "docs/ENTERPRISE_RULES.md" in text and "python3 scripts/quality_gate.py" in text
+
+
+def test_claude_md_keeps_the_owners_standing_criteria() -> None:
+    """Owner, 2026-12-04: named anti-patterns, hard gates, the pre-presentation checklist and the output format."""
+    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    for must in ("Spam re-check", "Pasted key", "First sending-tool trial run", "100% line and branch coverage"):
+        assert must in text
+    for step in "ABCDE":
+        assert re.search(rf"^{step}\. ", text, flags=re.M), f"checklist step {step} missing"
+    assert re.findall(r"^\d\. (.+)$", text.split("## How to present it")[1], flags=re.M) == PRESENT
+
+
+def test_pull_request_template_asks_for_the_six_parts_in_order() -> None:
+    text = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+    assert re.findall(r"^## \d\. (.+)$", text, flags=re.M) == PRESENT
+    assert "Blessed cases and why:" in text
+
+
+def shortcuts_without_reason(text: str) -> list[str]:
+    """A `shortcut:` note needs at least three words of reason after it."""
+    return [m.strip() for m in SHORTCUT.findall(text) if len(m.split()) < 3]
+
+
+def test_every_shortcut_note_gives_a_reason() -> None:
+    bad = []
+    for path in [*ROOT.glob("gtm/**/*.py"), *ROOT.glob("hooks/*.py"), *ROOT.glob("scripts/*.py"), ROOT / "cli" / "gtm"]:
+        bad += [f"{path.name}: {s!r}" for s in shortcuts_without_reason(path.read_text(encoding="utf-8"))]
+    assert bad == []
+
+
+def test_the_shortcut_audit_catches_a_bare_note() -> None:
+    assert shortcuts_without_reason("x = 1  # shortcut: todo\n# shortcut: one fixed wait, revisit if slow") == ["todo"]
+
+
+def test_no_new_coverage_exclusions() -> None:
+    """Hard gate 1: a new `pragma: no cover` needs the owner's yes, and then this list changes in the same PR."""
+    found = sorted(
+        f"{p.relative_to(ROOT)}"
+        for p in [*ROOT.glob("gtm/**/*.py"), *ROOT.glob("hooks/*.py"), *ROOT.glob("scripts/*.py")]
+        for line in p.read_text(encoding="utf-8").splitlines()
+        if "pragma: no cover" in line
+    )
+    assert found == ["gtm/digest/review.py", "gtm/offboarding/claude_history.py"]
 
 
 def test_the_path_check_catches_a_missing_file(tmp_path: Path) -> None:

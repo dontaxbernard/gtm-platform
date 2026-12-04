@@ -67,6 +67,7 @@ Then push again; the gate re-runs by itself.
 | C6 | The AI review (llm-council: five reviewers, an anonymous peer review and a chairman's verdict) runs on every change, and its transcript is linked in the pull request. It is a second look, not a human approval. | Reviewer |
 | C7 | Make the smallest change that fully solves the problem. A known limit is marked in the code as `shortcut: <the limit>, <when to upgrade>` and listed in the pull request. | Reviewer |
 | C8 | Every pull request says how to undo it (usually: revert the merge, or install the previous version). | Pull request template |
+| C9 | A follow-up pull request that fixes what the last one missed counts as a defect. Every pull request is presented in six parts (root cause, what changed, test coverage, shortcuts, follow-up prediction, hook-readiness) and checked against the named anti-patterns in `CLAUDE.md` before it is proposed. | Pull request template; tests (`tests/test_review_standards.py`); reviewer |
 
 ## D. Company data and privacy
 

@@ -1,31 +1,44 @@
-## What this changes and why
+<!-- The six numbered headings are required (CLAUDE.md, "How to present it"). Write plainly. -->
 
-<!-- One or two plain sentences. Which part of the engine, and what problem it fixes. -->
+## 1. Root cause
 
-## How it was checked
+<!-- One sentence: the actual failure this change addresses. If it fixes a symptom, name the root cause deferred and why. -->
 
-- [ ] New logic has at least one negative test (bad input is refused, not just good input accepted)
-- [ ] AI review (llm-council: five AI reviewers, anonymous peer review, an AI chairman) run; transcript linked below
-- [ ] Shortcuts marked in code as `shortcut: <limit>, <when to upgrade>` and listed below
+## 2. What changed
 
-- [ ] Any new kind of output is added to the quality gate (`quality/cases/` or `quality/gate.json`); any approved answer changed with `--bless` is listed below
+<!-- Which part of the engine, and what it does now. -->
+
+## 3. Test coverage
+
+- [ ] 100% line and branch coverage (CI enforces it)
+- [ ] Positive tests: <!-- list -->
+- [ ] Negative tests (bad input refused with a clear message): <!-- list -->
+- [ ] Retry, repeat and crash behavior tested where relevant; secrets or config tested for missing, malformed, rotated and leaked values where touched
+- [ ] Any new kind of output is added to the quality gate (`quality/cases/` or `quality/gate.json`)
 
 Blessed cases and why: none
-- [ ] Meets `docs/ENTERPRISE_RULES.md`; any exception is named here with the owner's approval
 
-CI runs the full suite, lint, type checks, the quality gate and the security scan on this pull request; no need to tick them here.
+## 4. Shortcuts
+
+<!-- Every `shortcut: <limit>, <when to revisit>` added, one per line. "None" if none. -->
+
+## 5. Follow-up prediction
+
+<!-- What would the next review flag, and what was done now to pre-empt it? Any follow-up that is truly unavoidable, and why. Does this resemble a named anti-pattern in CLAUDE.md? -->
+
+## 6. Hook-readiness
+
+- [ ] `ruff`, `mypy`, the full suite, `python3 scripts/quality_gate.py` and the security scan pass
+- [ ] AI review (llm-council) run; transcript linked: <!-- link -->
+- [ ] Meets `CLAUDE.md` and `docs/ENTERPRISE_RULES.md`; any exception is named here with the owner's approval
 
 ## Safety
 
 - [ ] Nothing here sends, launches, uploads or changes a campaign without the operator's approval
 - [ ] No new scheduled job, or the new job only reads, reports or runs tests
-- [ ] No new tool, action, dependency or service, or the owner approved it (name it here)
+- [ ] No new tool, action, dependency, hook or service, or the owner approved it (name it here)
 - [ ] No company data, contact data, keys or vendor names in the diff
 - [ ] Any result number in docs is marked real or simulated
-
-## Council transcript and skipped items
-
-<!-- Link the council transcript. List what was skipped or not checked, and any risk. -->
 
 ## Rollback
 
