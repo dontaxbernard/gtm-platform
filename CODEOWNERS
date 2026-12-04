@@ -13,3 +13,7 @@
 /scripts/scan_leaks.py    @dontaxbernard
 /scripts/check_diff_isolation.py @dontaxbernard
 /docs/SECURITY.md         @dontaxbernard
+/docs/ENTERPRISE_RULES.md @dontaxbernard
+/CLAUDE.md                @dontaxbernard
+/quality/                 @dontaxbernard
+/gtm/quality/             @dontaxbernard

@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Quality
+- `docs/ENTERPRISE_RULES.md`: the one list of standards every change and every output must meet before it ships (quality gate, review, company data, sending sign-off, honest numbers, security, new tools, plain writing, offboarding, incidents, exceptions), each rule with what checks it. Rules checked only by a reviewer are marked as such.
+- A quality gate, `scripts/quality_gate.py`, runs in CI as the **quality gate** check. It replays fixed, made-up A/B test numbers through the stats engine and requires the approved answer exactly (a clear winner, no difference, a guardrail loss), checks that key documents keep their required sections, and checks that every results-table row is marked Real or Simulated. It uses the autoevals library (0.6.0, MIT) for scoring, only its offline rule-based scorers at a required score of 1.0, so they work as exact-match checks: no AI model, no API key, no account. It catches unplanned changes; it does not prove answers right. A results table missing its Real/Simulated column fails rather than being skipped. `--bless <case>` approves a changed answer on purpose, and loosening the gate has to change its own tests. Not yet gated: the Friday digest, lessons, lead reports and email copy.
+- `CLAUDE.md`: the review findings that kept coming back across 50 AI reviews (fail closed, test both sides, no lockouts after a crash, `\Z` not `$`, say only what is enforced, change code, tests and docs together), written as checks Claude Code reads before it writes, plus the commands to run before pushing. `tests/test_review_standards.py` keeps it under 60 lines and fails when it or the Enterprise Rules point to a file, link or CI check that doesn't exist, or when a rule has no "Checked by".
+
 ### Documentation
 - The README now tells the GTM story: the funnel problem it solves (which outbound changes actually book meetings), a flowchart of how it works, how it protects the sending domain, results so far with each number marked real or simulated (0 real sends, 0 replies, 0 meetings as of 1 Dec 2026), and its known limitations.
 

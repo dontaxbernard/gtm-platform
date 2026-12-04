@@ -8,7 +8,12 @@
 - [ ] AI review (llm-council: five AI reviewers, anonymous peer review, an AI chairman) run; transcript linked below
 - [ ] Shortcuts marked in code as `shortcut: <limit>, <when to upgrade>` and listed below
 
-CI runs the full suite, lint, type checks and the security scan on this pull request; no need to tick them here.
+- [ ] Any new kind of output is added to the quality gate (`quality/cases/` or `quality/gate.json`); any approved answer changed with `--bless` is listed below
+
+Blessed cases and why: none
+- [ ] Meets `docs/ENTERPRISE_RULES.md`; any exception is named here with the owner's approval
+
+CI runs the full suite, lint, type checks, the quality gate and the security scan on this pull request; no need to tick them here.
 
 ## Safety
 

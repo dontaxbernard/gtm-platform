@@ -62,6 +62,7 @@ The simulated rows come from a simulator built for this project: they show the s
 - **Lead hygiene is per file.** `gtm leads check` compares one list against the do-not-contact files you pass it with `--suppress` and flags too many contacts at one company within that list. It does not remember earlier lists, so a person contacted from last month's file is caught only if they are on a do-not-contact file. It does not remove rows; the operator fixes the list.
 - **Small samples decide nothing.** A winner needs at least 7 days, 5 positive replies per arm, and 300, 500 or 1,000 delivered emails per arm for low, medium or high confidence.
 - **One operator.** Built for one GTM engineer at one company at a time. No CRM connector yet: pipeline and revenue fields exist in the schema but are unfilled, so results stop at replies and meetings.
+- **The quality gate catches changes, not mistakes.** `scripts/quality_gate.py` checks fixed stats-engine answers, required document sections and Real/Simulated labels by exact match. It does not check the Friday digest, lessons, lead reports or email copy yet, and it does not use AI to grade anything. See [docs/ENTERPRISE_RULES.md](docs/ENTERPRISE_RULES.md).
 - **Hand-entered numbers stay low-confidence** until a second person verifies them, which a solo operator can't do.
 
 Further reading: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md), for employers [docs/YOUR_DATA.md](docs/YOUR_DATA.md), how campaign numbers are read [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md), and what was built [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: [CHANGELOG.md](CHANGELOG.md).
@@ -120,4 +121,4 @@ uv pip compile pyproject.toml --python-version 3.11 --generate-hashes -c require
 
 ## Docs
 
-[Architecture](docs/ARCHITECTURE.md) · [What runs on PR, merge and schedule](docs/CI_CD.md) · [Security](docs/SECURITY.md) · [Operator guide](docs/OPERATOR_GUIDE.md) · [Admin guide](docs/ADMIN_GUIDE.md) · [RACI](docs/RACI.md) · [Implementation notes](docs/IMPLEMENTATION_NOTES.md) · [Runbooks](docs/runbooks/)
+[Enterprise Rules](docs/ENTERPRISE_RULES.md) · [Architecture](docs/ARCHITECTURE.md) · [What runs on PR, merge and schedule](docs/CI_CD.md) · [Security](docs/SECURITY.md) · [Operator guide](docs/OPERATOR_GUIDE.md) · [Admin guide](docs/ADMIN_GUIDE.md) · [RACI](docs/RACI.md) · [Implementation notes](docs/IMPLEMENTATION_NOTES.md) · [Runbooks](docs/runbooks/)
