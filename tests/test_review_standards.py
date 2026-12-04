@@ -55,10 +55,10 @@ def test_every_ci_check_the_rules_name_is_a_real_job() -> None:
     text = (ROOT / "docs" / "ENTERPRISE_RULES.md").read_text(encoding="utf-8")
     # Short names in "CI (...)" are job names; longer text there describes how CI checks it.
     named = {n for n in re.findall(r"CI \(([a-z ]+)\)", text) if len(n.split()) <= 3}
-    assert named == {"quality gate", "security scan"}
+    assert named == {"quality gate", "security scan", "pull request description"}
     assert named <= _jobs()
     c3 = next(line for line in text.splitlines() if line.startswith("| C3 |"))
-    for job in ("test", "build plugin", "security scan", "quality gate"):
+    for job in ("test", "build plugin", "security scan", "quality gate", "pull request description"):
         assert job in c3 and any(j.startswith(job) for j in _jobs())
 
 
@@ -77,7 +77,7 @@ def test_every_rule_says_what_checks_it() -> None:
 
 
 PRESENT = ["Root cause", "What changed", "Test coverage", "Shortcuts", "Follow-up prediction", "Hook-readiness"]
-SHORTCUT = re.compile(r"shortcut:(.*)")
+SHORTCUT = re.compile(r"(?:#\s*|^\s*)shortcut:(.*)", re.M)
 
 
 def test_claude_md_stays_short_and_points_to_the_rules() -> None:
@@ -96,10 +96,29 @@ def test_claude_md_keeps_the_owners_standing_criteria() -> None:
     assert re.findall(r"^\d\. (.+)$", text.split("## How to present it")[1], flags=re.M) == PRESENT
 
 
-def test_pull_request_template_asks_for_the_six_parts_in_order() -> None:
+# The owner's template (2026-12-04), plus Follow-up prediction, Hook-readiness and Review for the six-part format.
+TEMPLATE_SECTIONS = [
+    "Root cause",
+    "What changed",
+    "Blast radius",
+    "How it was checked (human-verified)",
+    "CI (machine-verified)",
+    "Safety",
+    "Observability",
+    "Rollback",
+    "Follow-up prediction",
+    "Hook-readiness",
+    "Council transcript and skipped items",
+    "Review",
+]
+
+
+def test_pull_request_template_keeps_its_sections_and_the_six_parts() -> None:
     text = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
-    assert re.findall(r"^## \d\. (.+)$", text, flags=re.M) == PRESENT
-    assert "Blessed cases and why:" in text
+    assert re.findall(r"^## (.+)$", text, flags=re.M) == TEMPLATE_SECTIONS
+    # Each of the six parts has a place: Test coverage and Shortcuts live under "How it was checked".
+    for part in PRESENT:
+        assert part.lower().split()[0] in text.lower(), part
 
 
 def shortcuts_without_reason(text: str) -> list[str]:
@@ -116,6 +135,8 @@ def test_every_shortcut_note_gives_a_reason() -> None:
 
 def test_the_shortcut_audit_catches_a_bare_note() -> None:
     assert shortcuts_without_reason("x = 1  # shortcut: todo\n# shortcut: one fixed wait, revisit if slow") == ["todo"]
+    assert shortcuts_without_reason('PATTERN = "shortcut: x"') == []  # not a comment
+    assert shortcuts_without_reason('    """\n    shortcut: no') == ["no"]  # a docstring line counts
 
 
 def test_no_new_coverage_exclusions() -> None:

@@ -79,8 +79,8 @@ def check_case(path: Path) -> Check:
     if not isinstance(case, dict) or not {"runs", "input", "expected"} <= case.keys():
         raise GateError(f"{path}: a case needs 'runs', 'input' and 'expected'")
     actual = run_case(case)
-    # shortcut: exact match (1.0) because every engine function is deterministic; add a tolerance per case only if a
-    # future output is allowed to vary.
+    # Every engine function is deterministic, so any difference from the approved answer is a change.
+    # shortcut: exact match only, add a tolerance per case if an output may vary.
     score = float(JSONDiff()(output=actual, expected=case["expected"]).score or 0)
     detail = "" if score >= PASS else "answer changed from the approved one; if intended, run --bless and say why"
     return Check(f"engine: {path.stem}", score, detail)
@@ -109,8 +109,8 @@ def _cells(line: str) -> list[str]:
 
 def unlabeled_rows(text: str) -> list[str]:
     """Rows of every table with a 'Real or simulated' column whose cell doesn't start with Real or Simulated."""
-    # shortcut: only tables with a "Real or simulated" column are read; a number in plain prose is checked by the
-    # reviewer (rule H2), upgrade if prose results start appearing outside those tables.
+    # A number in plain prose is left to the reviewer (rule H2).
+    # shortcut: only "Real or simulated" tables are read, revisit if results appear in prose.
     bad: list[str] = []
     col: int | None = None
     for line in text.splitlines():
@@ -167,8 +167,6 @@ def run_gate(root: Path = ROOT) -> list[Check]:
 
 def bless(path: Path) -> None:
     """Store the engine's current answer as the approved one. The pull request must say why it changed."""
-    # shortcut: the reason is recorded only in the pull request template; add a CI check on the PR body if
-    # blessing becomes routine.
     case = _load(path)
     case["expected"] = run_case(case)
     write_text(path, dump_json(case))

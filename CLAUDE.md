@@ -53,7 +53,7 @@ python3 scripts/quality_gate.py
 
 Then the AI review (llm-council), linked in the pull request. One pull request at a time; the owner merges.
 
-## How to present it (the pull request template has these headings)
+## How to present it (the pull request template has a place for each; CI checks the description)
 
 1. Root cause
 2. What changed

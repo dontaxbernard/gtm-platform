@@ -8,6 +8,7 @@ The engine (a tool for running and learning from cold outbound email A/B tests) 
 |---|---|---|---|
 | `ci.yml` | test (py3.11, py3.12, py3.13) | Hash-checked install, `ruff`, `mypy gtm` and `mypy --strict hooks/*.py` (the package is strict through `pyproject.toml`), the full test suite with **100% line and branch coverage** of `gtm/` and the capture hook, and a check that no file names the excluded email vendor (`GTM_BANNED_DIGESTS` secret, which holds only hashes) | Not yet: the owner adds it (see "Settings the owner sets") |
 | `ci.yml` | quality gate | `scripts/quality_gate.py`: fixed engine answers match the approved ones, key documents keep their sections, results tables mark every row Real or Simulated ([ENTERPRISE_RULES.md](ENTERPRISE_RULES.md), rules Q1 to Q8) | Not yet: the owner adds it |
+| `pr-description.yml` | pull request description | `scripts/check_pr_description.py`: every field and section of the pull request template is filled in and every box ticked, with evidence the diff and the repository confirm (links or committed transcripts, a negative test file that exists, each new `shortcut:` word for word, reasons for changed approved answers, approved dependencies, how outbound actions are approved); the description is scanned for contact details and vendor names. Runs `main`'s copy of the check, re-runs when the description is edited, skipped for Dependabot | Not yet: the owner adds it |
 | `ci.yml` | build plugin | Manifests agree, `claude plugin validate --strict`, packages the plugin as a tarball with a SHA-256 checksum | Not yet: the owner adds it |
 | `security.yml` | security scan | Bandit (medium+), Semgrep (Python + secrets rules, ERROR), pip-audit on the pinned packages; lists every scanner suppression | **Yes** (required by the ruleset on `main`) |
 
@@ -48,6 +49,6 @@ On the operator's own computer, `gtm schedule` installs one weekly job (`gtm loo
 
 ## Settings the owner sets (GitHub web, Settings → Rules → Rulesets → the `main` ruleset)
 
-The ruleset already requires **security scan**. To make every check block a merge, also add these required status checks: `test (py3.11)`, `test (py3.12)`, `test (py3.13)`, `quality gate` and `build plugin`. Keep "Require a pull request before merging" and "Block force pushes" on.
+The ruleset already requires **security scan**. To make every check block a merge, also add these required status checks: `test (py3.11)`, `test (py3.12)`, `test (py3.13)`, `quality gate`, `pull request description` and `build plugin`. Keep "Require a pull request before merging" and "Block force pushes" on.
 
 Dependabot pull requests can't read the repository's Actions secrets, so the vendor-name check fails on them by design. Add the same `GTM_BANNED_DIGESTS` value once more under Settings → Secrets and variables → **Dependabot**, and they pass like any other pull request. A required approving review is left off, because a solo owner can't approve their own pull request. The AI review stands in as the second look; it does not replace a human approval, and on a team this setting should be on.

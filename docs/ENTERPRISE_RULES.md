@@ -43,7 +43,7 @@ The gate is `scripts/quality_gate.py` (its code is in `gtm/quality/gate.py`). It
 | Q3 | Shipped documents keep their required sections. Each document in `quality/gate.json` must contain every heading listed for it (scored with autoevals' ListContains). | CI |
 | Q4 | Every results table marks each row **Real** or **Simulated** (see H1). | CI, for tables with a "Real or simulated" column |
 | Q5 | A new kind of output adds itself to the gate in the same pull request: a case in `quality/cases/` for an engine answer, or an entry in `quality/gate.json` for a document. | Reviewer |
-| Q6 | Changing an approved answer is a decision, not a fix-up. Run `python3 scripts/quality_gate.py --bless <case>` only when the change is intended, and fill in "Blessed cases and why" in the pull request. Loosening the gate itself (dropping a document, a section, a case or the honesty check) also has to change `tests/test_quality_gate.py`, so it shows in the diff. | Reviewer; tests |
+| Q6 | Changing an approved answer is a decision, not a fix-up. Run `python3 scripts/quality_gate.py --bless <case>` only when the change is intended, and say which answers changed and why in the pull request (the pull request description check fails without it). Loosening the gate itself (dropping a document, a section, a case or the honesty check) also has to change `tests/test_quality_gate.py`, so it shows in the diff. | Reviewer; tests |
 | Q7 | The gate uses only scorers that run offline with no account and no API key. Scorers that ask an AI model to grade text are not used without the owner's approval (rule N1), because they need a key and send text to an outside service. | CI (a test fails if the gate imports one) |
 | Q8 | The gate's own code is held to the same bar as the engine: 100% line and branch coverage, and tests that show it fails when it should. | CI |
 
@@ -61,13 +61,14 @@ Then push again; the gate re-runs by itself.
 |---|---|---|
 | C1 | Every change is made on a branch and reaches `main` only through a pull request. No direct pushes, no force pushes. | GitHub ruleset on `main` |
 | C2 | One pull request is merged at a time, and only by the owner. | Owner |
-| C3 | All checks are green before merging: test (Python 3.11, 3.12, 3.13), build plugin, security scan, quality gate. | CI (once each is a required check; see [CI_CD.md](CI_CD.md)) |
+| C3 | All checks are green before merging: test (Python 3.11, 3.12, 3.13), build plugin, security scan, quality gate, pull request description. | CI (once each is a required check; see [CI_CD.md](CI_CD.md)) |
 | C4 | 100% line and branch coverage of the `gtm/` package. Adding `pragma: no cover` or an exclusion needs the owner's approval. | CI |
 | C5 | New logic comes with at least one negative test: bad input is refused, not only good input accepted. | Reviewer, via the pull request template |
 | C6 | The AI review (llm-council: five reviewers, an anonymous peer review and a chairman's verdict) runs on every change, and its transcript is linked in the pull request. It is a second look, not a human approval. | Reviewer |
 | C7 | Make the smallest change that fully solves the problem. A known limit is marked in the code as `shortcut: <the limit>, <when to upgrade>` and listed in the pull request. | Reviewer |
 | C8 | Every pull request says how to undo it (usually: revert the merge, or install the previous version). | Pull request template |
 | C9 | A follow-up pull request that fixes what the last one missed counts as a defect. Every pull request is presented in six parts (root cause, what changed, test coverage, shortcuts, follow-up prediction, hook-readiness) and checked against the named anti-patterns in `CLAUDE.md` before it is proposed. | Pull request template; tests (`tests/test_review_standards.py`); reviewer |
+| C10 | The pull request description gives evidence, not ticks. Every field and section of the template is filled in and every box ticked. The linked issue is a link (or "direct owner request"); the AI review transcript is a link or a file committed in the repository; the negative test names a test file that exists and, when code changed, is in the diff; every `shortcut:` the diff adds is listed word for word; a changed approved answer, a new dependency or action (with its approval date and link), an outbound action (with how the operator approves it), and a change to the sending or guard code or to stored formats are stated. The description is scanned for contact details and vendor names. The check runs from `main`'s copy, so a pull request can't loosen its own check, and re-runs when the description is edited. **What it can't prove:** that the evidence is good, or that a test proves what the description says; the same author writes both, and an edit after merge isn't re-checked. | CI (pull request description), once it is a required check |
 
 ## D. Company data and privacy
 
