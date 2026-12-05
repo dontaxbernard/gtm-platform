@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-STANDARDS = ["CLAUDE.md", "docs/ENTERPRISE_RULES.md"]
+STANDARDS = ["CLAUDE.md", "docs/ENTERPRISE_RULES.md", "docs/agents/reviewer.md"]
 CODE = re.compile(r"`([^`\n]+)`")
 PATHLIKE = re.compile(r"^[\w.-]+(?:/[\w.*-]+)+/?$|^[\w-]+\.(?:py|md|json|yml|txt|in)$")
 
@@ -43,7 +43,7 @@ def test_every_quoted_path_exists(doc: str) -> None:
     assert missing(refs, ROOT, path.parent) == []
 
 
-@pytest.mark.parametrize("doc", STANDARDS)
+@pytest.mark.parametrize("doc", ["CLAUDE.md", "docs/ENTERPRISE_RULES.md"])
 def test_every_markdown_link_resolves(doc: str) -> None:
     path = ROOT / doc
     links = re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", path.read_text(encoding="utf-8"))

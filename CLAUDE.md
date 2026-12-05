@@ -51,7 +51,10 @@ pytest --cov=gtm --cov=pull_capture --cov-fail-under=100
 python3 scripts/quality_gate.py
 ```
 
-Then the AI review (llm-council), linked in the pull request. One pull request at a time; the owner merges.
+If the owner turned them on in their clone: `.githooks/pre-commit` runs the first and third lines on what is
+staged, plus the standards tests (an early warning; CI is the gate), and the reviewer agent (`docs/agents/reviewer.md`)
+answers when asked by name. Then the AI review (llm-council), linked in the pull request. One pull request at a
+time; the owner merges.
 
 ## How to present it (the pull request template has a place for each; CI checks the description)
 

@@ -33,6 +33,20 @@ Scheduled runs send nothing outside GitHub: they test, scan, and build the plugi
 
 On the operator's own computer, `gtm schedule` installs one weekly job (`gtm loop`) that does the only two automated engine tasks: the learning loop and the Friday digest. It runs locally, makes one commit per repository, pushes nothing, and `gtm undo` reverts a run.
 
+## On your own computer (both off until you turn them on)
+
+Both are early warnings on your computer. CI is still the gate: it runs the full suite and the security scan, which the hook does not.
+
+**Commit hook** (`.githooks/pre-commit`). Before each commit it copies exactly what you staged and runs lint, type checks, the quality gate and the standards tests on that copy (about 16 seconds measured on the build machine, Real; your computer may differ). It uses `.venv/bin/python` if the folder has one, or the Python in `GTM_PYTHON`, and refuses with a plain message if that Python lacks a pinned package.
+- Turn it on: open Terminal in this repository's folder and run `git config core.hooksPath .githooks`. This only affects this folder on this computer, and replaces any other pre-commit hooks you had set up here. Claude doesn't turn it on for you.
+- If it fails: the commit was not made and your changes are still staged. Fix what it printed, `git add` the fix, and commit again.
+- If the hook itself is wrong or blocks you: turning it off is allowed (`git config --unset core.hooksPath`); say so in your pull request and CI still checks everything. Skipping it for one commit is not allowed.
+
+**Reviewer agent** (`docs/agents/reviewer.md`, named "gtm-reviewer"). A Claude Code agent that checks a change against `CLAUDE.md` and `docs/ENTERPRISE_RULES.md` and answers with BLOCKERs, WARNINGs and SUGGESTIONs, ending "Ready to propose: yes" or "no". It has no edit tools, but its command tool (Bash) is not sandboxed: it is told to only read.
+- Turn it on: copy it to `.claude/agents/reviewer.md` in your clone (that folder is git-ignored, so the copy stays on your computer), restart Claude Code in this folder, and check that `/agents` lists gtm-reviewer. It runs only when you ask: "use the gtm-reviewer agent".
+- If it says "no": fix the BLOCKERs and ask again. WARNINGs don't block, but fix or answer them in the pull request.
+- Turn it off: delete the copy.
+
 ## Review process
 
 1. A change is built on a branch, never on `main`.
