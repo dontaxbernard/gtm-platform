@@ -1,0 +1,95 @@
+{
+  "about": "Made-up numbers. Version B gets more replies but bounces far over the limit: it must lose on the guardrail.",
+  "runs": "stats.analyze",
+  "input": {
+    "counts": {
+      "A": {
+        "contacted": 1000,
+        "delivered": 1000,
+        "positive_replies": 10,
+        "bounces": 10
+      },
+      "B": {
+        "contacted": 1000,
+        "delivered": 1000,
+        "positive_replies": 25,
+        "bounces": 90
+      }
+    },
+    "arms": [
+      {
+        "id": "A",
+        "role": "control"
+      },
+      {
+        "id": "B",
+        "role": "treatment"
+      }
+    ],
+    "primary_metric": "positive_reply_rate"
+  },
+  "expected": {
+    "per_arm": {
+      "A": {
+        "role": "control",
+        "delivered": 1000,
+        "positive_replies": 10,
+        "positive_reply_rate": 0.01,
+        "bounce_rate": 0.01,
+        "spam_complaint_rate": 0.0,
+        "unsubscribe_rate": 0.0,
+        "guardrails_ok": true,
+        "guardrail_breaches": [],
+        "p_best": 0.0058
+      },
+      "B": {
+        "role": "treatment",
+        "delivered": 1000,
+        "positive_replies": 25,
+        "positive_reply_rate": 0.025,
+        "bounce_rate": 0.09,
+        "spam_complaint_rate": 0.0,
+        "unsubscribe_rate": 0.0,
+        "guardrails_ok": false,
+        "guardrail_breaches": [
+          "bounce_rate"
+        ],
+        "p_best": 0.9942
+      }
+    },
+    "treatments": {
+      "B": {
+        "p_beat": 0.9942,
+        "relative": 1.5,
+        "absolute": 0.015,
+        "ci95_relative": [
+          0.2276,
+          4.1173
+        ],
+        "guardrails_ok": false
+      }
+    },
+    "lift": {
+      "metric": "positive_reply_rate",
+      "arm": "B",
+      "relative": 1.5,
+      "absolute": 0.015,
+      "ci95_relative": [
+        0.2276,
+        4.1173
+      ]
+    },
+    "p_beat_control": 0.9942,
+    "required_p_beat": 0.9,
+    "guardrails_ok": false,
+    "confidence": "high",
+    "outcome": "loss",
+    "validation_level": "leading",
+    "method": {
+      "engine": "gtm.stats/1",
+      "prior": "beta(1,1)",
+      "draws": 40000,
+      "seed": 20261121
+    }
+  }
+}

@@ -45,6 +45,21 @@ jobs:
           GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
         run: pytest --cov=gtm --cov=pull_capture --cov-report=term-missing --cov-fail-under=100
 
+  quality:
+    name: quality gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install pinned dependencies (hash-checked)
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - name: Score engine answers and shipped documents (offline; no model, no key)
+        run: python scripts/quality_gate.py
+
   plugin:
     name: build plugin
     runs-on: ubuntu-latest
@@ -87,7 +102,7 @@ jobs:
   release:
     name: release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') # never from a manual or scheduled run
-    needs: [test, plugin]
+    needs: [test, quality, plugin]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1,0 +1,39 @@
+{
+  "documents": [
+    {
+      "path": "docs/ENTERPRISE_RULES.md",
+      "sections": [
+        "Enterprise Rules",
+        "How to read these rules",
+        "Q. The quality gate",
+        "C. Changes and review",
+        "D. Company data and privacy",
+        "S. Sending and sign-off",
+        "H. Honest numbers",
+        "T. Security and supply chain",
+        "N. New tools, services and dependencies",
+        "W. Writing for people",
+        "O. Leaving a company",
+        "R. When something goes wrong",
+        "X. Exceptions and changing these rules"
+      ]
+    },
+    {
+      "path": "README.md",
+      "sections": ["How it works", "Protecting the sending domain", "Results so far", "Known limitations", "Docs"],
+      "honest_numbers": true
+    },
+    {
+      "path": "docs/YOUR_DATA.md",
+      "sections": ["Where your data lives", "How results stay honest", "When I leave"]
+    },
+    {
+      "path": "docs/SECURITY.md",
+      "sections": ["Threat model", "Data handling", "Company offboarding", "Reporting a vulnerability", "Guard rules"]
+    },
+    {
+      "path": "docs/CI_CD.md",
+      "sections": ["On every pull request", "Review process", "Supply chain"]
+    }
+  ]
+}
