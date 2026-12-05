@@ -83,9 +83,13 @@ The tool returns this:
       "opt_outs": 2 } ] } }
 ```
 
-With the file above, arm `arm-a` is stored as contacted 500, bounces 10, delivered 490, replies 20, positive_replies 9 and unsubscribes 2. The campaign name is dropped, because snapshots keep only the counters and ids.
+With the file above, arm `arm-a` is stored as contacted 500, bounces 10, delivered 490, replies 20, positive_replies 9 and unsubscribes 2. The campaign name is dropped, because snapshots keep only the counters and ids. `tests/test_sending_connector.py` maps this exact example, so these numbers can't drift from the code.
 
 Suppose the tool later renames `Interested` to `Interested - hot`. The next import stops with: "the tool returned label 'Interested - hot', which connectors/sending.json neither counts nor ignores". Add the label to `count`, bump `version` to `1.1.0`, and pull again.
+
+## Why soft bounces count
+
+Map every bounce, hard and soft, to `bounces`. A soft bounce can be a full mailbox, but a mail provider slowing down or deferring a sender it no longer trusts is reported as a soft bounce too, and that is the damage the 3% bounce stop exists to catch. Some tools also never turn an unresolved soft bounce into a hard one. Counting both can stop a test early, never late. A tool that reports one bounce total is mapped as is.
 
 ## When the tool returns pages
 

@@ -27,7 +27,7 @@ flowchart LR
     B -->|"gtm sync"| N["Next company's sessions<br/>start with matching lessons"]
 ```
 
-Every step that sends, launches, uploads or changes a campaign asks the operator first. Only two jobs run on their own: the weekly learning loop and the Friday digest. Both run on the operator's computer, change only files, and `gtm undo` takes any run back. More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Every step that sends, launches, uploads or changes a campaign asks the operator first. Only two jobs run on their own: the weekly learning loop and the Friday digest. Both run on the operator's computer, change only files, and `gtm undo` takes any run back. Scheduled runs on GitHub only test, scan and build; a test checks the workflow files so none can read a sending key or call a mail program (limits in [docs/CI_CD.md](docs/CI_CD.md)). More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Protecting the sending domain
 
@@ -60,6 +60,7 @@ The simulated rows come from a simulator built for this project: they show the s
 - **The engine does not send.** Unsubscribe handling, bounce pausing and per-inbox daily caps are the sending tool's job; the engine checks the settings and watches the rates.
 - **One guardrail is blind on the pilot.** The pilot's sending-tool report has no spam-complaint count, so that guardrail can't fire there. Import warns about it, but a concluded result still shows it as passed; complaints must be watched in the sending tool.
 - **Lead hygiene is per file.** `gtm leads check` compares one list against the do-not-contact files you pass it with `--suppress` and flags too many contacts at one company within that list. It does not remember earlier lists, so a person contacted from last month's file is caught only if they are on a do-not-contact file. It does not remove rows; the operator fixes the list.
+- **The no-send check on GitHub reads workflow text.** It stops a sending key from reaching CI and catches the usual ways a scheduled job could send, but a step can still reach the network in ways it can't read, and a pull request could loosen the check itself. The owner's review of `.github/` and `gtm/safety/` is part of the control (details in [docs/CI_CD.md](docs/CI_CD.md)).
 - **Small samples decide nothing.** A winner needs at least 7 days, 5 positive replies per arm, and 300, 500 or 1,000 delivered emails per arm for low, medium or high confidence.
 - **One operator.** Built for one GTM engineer at one company at a time. No CRM connector yet: pipeline and revenue fields exist in the schema but are unfilled, so results stop at replies and meetings.
 - **The quality gate catches changes, not mistakes.** `scripts/quality_gate.py` checks fixed stats-engine answers, required document sections and Real/Simulated labels by exact match. It does not check the Friday digest, lessons, lead reports or email copy yet, and it does not use AI to grade anything. See [docs/ENTERPRISE_RULES.md](docs/ENTERPRISE_RULES.md).
