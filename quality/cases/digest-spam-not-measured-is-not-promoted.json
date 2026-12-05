@@ -1,0 +1,71 @@
+{
+  "about": "Made-up results. Two wins whose spam complaints were not measured, so each is capped at low: the Friday digest does not promote them.",
+  "runs": "digest.verdict",
+  "input": {
+    "evidence": [
+      {
+        "client_ref": "c-1a2b3c4d",
+        "decision_id": "dec-1",
+        "channel": "email",
+        "pattern_keys": [
+          "subject_line.question"
+        ],
+        "outcome": "win",
+        "relative_lift": 0.6,
+        "ci95_relative": [
+          0.15,
+          1.2
+        ],
+        "delivered_per_arm": 1150,
+        "confidence": "low",
+        "provenance": "api",
+        "verified": false,
+        "validation_level": "leading",
+        "guardrails_ok": true,
+        "guardrails_not_measured": [
+          "spam_complaint_rate"
+        ],
+        "vertical": "fintech",
+        "segment": {}
+      },
+      {
+        "client_ref": "c-5e6f7a8b",
+        "decision_id": "dec-2",
+        "channel": "email",
+        "pattern_keys": [
+          "subject_line.question"
+        ],
+        "outcome": "win",
+        "relative_lift": 0.5,
+        "ci95_relative": [
+          0.125,
+          1.0
+        ],
+        "delivered_per_arm": 1150,
+        "confidence": "low",
+        "provenance": "api",
+        "verified": false,
+        "validation_level": "leading",
+        "guardrails_ok": true,
+        "guardrails_not_measured": [
+          "spam_complaint_rate"
+        ],
+        "vertical": "fintech",
+        "segment": {}
+      }
+    ],
+    "contradictions": [],
+    "polarity": "positive",
+    "pattern_keys": [
+      "subject_line.question"
+    ]
+  },
+  "expected": {
+    "verdict": "reject",
+    "reason": "below_min_confidence",
+    "built_from": [
+      "dec-1",
+      "dec-2"
+    ]
+  }
+}

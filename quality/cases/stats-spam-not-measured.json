@@ -1,0 +1,108 @@
+{
+  "about": "Made-up numbers. The clear winner again, but the pull has no spam-complaint count (as on the pilot): the rate shows as not measured, never 0%, and the win is capped at low so it can't become a lesson.",
+  "runs": "stats.analyze",
+  "input": {
+    "counts": {
+      "A": {
+        "contacted": 1200,
+        "delivered": 1200,
+        "positive_replies": 12,
+        "bounces": 0,
+        "unsubscribes": 0
+      },
+      "B": {
+        "contacted": 1200,
+        "delivered": 1200,
+        "positive_replies": 30,
+        "bounces": 0,
+        "unsubscribes": 0
+      }
+    },
+    "arms": [
+      {
+        "id": "A",
+        "role": "control"
+      },
+      {
+        "id": "B",
+        "role": "treatment"
+      }
+    ],
+    "primary_metric": "positive_reply_rate"
+  },
+  "expected": {
+    "per_arm": {
+      "A": {
+        "role": "control",
+        "delivered": 1200,
+        "positive_replies": 12,
+        "positive_reply_rate": 0.01,
+        "bounce_rate": 0.0,
+        "spam_complaint_rate": null,
+        "unsubscribe_rate": 0.0,
+        "guardrails_not_measured": [
+          "spam_complaint_rate"
+        ],
+        "guardrails_ok": true,
+        "guardrail_breaches": [],
+        "p_best": 0.0021
+      },
+      "B": {
+        "role": "treatment",
+        "delivered": 1200,
+        "positive_replies": 30,
+        "positive_reply_rate": 0.025,
+        "bounce_rate": 0.0,
+        "spam_complaint_rate": null,
+        "unsubscribe_rate": 0.0,
+        "guardrails_not_measured": [
+          "spam_complaint_rate"
+        ],
+        "guardrails_ok": true,
+        "guardrail_breaches": [],
+        "p_best": 0.9979
+      }
+    },
+    "treatments": {
+      "B": {
+        "p_beat": 0.9979,
+        "relative": 1.5,
+        "absolute": 0.015,
+        "ci95_relative": [
+          0.3048,
+          3.8
+        ],
+        "guardrails_ok": true
+      }
+    },
+    "lift": {
+      "metric": "positive_reply_rate",
+      "arm": "B",
+      "relative": 1.5,
+      "absolute": 0.015,
+      "ci95_relative": [
+        0.3048,
+        3.8
+      ]
+    },
+    "p_beat_control": 0.9979,
+    "required_p_beat": 0.9,
+    "guardrails_ok": true,
+    "guardrails_not_measured": [
+      "spam_complaint_rate"
+    ],
+    "confidence": "low",
+    "outcome": "win",
+    "validation_level": "leading",
+    "method": {
+      "engine": "gtm.stats/1",
+      "prior": "beta(1,1)",
+      "draws": 40000,
+      "seed": 20261121
+    },
+    "warnings": [
+      "not measured: spam complaint rate. The pull has no count for it, so guardrails_ok covers only the measured guardrails; watch that rate in the sending tool",
+      "arm B won, but a guardrail was not measured, so confidence is capped at low and the result can't be promoted to a lesson"
+    ]
+  }
+}

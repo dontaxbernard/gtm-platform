@@ -329,9 +329,10 @@ def test_a_template_missing_a_checked_field_is_refused(repo: Path) -> None:
         prd.check("Linked issue: https://x.test/1", "", "Linked issue:\n", repo)
 
 
-def test_this_pull_requests_own_description_passes() -> None:
-    """Dogfood: the description written for the pull request that added this check passes it."""
-    text = (ROOT / "tests" / "fixtures" / "pr" / "enterprise-rules.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("name", ["enterprise-rules.md", "engine-checks.md"])
+def test_this_pull_requests_own_description_passes(name: str) -> None:
+    """Dogfood: the descriptions written for pull requests since this check was added pass it."""
+    text = (ROOT / "tests" / "fixtures" / "pr" / name).read_text(encoding="utf-8")
     assert prd.check(text, "", TEMPLATE, ROOT) == []
 
 

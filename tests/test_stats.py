@@ -60,7 +60,9 @@ def grid_p_best(arms: list[tuple[int, int]], n: int = 4000) -> list[float]:
 
 
 def counts(delivered: int, positive: int, **extra: int) -> dict[str, int]:
-    return {"contacted": delivered, "delivered": delivered, "positive_replies": positive, **extra}
+    """A measured arm: no bounces, complaints or unsubscribes unless given (a missing count is not measured)."""
+    guardrails = {"bounces": 0, "spam_complaints": 0, "unsubscribes": 0}
+    return {"contacted": delivered, "delivered": delivered, "positive_replies": positive, **guardrails, **extra}
 
 
 # (control delivered, control positives, treatment delivered, treatment positives)
@@ -89,8 +91,10 @@ def test_p_beat_matches_closed_form(na: int, sa: int, nb: int, sb: int) -> None:
 def test_spec_example_numbers() -> None:
     r = stats.analyze(
         {
-            "A": {"contacted": 1200, "delivered": 1170, "positive_replies": 14, "bounces": 30, "unsubscribes": 6},
-            "B": {"contacted": 1180, "delivered": 1150, "positive_replies": 23, "bounces": 30, "unsubscribes": 5},
+            "A": {"contacted": 1200, "delivered": 1170, "positive_replies": 14, "bounces": 30, "unsubscribes": 6,
+                  "spam_complaints": 0},
+            "B": {"contacted": 1180, "delivered": 1150, "positive_replies": 23, "bounces": 30, "unsubscribes": 5,
+                  "spam_complaints": 0},
         },
         AB,
         "positive_reply_rate",
@@ -283,7 +287,8 @@ def test_guardrail_failing_treatment_is_skipped_in_multivariate() -> None:
 def test_bounce_rate_falls_back_when_contacted_missing() -> None:
     rates = stats.guardrail_rates({"delivered": 970, "bounces": 30})
     assert rates["bounce_rate"] == pytest.approx(0.03)
-    assert stats.guardrail_rates({})["bounce_rate"] == 0.0
+    assert stats.guardrail_rates({"bounces": 0})["bounce_rate"] == 0.0
+    assert stats.guardrail_rates({}) == {}  # nothing measured: no rate at all, never 0%
 
 
 def test_custom_thresholds_from_config() -> None:

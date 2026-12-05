@@ -8,6 +8,8 @@ Three kinds of check, all offline and deterministic:
 - Required sections: each document in `quality/gate.json` must have every heading it lists, scored
   with autoevals' ListContains (Levenshtein pairing).
 - Honest numbers: every row of a results table must say Real or Simulated.
+- Links (the README lint): every relative link and every repository path quoted in backticks in a listed
+  document points at a file that exists, and a `#section` link at a real heading.
 
 Every check needs a score of 1.0, so the scorers work as exact-match checks: the gate catches an unplanned change
 to what it lists; it does not prove an answer is right or grade writing. Only autoevals' rule-based scorers are
@@ -27,21 +29,38 @@ from typing import Any
 
 from autoevals import JSONDiff, ListContains
 
+from gtm.core.config import DEFAULT_CONFIG
 from gtm.core.util import dump_json, write_text
+from gtm.digest import friday_prep
 from gtm.experiments import stats
 
 ROOT = Path(__file__).resolve().parents[2]
 PASS = 1.0
 
+
+
+def _digest_verdict(inp: Mapping[str, Any]) -> dict[str, Any]:
+    """The Friday digest's judgement for one group of results, under the default promotion rules."""
+    verdict, reason, used = friday_prep.verdict_for(
+        inp["evidence"], inp.get("contradictions", []), inp["polarity"], inp["pattern_keys"],
+        DEFAULT_CONFIG["promotion"], {}, None,
+    )  # fmt: skip
+    return {"verdict": verdict, "reason": reason, "built_from": [ev["decision_id"] for ev in used]}
+
+
 # The engine functions a case may run. A new kind of output adds one line here and a case file.
-# shortcut: only stats.analyze is gated; the Friday digest needs a whole fixture workspace, add it next (rule Q5).
+# shortcut: the digest is gated on its verdicts (promote, hold, reject and why), not on a whole report.json built
+# from a fixture workspace; revisit when a digest change slips past the verdict cases (rule Q5).
 RUNNERS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "stats.analyze": lambda inp: stats.analyze(**inp),
+    "digest.verdict": _digest_verdict,
 }
 
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*\Z")
 HONESTY_COLUMN = "real or simulated"
 HONEST_LABELS = ("real", "simulated")
+LINK = re.compile(r"\]\(([^)\s]+)\)")
+REPO_PATH = re.compile(r"`((?:\.github|cli|docs|gtm|hooks|quality|scripts|skills|templates|tests)/[\w./*-]+)`")
 
 
 class GateError(ValueError):
@@ -78,7 +97,12 @@ def check_case(path: Path) -> Check:
     case = _load(path)
     if not isinstance(case, dict) or not {"runs", "input", "expected"} <= case.keys():
         raise GateError(f"{path}: a case needs 'runs', 'input' and 'expected'")
-    actual = run_case(case)
+    try:
+        actual = run_case(case)
+    except (KeyError, TypeError, ValueError) as exc:
+        if isinstance(exc, GateError):
+            raise
+        raise GateError(f"{path.name}: the engine refused the case's input ({type(exc).__name__}: {exc})") from exc
     # Every engine function is deterministic, so any difference from the approved answer is a change.
     # shortcut: exact match only, add a tolerance per case if an output may vary.
     score = float(JSONDiff()(output=actual, expected=case["expected"]).score or 0)
@@ -138,6 +162,36 @@ def check_honesty(path: Path) -> Check:
     return Check(f"honest numbers: {path.name}", 0.0 if bad else PASS, detail)
 
 
+def slug(heading: str) -> str:
+    """GitHub's anchor for a heading: lower case, punctuation dropped, spaces to hyphens."""
+    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+
+def broken_links(path: Path, root: Path) -> list[str]:
+    """Relative links and quoted repository paths in one document that point at nothing."""
+    text = "\n".join(line for i, line in enumerate(re.split(r"^```.*$", path.read_text(encoding="utf-8"), flags=re.M))
+                     if i % 2 == 0)  # fmt: skip
+    bad: list[str] = []
+    for target in LINK.findall(text):
+        if re.match(r"[a-z][a-z0-9+.-]*:", target):  # https:, mailto: and other schemes are not files
+            continue
+        file_part, _, anchor = target.partition("#")
+        dest = (path.parent / file_part).resolve() if file_part else path
+        if not dest.exists() or (
+            anchor and dest.suffix == ".md" and anchor not in {slug(h) for h in headings(dest.read_text("utf-8"))}
+        ):
+            bad.append(target)
+    for quoted in REPO_PATH.findall(text):
+        if not any(root.glob(quoted.rstrip("/"))):
+            bad.append(quoted)
+    return bad
+
+
+def check_links(path: Path, root: Path) -> Check:
+    bad = broken_links(path, root)
+    return Check(f"links: {path.name}", 0.0 if bad else PASS, f"point at nothing: {bad}" if bad else "")
+
+
 def _documents(config: Any) -> list[dict[str, Any]]:
     docs = config.get("documents") if isinstance(config, dict) else None
     if not isinstance(docs, list) or not all(
@@ -160,6 +214,7 @@ def run_gate(root: Path = ROOT) -> list[Check]:
             checks.append(Check(f"document: {doc['path']}", 0.0, "file is missing"))
             continue
         checks.append(check_sections(path, doc["sections"]))
+        checks.append(check_links(path, root))
         if doc.get("honest_numbers"):
             checks.append(check_honesty(path))
     return checks

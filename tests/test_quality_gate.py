@@ -21,11 +21,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A copy of the gate's inputs: the cases, the config and the documents it reads."""
+    """A copy of the gate's inputs (cases, config, README and docs); the rest links back, so links resolve."""
     shutil.copytree(ROOT / "quality", tmp_path / "quality")
-    for doc in json.loads((ROOT / "quality" / "gate.json").read_text())["documents"]:
-        (tmp_path / doc["path"]).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / doc["path"], tmp_path / doc["path"])
+    shutil.copytree(ROOT / "docs", tmp_path / "docs")
+    shutil.copy(ROOT / "README.md", tmp_path / "README.md")
+    for entry in ROOT.iterdir():
+        if not (tmp_path / entry.name).exists() and entry.name not in (".git", ".venv"):
+            (tmp_path / entry.name).symlink_to(entry)
     return tmp_path
 
 
@@ -47,14 +49,24 @@ def test_this_repository_passes_the_gate() -> None:
 
 def test_approved_answers_say_what_their_case_is_about() -> None:
     """A wrong answer blessed by mistake is caught: each case's approved outcome is pinned here too."""
-    outcomes = {
-        p.stem: json.loads(p.read_text())["expected"]["outcome"] for p in (ROOT / "quality" / "cases").glob("*.json")
-    }
+    answers = {p.stem: json.loads(p.read_text())["expected"] for p in (ROOT / "quality" / "cases").glob("*.json")}
+    outcomes = {k: v.get("outcome") or (v["verdict"], v["reason"]) for k, v in answers.items()}
     assert outcomes == {
         "stats-clear-winner": "win",
         "stats-no-difference": "inconclusive",
         "stats-guardrail-breach": "loss",
+        "stats-spam-not-measured": "win",
+        "digest-two-companies-promote-segment": ("promote_segment", None),
+        "digest-one-company-is-a-candidate": ("candidate", "single_client"),
+        "digest-guardrail-failure-rejects": ("reject", "guardrail_failures"),
+        "digest-spam-not-measured-is-not-promoted": ("reject", "below_min_confidence"),
     }
+    # Missing counts read as not measured, never as a 0% rate (rule H2).
+    # A win with a guardrail not measured is capped at low, so the digest can't promote it.
+    assert answers["stats-spam-not-measured"]["guardrails_not_measured"] == ["spam_complaint_rate"]
+    assert answers["stats-spam-not-measured"]["confidence"] == "low"
+    assert answers["stats-spam-not-measured"]["per_arm"]["A"]["spam_complaint_rate"] is None
+    assert answers["stats-clear-winner"]["per_arm"]["A"]["spam_complaint_rate"] == 0.0
 
 
 def test_a_changed_engine_answer_fails(repo: Path) -> None:
@@ -86,7 +98,7 @@ def test_bless_approves_the_current_answer(repo: Path, capsys: pytest.CaptureFix
     assert json.loads(path.read_text())["expected"] == approved
     assert gate.main(["--root", str(repo)]) == 0
     out = capsys.readouterr().out
-    assert "FAIL" in out and "approved the current answer" in out and "9 of 9 checks passed" in out
+    assert "FAIL" in out and "approved the current answer" in out and "19 of 19 checks passed" in out
 
 
 def test_bless_of_a_missing_case_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -115,8 +127,9 @@ def test_a_heading_inside_a_code_block_does_not_count(repo: Path) -> None:
 
 def test_a_missing_document_fails(repo: Path) -> None:
     (repo / "docs" / "CI_CD.md").unlink()
-    [bad] = _failed(repo)
-    assert bad.name == "document: docs/CI_CD.md" and bad.detail == "file is missing"
+    failed = {c.name: c.detail for c in _failed(repo)}
+    assert failed["document: docs/CI_CD.md"] == "file is missing"
+    assert "CI_CD.md" in failed["links: README.md"]  # and every link to it now points at nothing
 
 
 @pytest.mark.parametrize("label", ["", "Estimated", "about 5%", "-"])
@@ -150,7 +163,8 @@ def test_the_gate_cannot_be_loosened_quietly() -> None:
     assert docs["README.md"].get("honest_numbers") is True
     assert len(docs["docs/ENTERPRISE_RULES.md"]["sections"]) == 13
     assert gate.PASS == 1.0
-    assert len(list((ROOT / "quality" / "cases").glob("*.json"))) == 3
+    assert len(list((ROOT / "quality" / "cases").glob("*.json"))) == 8
+    assert set(gate.RUNNERS) == {"stats.analyze", "digest.verdict"}
 
 
 def test_honesty_reads_only_tables_with_the_column() -> None:
@@ -267,4 +281,45 @@ def test_the_script_runs(tmp_path: Path) -> None:
         [sys.executable, str(ROOT / "scripts" / "quality_gate.py")], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "quality gate: 9 of 9 checks passed" in done.stdout
+    assert "quality gate: 19 of 19 checks passed" in done.stdout
+
+
+def test_a_changed_digest_verdict_fails(repo: Path) -> None:
+    _edit(repo / "quality" / "cases" / "digest-one-company-is-a-candidate.json", '"single_client"', '"contested"')
+    assert [c.name for c in _failed(repo)] == ["engine: digest-one-company-is-a-candidate"]
+
+
+def test_a_digest_case_missing_its_evidence_is_an_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    case = repo / "quality" / "cases" / "digest-one-company-is-a-candidate.json"
+    data = json.loads(case.read_text())
+    del data["input"]["evidence"]
+    case.write_text(json.dumps(data))
+    with pytest.raises(gate.GateError, match="refused the case's input \\(KeyError: 'evidence'\\)"):
+        gate.run_gate(repo)
+    assert gate.main(["--root", str(repo)]) == 2
+    assert "digest-one-company-is-a-candidate.json: the engine refused" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("line", "broken"),
+    [("See [the guide](docs/NOPE.md).", "docs/NOPE.md"),
+     ("See [limits](#no-such-section).", "#no-such-section"),
+     ("See [rules](docs/ENTERPRISE_RULES.md#no-such-rule).", "docs/ENTERPRISE_RULES.md#no-such-rule"),
+     ("The code is in `gtm/sending/nope.py`.", "gtm/sending/nope.py")],
+)  # fmt: skip
+def test_a_broken_link_or_quoted_path_in_the_readme_fails(repo: Path, line: str, broken: str) -> None:
+    _edit(repo / "README.md", "## Known limitations\n", f"## Known limitations\n\n{line}\n")
+    failed = _failed(repo)
+    assert [c.name for c in failed] == ["links: README.md"] and broken in failed[0].detail
+
+
+def test_good_links_pass_and_code_blocks_and_web_links_are_skipped(repo: Path) -> None:
+    _edit(repo / "README.md", "## Known limitations\n",
+          "## Known limitations\n\n[ok](docs/ENTERPRISE_RULES.md#q-the-quality-gate) [web](https://example.com/x) "
+          "[here](#known-limitations) `gtm/quality/*.py` `docs/`\n\n```\n[gone](docs/GONE.md) `gtm/gone.py`\n```\n")
+    assert _failed(repo) == []
+
+
+def test_slug_matches_githubs_anchors() -> None:
+    assert gate.slug("Q. The quality gate") == "q-the-quality-gate"
+    assert gate.slug("What runs where: CI, merge") == "what-runs-where-ci-merge"

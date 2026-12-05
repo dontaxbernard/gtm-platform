@@ -344,7 +344,7 @@ def _breach_counts(arm: Mapping[str, Any], th: Mapping[str, Any], floor: int) ->
     rates = stats.guardrail_rates(arm)
     limits = {name: float(th[key]) for name, _, _, key in stats.GUARDRAILS}
     return any(
-        int(arm.get(counter) or 0) >= least and rates[name] >= times * limits[name]
+        int(arm.get(counter) or 0) >= least and rates.get(name, 0.0) >= times * limits[name]
         for name, (counter, least, times) in EXTREME_BREACHES.items()
     )
 
