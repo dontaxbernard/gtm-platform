@@ -162,6 +162,20 @@ def test_a_relative_gtm_python_still_works_from_the_staged_copy(tmp_path: Path) 
     assert done.returncode == 0 and "fake ruff ran" in done.stderr, done.stderr
 
 
+CI_CD = ROOT / "docs" / "CI_CD.md"
+
+
+def _agent_section(ci_cd: str) -> str:
+    """Only the text about the agent: other parts of CI_CD.md may say "read-only" about other things."""
+    start = ci_cd.index("**Reviewer agent**")
+    end = ci_cd.find("\n## ", start)
+    return ci_cd[start:] if end == -1 else ci_cd[start:end]
+
+
+def _claims_read_only(text: str) -> bool:
+    return "read-only" in text or "can't edit" in text
+
+
 def _agent_fields() -> dict[str, str]:
     front = re.match(r"---\n(.*?)\n---\n", AGENT.read_text(), flags=re.S)
     assert front, "frontmatter missing"
@@ -186,9 +200,14 @@ def test_the_reviewer_agent_has_no_edit_tools_and_the_docs_say_bash_is_not_sandb
     assert fields["name"] == "gtm-reviewer" and fields["model"] == "inherit"
     tools = {t.strip() for t in fields["tools"].split(",")}
     assert tools == {"Read", "Grep", "Glob", "Bash"}, "no Edit, Write or NotebookEdit"
-    for doc in (AGENT, ROOT / "docs" / "CI_CD.md"):
-        text = doc.read_text()
-        assert "not sandboxed" in text and "read-only" not in text and "can't edit" not in text, doc
+    for name, text in (("reviewer.md", AGENT.read_text()), ("CI_CD.md", _agent_section(CI_CD.read_text()))):
+        assert "not sandboxed" in text and _claims_read_only(text) is False, name
+
+
+def test_the_agent_section_check_catches_a_planted_read_only_claim() -> None:
+    planted = CI_CD.read_text().replace("Turn it off: delete the copy.", "It is read-only. Turn it off: delete the copy.")
+    assert _claims_read_only(_agent_section(planted))
+    assert "Turn it off: delete the copy." in _agent_section(CI_CD.read_text()), "the agent section is found whole"
 
 
 def test_the_reviewer_agent_uses_this_repos_checklist() -> None:
