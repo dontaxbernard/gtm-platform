@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-STANDARDS = ["CLAUDE.md", "docs/ENTERPRISE_RULES.md", "docs/agents/reviewer.md"]
+STANDARDS = [".claude/CLAUDE.md", "docs/ENTERPRISE_RULES.md", "docs/agents/reviewer.md"]
 CODE = re.compile(r"`([^`\n]+)`")
 PATHLIKE = re.compile(r"^[\w.-]+(?:/[\w.*-]+)+/?$|^[\w-]+\.(?:py|md|json|yml|txt|in)$")
 
@@ -43,7 +43,7 @@ def test_every_quoted_path_exists(doc: str) -> None:
     assert missing(refs, ROOT, path.parent) == []
 
 
-@pytest.mark.parametrize("doc", ["CLAUDE.md", "docs/ENTERPRISE_RULES.md"])
+@pytest.mark.parametrize("doc", [".claude/CLAUDE.md", "docs/ENTERPRISE_RULES.md"])
 def test_every_markdown_link_resolves(doc: str) -> None:
     path = ROOT / doc
     links = re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", path.read_text(encoding="utf-8"))
@@ -81,14 +81,14 @@ SHORTCUT = re.compile(r"(?:#\s*|^\s*)shortcut:(.*)", re.M)
 
 
 def test_claude_md_stays_short_and_points_to_the_rules() -> None:
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    text = (ROOT / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
     assert len(text.splitlines()) <= 80, "keep CLAUDE.md under 80 lines; detail goes in docs/ENTERPRISE_RULES.md"
     assert "docs/ENTERPRISE_RULES.md" in text and "python3 scripts/quality_gate.py" in text
 
 
 def test_claude_md_keeps_the_owners_standing_criteria() -> None:
     """Owner, 2026-12-04: named anti-patterns, hard gates, the pre-presentation checklist and the output format."""
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    text = (ROOT / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
     for must in ("Spam re-check", "Pasted key", "First sending-tool trial run", "100% line and branch coverage"):
         assert must in text
     for step in "ABCDE":
@@ -155,3 +155,17 @@ def test_the_path_check_catches_a_missing_file(tmp_path: Path) -> None:
     refs = referenced_paths("see `real.py`, `gone/away.py`, `quality/*.json`, `gtm start <id>` and `a/<b>.py`")
     assert refs == ["real.py", "gone/away.py", "quality/*.json"]
     assert missing(refs, tmp_path, tmp_path) == ["gone/away.py", "quality/*.json"]
+
+
+def test_claude_md_is_not_at_the_plugin_root() -> None:
+    # The repository root is also the plugin root, and `plugin validate --strict` (CI, build plugin) fails on a
+    # CLAUDE.md there. Claude Code reads .claude/CLAUDE.md as project instructions just the same.
+    assert not (ROOT / "CLAUDE.md").exists(), "move it to .claude/CLAUDE.md; a root CLAUDE.md fails the plugin build"
+
+
+def test_the_local_checks_include_the_plugin_build_ci_runs() -> None:
+    block = (ROOT / ".claude" / "CLAUDE.md").read_text(encoding="utf-8").split("```")[1]
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    validate = re.findall(r"npx --yes @anthropic-ai/claude-code@[\d.]+ plugin validate \. --strict", ci)
+    assert validate, "ci.yml no longer validates the plugin; update this test and .claude/CLAUDE.md together"
+    assert validate[0] in block, "CLAUDE.md's checks must run the same plugin validation as CI, same version"

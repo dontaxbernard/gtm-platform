@@ -81,7 +81,7 @@ def test_the_hook_is_executable_strict_and_never_skipped_by_advice() -> None:
 
 
 def test_the_hook_runs_the_checks_claude_md_lists() -> None:
-    block = (ROOT / "CLAUDE.md").read_text().split("```")[1]
+    block = (ROOT / ".claude" / "CLAUDE.md").read_text().split("```")[1]
     for check in ("ruff check .", "mypy gtm", "mypy --strict hooks/*.py", "scripts/quality_gate.py"):
         assert check in block
     assert "pytest" in block and "--cov" in block, "the hook's skipped coverage run must stay in CLAUDE.md's list"
@@ -172,7 +172,7 @@ def test_the_reviewer_agent_ships_off() -> None:
     # Claude Code loads agents only from .claude/agents/; the shared copy lives elsewhere and the enabled copy
     # is git-ignored, so no clone gets it without the owner copying it.
     tracked = subprocess.run(
-        ["git", "ls-files", ".claude"], cwd=ROOT, capture_output=True, text=True, check=True
+        ["git", "ls-files", ".claude/agents"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout
     assert tracked == ""
     assert "/.claude/agents/" in (ROOT / ".gitignore").read_text().splitlines()
@@ -193,7 +193,7 @@ def test_the_reviewer_agent_has_no_edit_tools_and_the_docs_say_bash_is_not_sandb
 
 def test_the_reviewer_agent_uses_this_repos_checklist() -> None:
     text = AGENT.read_text()
-    for must in ("CLAUDE.md", "docs/ENTERPRISE_RULES.md", "BLOCKER", "WARNING", "SUGGESTION", "Ready to propose"):
+    for must in (".claude/CLAUDE.md", "docs/ENTERPRISE_RULES.md", "BLOCKER", "WARNING", "SUGGESTION", "Ready to propose"):
         assert must in text, must
     for pattern in ("spam re-check", "pasted key", "first sending-tool trial run"):
         assert pattern in text, pattern

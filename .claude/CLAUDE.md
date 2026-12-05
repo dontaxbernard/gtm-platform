@@ -1,6 +1,6 @@
 # Working on gtm-platform
 
-The full standards are in [docs/ENTERPRISE_RULES.md](docs/ENTERPRISE_RULES.md). This file is the part to act on
+The full standards are in [docs/ENTERPRISE_RULES.md](../docs/ENTERPRISE_RULES.md). This file is the part to act on
 before writing. It is authoritative: a change that conflicts with it is wrong unless the same pull request
 updates this file and says why. `tests/test_review_standards.py` keeps it short and its references real.
 
@@ -49,6 +49,7 @@ E. Run the checks below. If any fails, fix it first.
 ruff check . && mypy gtm && mypy --strict hooks/*.py
 pytest --cov=gtm --cov=pull_capture --cov-fail-under=100
 python3 scripts/quality_gate.py
+npx --yes @anthropic-ai/claude-code@2.1.332 plugin validate . --strict
 ```
 
 If the owner turned them on in their clone: `.githooks/pre-commit` runs the first and third lines on what is

@@ -42,7 +42,7 @@ Both are early warnings on your computer. CI is still the gate: it runs the full
 - If it fails: the commit was not made and your changes are still staged. Fix what it printed, `git add` the fix, and commit again.
 - If the hook itself is wrong or blocks you: turning it off is allowed (`git config --unset core.hooksPath`); say so in your pull request and CI still checks everything. Skipping it for one commit is not allowed.
 
-**Reviewer agent** (`docs/agents/reviewer.md`, named "gtm-reviewer"). A Claude Code agent that checks a change against `CLAUDE.md` and `docs/ENTERPRISE_RULES.md` and answers with BLOCKERs, WARNINGs and SUGGESTIONs, ending "Ready to propose: yes" or "no". It has no edit tools, but its command tool (Bash) is not sandboxed: it is told to only read.
+**Reviewer agent** (`docs/agents/reviewer.md`, named "gtm-reviewer"). A Claude Code agent that checks a change against `.claude/CLAUDE.md` and `docs/ENTERPRISE_RULES.md` and answers with BLOCKERs, WARNINGs and SUGGESTIONs, ending "Ready to propose: yes" or "no". It has no edit tools, but its command tool (Bash) is not sandboxed: it is told to only read.
 - Turn it on: copy it to `.claude/agents/reviewer.md` in your clone (that folder is git-ignored, so the copy stays on your computer), restart Claude Code in this folder, and check that `/agents` lists gtm-reviewer. It runs only when you ask: "use the gtm-reviewer agent".
 - If it says "no": fix the BLOCKERs and ask again. WARNINGs don't block, but fix or answer them in the pull request.
 - Turn it off: delete the copy.

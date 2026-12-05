@@ -5,11 +5,11 @@ _Requested by **Donta** · [project thread](https://claude.ai/code/project/chan_
 
 The repo's standards lived in review checklists and a template of self-ticked boxes, so each change was checked after it was written, on trust. That is why fixes kept needing second and third rounds (spam re-check, pasted key, the first sending-tool trial run).
 
-This pull request moves those standards to checks that run before merge. It doesn't claim to stop the cause of those three failures, which was untested input: a checked description can't do that. Hard gates 1 and 2 in `CLAUDE.md` target that cause. The commit hook and reviewer agent added here are early warnings on the owner's computer, not a fix for it: CI stays the gate.
+This pull request moves those standards to checks that run before merge. It doesn't claim to stop the cause of those three failures, which was untested input: a checked description can't do that. Hard gates 1 and 2 in `.claude/CLAUDE.md` target that cause. The commit hook and reviewer agent added here are early warnings on the owner's computer, not a fix for it: CI stays the gate.
 
 ## What changed
 - Areas/files touched:
-  - New: `docs/ENTERPRISE_RULES.md` (57 rules, each saying what checks it), `CLAUDE.md` (the owner's standing criteria), the quality gate (`gtm/quality/gate.py`, `scripts/quality_gate.py`, `quality/`), the pull request description check (`gtm/quality/pr_description.py`, `scripts/check_pr_description.py`, `.github/workflows/pr-description.yml`), the council transcript (`docs/reviews/`), and, approved by the owner on 2026-12-05 (decision card "Add both (built, then you enable)"), a commit hook (`.githooks/pre-commit`) and a reviewer agent (`docs/agents/reviewer.md`). Both ship off. The hook runs lint, type checks, the quality gate and the standards tests on a copy of exactly what is staged; the agent lives outside `.claude/agents/`, so Claude Code doesn't load it until the owner copies it there (git-ignored), and then runs only when asked by name.
+  - New: `docs/ENTERPRISE_RULES.md` (57 rules, each saying what checks it), `.claude/CLAUDE.md` (the owner's standing criteria; in `.claude/` because the strict plugin validator in CI's "build plugin" job refuses a `CLAUDE.md` at the repository root, which is also the plugin root), the quality gate (`gtm/quality/gate.py`, `scripts/quality_gate.py`, `quality/`), the pull request description check (`gtm/quality/pr_description.py`, `scripts/check_pr_description.py`, `.github/workflows/pr-description.yml`), the council transcript (`docs/reviews/`), and, approved by the owner on 2026-12-05 (decision card "Add both (built, then you enable)"), a commit hook (`.githooks/pre-commit`) and a reviewer agent (`docs/agents/reviewer.md`). Both ship off. The hook runs lint, type checks, the quality gate and the standards tests on a copy of exactly what is staged; the agent lives outside `.claude/agents/`, so Claude Code doesn't load it until the owner copies it there (git-ignored), and then runs only when asked by name.
   - Rewritten: `.github/pull_request_template.md`, the owner's template with the changes listed under Follow-up prediction.
   - Updated: `ci.yml` (quality gate job), `docs/CI_CD.md` (how to turn the hook and agent on and off, and what to do when they fail), `.gitignore`, CODEOWNERS, CHANGELOG, README (Known limitations).
 - New flags / config / API surface (commands, options, config keys): `python3 scripts/quality_gate.py [--bless CASE]` and `python3 scripts/check_pr_description.py --body FILE --diff FILE [--template FILE] [--repo DIR]`. The hook reads an optional `GTM_PYTHON`. There are no new `gtm` commands and no config keys.
@@ -74,6 +74,7 @@ Full suite with 100% coverage, lint, type checks, the quality gate, the vendor-n
 - What the next review would flag, and what was done now:
   - The Friday digest isn't gated yet. This is said up front: it is new coverage, not a fix to this change, and it is next.
   - Everything the three council rounds found is fixed here or listed as a known limit.
+  - "build plugin" failed on the first CI run of this PR: the root `CLAUDE.md` tripped `plugin validate --strict`. The cause of the miss was that the local checks didn't include the plugin build. Fixed here: the file moved to `.claude/CLAUDE.md` (Claude Code reads it there the same way), the validator is now in the local checks, and tests fail if a root `CLAUDE.md` comes back or the local validator drifts from CI's version.
   - The hook can't catch untested edge cases (it runs no coverage or changed-module tests). That is marked `shortcut:` and in Known limitations, not fixed: running the right tests per change is new work, and CI already does it.
   - Changes to the owner's template:
     - Root cause is a heading.
@@ -87,6 +88,7 @@ Full suite with 100% coverage, lint, type checks, the quality gate, the vendor-n
 - Run locally before pushing (`ruff`, `mypy`, full suite, `python3 scripts/quality_gate.py`), with results:
   - The full suite passes on Python 3.11, 3.12 and 3.13, with 100% line and branch coverage.
   - The quality gate passes 9/9. Bandit and pip-audit are clean.
+  - `plugin validate . --strict` and `plugin validate .claude-plugin/plugin.json --strict` both pass (the same pinned Claude Code version as CI).
   - This description passes `scripts/check_pr_description.py` against the real diff.
   - The hook itself ran for real on this branch with the real ruff and mypy and passed in 16 seconds. It is off; it has not run on the owner's computer.
   - The vendor-name scans run only in CI, where their secret is.
