@@ -6,12 +6,18 @@
       "A": {
         "contacted": 800,
         "delivered": 800,
-        "positive_replies": 10
+        "positive_replies": 10,
+        "bounces": 0,
+        "spam_complaints": 0,
+        "unsubscribes": 0
       },
       "B": {
         "contacted": 800,
         "delivered": 800,
-        "positive_replies": 10
+        "positive_replies": 10,
+        "bounces": 0,
+        "spam_complaints": 0,
+        "unsubscribes": 0
       }
     },
     "arms": [

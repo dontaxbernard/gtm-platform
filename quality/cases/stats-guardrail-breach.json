@@ -7,13 +7,17 @@
         "contacted": 1000,
         "delivered": 1000,
         "positive_replies": 10,
-        "bounces": 10
+        "bounces": 10,
+        "spam_complaints": 0,
+        "unsubscribes": 0
       },
       "B": {
         "contacted": 1000,
         "delivered": 1000,
         "positive_replies": 25,
-        "bounces": 90
+        "bounces": 90,
+        "spam_complaints": 0,
+        "unsubscribes": 0
       }
     },
     "arms": [

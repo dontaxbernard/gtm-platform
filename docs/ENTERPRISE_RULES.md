@@ -46,6 +46,7 @@ The gate is `scripts/quality_gate.py` (its code is in `gtm/quality/gate.py`). It
 | Q6 | Changing an approved answer is a decision, not a fix-up. Run `python3 scripts/quality_gate.py --bless <case>` only when the change is intended, and say which answers changed and why in the pull request (the pull request description check fails without it). Loosening the gate itself (dropping a document, a section, a case or the honesty check) also has to change `tests/test_quality_gate.py`, so it shows in the diff. | Reviewer; tests |
 | Q7 | The gate uses only scorers that run offline with no account and no API key. Scorers that ask an AI model to grade text are not used without the owner's approval (rule N1), because they need a key and send text to an outside service. | CI (a test fails if the gate imports one) |
 | Q8 | The gate's own code is held to the same bar as the engine: 100% line and branch coverage, and tests that show it fails when it should. | CI |
+| Q9 | Shipped documents point at real things: every relative link, `#section` link and repository path quoted in backticks in a document in `quality/gate.json` must exist. | CI (quality gate) |
 
 **If the gate fails:** open the pull request's **Checks** tab, click **quality gate**, and read the lines marked FAIL. Each one says what broke:
 
@@ -61,7 +62,7 @@ Then push again; the gate re-runs by itself.
 |---|---|---|
 | C1 | Every change is made on a branch and reaches `main` only through a pull request. No direct pushes, no force pushes. | GitHub ruleset on `main` |
 | C2 | One pull request is merged at a time, and only by the owner. | Owner |
-| C3 | All checks are green before merging: test (Python 3.11, 3.12, 3.13), build plugin, security scan, quality gate, pull request description. | CI (once each is a required check; see [CI_CD.md](CI_CD.md)) |
+| C3 | All checks are green before merging: test (Python 3.11, 3.12, 3.13), build plugin, security scan, quality gate, pull request description, branch rules. | CI (once each is a required check; see [CI_CD.md](CI_CD.md)) |
 | C4 | 100% line and branch coverage of the `gtm/` package. Adding `pragma: no cover` or an exclusion needs the owner's approval. | CI |
 | C5 | New logic comes with at least one negative test: bad input is refused, not only good input accepted. | Reviewer, via the pull request template |
 | C6 | The AI review (llm-council: five reviewers, an anonymous peer review and a chairman's verdict) runs on every change, and its transcript is linked in the pull request. It is a second look, not a human approval. | Reviewer |
@@ -70,6 +71,7 @@ Then push again; the gate re-runs by itself.
 | C9 | A follow-up pull request that fixes what the last one missed counts as a defect. Every pull request is presented in six parts (root cause, what changed, test coverage, shortcuts, follow-up prediction, hook-readiness) and checked against the named anti-patterns in `.claude/CLAUDE.md` before it is proposed. | Pull request template; tests (`tests/test_review_standards.py`); reviewer |
 | C10 | The pull request description gives evidence, not ticks. Every field and section of the template is filled in and every box ticked. The linked issue is a link (or "direct owner request"); the AI review transcript is a link or a file committed in the repository; the negative test names a test file that exists and, when code changed, is in the diff; every `shortcut:` the diff adds is listed word for word; a changed approved answer, a new dependency or action (with its approval date and link), an outbound action (with how the operator approves it), and a change to the sending or guard code or to stored formats are stated. The description is scanned for contact details and vendor names. The check runs from `main`'s copy, so a pull request can't loosen its own check, and re-runs when the description is edited. **What it can't prove:** that the evidence is good, or that a test proves what the description says; the same author writes both, and an edit after merge isn't re-checked. | CI (pull request description), once it is a required check |
 | C11 | Standards get an early check before review. Once the owner turns it on in their clone, the pre-commit hook (`.githooks/pre-commit`) runs lint, type checks, the quality gate and the standards tests on exactly what is staged, and refuses the commit with a plain message when one fails. The reviewer agent (`docs/agents/reviewer.md`, off until the owner copies it into their clone's git-ignored Claude Code agents folder) lists BLOCKERs when asked by name. Both are early warnings: the hook can be skipped and runs neither the full suite nor the security scan, so CI is the gate. Only the owner turns either on. | Tests (`tests/test_dev_hooks.py`); CI for everything the hook skips |
+| C12 | `main`'s live branch rules require every check in C3. The **branch rules** check (`gtm/safety/ruleset.py`, `.github/workflows/branch-rules.yml`) reads them on every pull request and push to `main` and fails when one is missing, or when a required check is one no workflow reports. It reports what GitHub says is enforced, so on a plan that doesn't enforce rules on a private repository it stays red. | CI (branch rules); tests (`tests/test_ruleset.py`) |
 
 ## D. Company data and privacy
 
@@ -102,7 +104,7 @@ Detail: [SECURITY.md](SECURITY.md) and, for employers, [YOUR_DATA.md](YOUR_DATA.
 | # | Rule | Checked by |
 |---|---|---|
 | H1 | Every result shown to anyone says whether it is **Real** (from actual sends) or **Simulated** (from the simulator or test files). | CI for results tables (Q4); reviewer for anything else |
-| H2 | Never round up, borrow or imply results. If a number isn't known, write "not measured". Zero is a real number and is shown as zero. | Reviewer |
+| H2 | Never round up, borrow or imply results. If a number isn't known, write "not measured". Zero is a real number and is shown as zero. | Engine for guardrail counts a pull doesn't carry (snapshot `not_measured`, results `guardrails_not_measured`, tests/test_not_measured.py); reviewer for anything else |
 | H3 | A simulated result is described as showing that the statistics behave as designed, not that the engine works on real email. | Reviewer |
 | H4 | Hand-entered numbers stay low-confidence until a second person checks them. | Engine |
 

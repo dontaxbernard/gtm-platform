@@ -55,10 +55,10 @@ def test_every_ci_check_the_rules_name_is_a_real_job() -> None:
     text = (ROOT / "docs" / "ENTERPRISE_RULES.md").read_text(encoding="utf-8")
     # Short names in "CI (...)" are job names; longer text there describes how CI checks it.
     named = {n for n in re.findall(r"CI \(([a-z ]+)\)", text) if len(n.split()) <= 3}
-    assert named == {"quality gate", "security scan", "pull request description"}
+    assert named == {"quality gate", "security scan", "pull request description", "branch rules"}
     assert named <= _jobs()
     c3 = next(line for line in text.splitlines() if line.startswith("| C3 |"))
-    for job in ("test", "build plugin", "security scan", "quality gate", "pull request description"):
+    for job in ("test", "build plugin", "security scan", "quality gate", "pull request description", "branch rules"):
         assert job in c3 and any(j.startswith(job) for j in _jobs())
 
 
