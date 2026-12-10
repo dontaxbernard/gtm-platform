@@ -371,9 +371,11 @@ def analyze(
     p = float(t_results[chosen]["p_beat"])
     guardrails_ok = bool(passing)
 
-    # Confidence tier
-    min_exposure = min(trials)
-    min_events = min(succ)
+    # Confidence tier, from the two arms being compared: the control and the judged treatment. Another
+    # treatment's sample says nothing about this comparison, so it must not lower (or raise) its confidence.
+    compared = (idx[control], idx[chosen])
+    min_exposure = min(trials[i] for i in compared)
+    min_events = min(succ[i] for i in compared)
     certainty = max(p, 1.0 - p)
     confidence = "insufficient"
     if min_events >= int(th["min_positive_events_per_arm"]):
