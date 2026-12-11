@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Changing a company's sending tool (another address or program) now clears its declared read and campaign-report tools, because they were declared for the old tool; declare the new tool's again. Changing only the header keeps them.
 
 ### Fixed
+- A decision's confidence tier is now judged on the two arms being compared: the control and the judged treatment. Before, the per-arm minimums (positive replies and delivered) were taken over every arm, so a third arm with few replies could drop a clear win between the other two to `insufficient`. Concluded decisions keep their stored results; `rejudge` lists any whose tier this changes.
 - Found by the send-path stress tests: a test's arms could read different pulls of one campaign (one version's lucky day-3 numbers next to the other's day-8 ones). Attaching arms to two different pulls of one campaign is now refused, hand-typed numbers included. Arms on different campaigns (one campaign per arm) are still allowed.
 - Found by the send-path stress tests: a pull taken before the test launched could be attached. It is now refused.
 - Found by the send-path stress tests: `conclude` used whatever pull was attached even when a newer pull of the campaign was stored, so an older, luckier pull could pick the result. It now refuses and says to attach the newer pull, or, if that pull is wrong, to retire it with `scripts/snapshot.py retire`. Concluded results are not re-checked against pulls stored later.

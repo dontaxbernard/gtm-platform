@@ -161,6 +161,24 @@ def test_confidence_tiers(delivered: int, pos_a: int, pos_b: int, expected: str)
     assert r["confidence"] == expected
 
 
+def test_confidence_counts_only_the_compared_arms() -> None:
+    # Donta's site screenshot, 10 Dec 2026: C is judged against A; B's zero replies and C's 600 delivered.
+    arms = [*AB, {"id": "C", "role": "treatment"}]
+    c = {"A": counts(3000, 30), "B": counts(1210, 0), "C": counts(600, 15)}
+    r = stats.analyze(c, arms, "positive_reply_rate")
+    assert r["lift"]["arm"] == "C"
+    assert r["outcome"] == "win"
+    assert r["confidence"] == "medium"  # B's 0 replies no longer drag it to insufficient; C's 600 caps it below high
+
+
+def test_a_compared_arm_below_the_event_floor_is_still_insufficient() -> None:
+    arms = [*AB, {"id": "C", "role": "treatment"}]
+    c = {"A": counts(1500, 4), "B": counts(1500, 3), "C": counts(1500, 30)}
+    r = stats.analyze(c, arms, "positive_reply_rate")
+    assert r["lift"]["arm"] == "C"
+    assert r["confidence"] == "insufficient"  # the control has 4 positive replies, under the floor of 5
+
+
 def test_clear_loss_has_directional_confidence() -> None:
     r = stats.analyze({"A": counts(1200, 45), "B": counts(1200, 20)}, AB, "positive_reply_rate")
     assert r["outcome"] == "loss"
