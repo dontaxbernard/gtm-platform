@@ -391,8 +391,6 @@ def unguarded(adapter: Mapping[str, Any]) -> list[str]:
     """A warning for each guardrail the adapter can't read: an unmapped counter reads as zero, so that guardrail
     would never fire (the pilot's report has no complaint count)."""
     counters = adapter["metrics"]["counters"]
-    # shortcut: said on every import, and not stored, so a concluded result still shows this guardrail as passed;
-    # upgrade by recording it as unmeasured in the snapshot and the result.
     return [
         f"connectors/sending.json maps no {num} count, so the {name.replace('_', ' ')} guardrail can't fire; map it"
         " if the tool reports it, or watch that rate in the sending tool"

@@ -234,8 +234,8 @@ def test_load_suppression(tmp_path: Path) -> None:
     assert got.addresses == {"gone@good.example", "x@other.example", "bob@company"}
     assert got.domains == {"customer.example"}
     assert got.loaded == (
-        'gtm leads check: do-not-contact list unsub.csv: read column "Email", entries: 3',
-        'gtm leads check: do-not-contact list bounced.csv: read column "email", entries: 1',
+        'gtm leads check: do-not-contact list unsub.csv: read column "Email", entries: 3, records: 4, multiline fields: 0',
+        'gtm leads check: do-not-contact list bounced.csv: read column "email", entries: 1, records: 1, multiline fields: 0',
     )
     assert leads.load_suppression([]) == leads.Suppression()
 
@@ -535,3 +535,17 @@ def test_any_csv_round_trips_its_email_column(
     ]
     assert name == "Email"
     assert list(got) == want
+
+
+def test_partial_and_multiline_suppression(tmp_path: Path) -> None:
+    contacts, stop = tmp_path / "contacts.csv", tmp_path / "stop.csv"
+    contacts.write_text("email\njo@example.org\n")
+    args = [str(contacts), "--offline", "--suppress", str(stop)]
+    for note, expected in [('"old"', 1), ('"old\nnote"', 1), ('"old', 2)]:
+        stop.write_text(f'email,note\nana@example.org,{note}\njo@example.org,recent\n')
+        assert leads.main(args) == expected
+    stop.write_text('email,note\nana@example.org,"old\njo@example.org,recent\nend"\n')
+    assert "multiline fields: 1" in leads.load_suppression([stop]).loaded[0]
+    assert leads.main([*args, "--suppress-count", "2"]) == 2
+    assert leads.main([*args, "--suppress-count", "1", "--suppress-count", "2"]) == 2
+    assert leads.main([*args, "--suppress-count", "1"]) == 0

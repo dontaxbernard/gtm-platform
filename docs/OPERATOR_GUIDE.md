@@ -123,3 +123,17 @@ More detail: the "Every week" section of [GETTING_STARTED.md](GETTING_STARTED.md
   - the sending tool is down: [runbooks/connector-outage.md](runbooks/connector-outage.md);
   - you're leaving a company: [runbooks/client-offboarding.md](runbooks/client-offboarding.md).
 - Who does what: [RACI.md](RACI.md).
+
+### List and measurement checks
+
+Use one `--suppress-count N` per `--suppress FILE` in file order when you have independent totals.
+Count nonempty address entries before deduplication. Compare the reported logical rows and multiline
+fields with the source. Exit 1 means a match, 2 means a read or validation error. Stop uploads on either.
+
+Email connector imports now seal version 2 snapshots. Deploy compatible readers before importing.
+Version 1 remains readable with its original calculations. Historical zeros may represent missing counters.
+New reports list unmeasured counters per arm. A null rate means unavailable. A null guardrail result
+requires review, while a measured breach still blocks promotion. Verify unavailable rates against the
+sending tool before using `promote-winner --unmeasured-reviewed-by @handle` with the normal arguments.
+Only the review flag reaches a shared lesson. Keep the operator identity local.
+If rolling back, pause imports and retain a reader that understands both snapshot versions.

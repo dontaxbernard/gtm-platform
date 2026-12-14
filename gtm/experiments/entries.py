@@ -524,6 +524,7 @@ def promote_winner(
     decision_id: str,
     *,
     mechanism: str,
+    unmeasured_reviewed_by: str | None = None,
     falsifier: str,
     boundary: str,
     pattern_keys: Sequence[str] = (),
@@ -559,6 +560,8 @@ def promote_winner(
         "created": now.date().isoformat(),
         "status": "active",
     }
+    if unmeasured_reviewed_by:
+        w["unmeasured_reviewed_by"] = unmeasured_reviewed_by
     errors = winner_rule_errors(w, d, repo.banned, repo.taxonomy) + schema_validate("winner", w)
     if errors:
         raise EntryError("; ".join(dict.fromkeys(errors)))
@@ -688,7 +691,7 @@ def log_anti_pattern(
         "do_instead": do_instead.strip(),
         "pattern_keys": keys,
         "confidence": results.get("confidence"),
-        "failure_class": "performance" if results.get("guardrails_ok") else "deliverability",
+        "failure_class": "performance" if results.get("guardrails_ok") is not False else "deliverability",
         "segment": (d.get("prereg") or {}).get("segment") or {},
         "created": now.date().isoformat(),
     }
@@ -805,6 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
     q = sub.add_parser("promote-winner")
     q.add_argument("id")
     q.add_argument("--mechanism", required=True)
+    q.add_argument("--unmeasured-reviewed-by", help="operator who reviewed unavailable rates (@handle)")
     q.add_argument("--falsifier", required=True)
     q.add_argument("--boundary", required=True)
     q.add_argument("--pattern-key", action="append", default=[])
@@ -886,6 +890,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 **{k: r.get(k) for k in ("outcome", "confidence", "p_beat_control")},
             }
             if r:
+                if r.get("measurement_version") == 2:
+                    out.update({k: r[k] for k in ("guardrails_ok", "warnings") if k in r})
                 out["sample"] = sample_check(d, r, repo.config["thresholds"])
             if prereg.recheck_target(r):
                 out["recheck"] = prereg.recheck_target(r)
@@ -905,6 +911,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 repo,
                 args.id,
                 mechanism=args.mechanism,
+                unmeasured_reviewed_by=args.unmeasured_reviewed_by,
                 falsifier=args.falsifier,
                 boundary=args.boundary,
                 pattern_keys=args.pattern_key,

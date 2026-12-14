@@ -178,6 +178,9 @@ def normalize(
         snap["captures"] = list(captures)
     if adapter_sha256:
         snap["adapter_sha256"] = adapter_sha256
+        if channel == "email":
+            snap["schema_version"] = 2
+            snap["unmeasured"] = [key for key in provenance.LATE_COUNTS if key not in arms[0]]
     sealed = provenance.seal(snap)
     errors = schema_validate("snapshot", sealed)
     if errors:

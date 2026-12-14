@@ -212,7 +212,8 @@ def evidence_for(company: Company, d: Mapping[str, Any]) -> dict[str, Any] | Non
         "provenance": str(d.get("provenance") or "manual"),
         "verified": bool(d.get("verified_by")),
         "validation_level": str(results.get("validation_level") or "leading"),
-        "guardrails_ok": bool(results.get("guardrails_ok", True)),
+        "guardrails_ok": results.get("guardrails_ok", True),
+        "unmeasured_reviewed": bool(winner.get("unmeasured_reviewed_by")) and results.get("guardrails_ok") is None,
         "vertical": vertical,
         "segment": segment,
         "offer_type": company.client.get("offer_type"),
@@ -235,6 +236,8 @@ def lesson_evidence(ev: Mapping[str, Any]) -> dict[str, Any]:
         out["ci95_relative"] = ev["ci95_relative"]
     if isinstance(ev.get("delivered_per_arm"), int):
         out["delivered_per_arm"] = ev["delivered_per_arm"]
+    if ev.get("unmeasured_reviewed"):
+        out["unmeasured_reviewed"] = True
     out["confidence"] = ev["confidence"]
     out["provenance"] = ev["provenance"]
     if ev.get("vertical"):
@@ -278,7 +281,7 @@ def verdict_for(
         return "reject", "self_conflicted", []
     if any(c.get("confidence") == "high" for c in contradictions):
         return "reject", "high_contradiction", list(evidence)
-    if polarity == "positive" and any(not ev.get("guardrails_ok", True) for ev in evidence):
+    if polarity == "positive" and any(not promotion.reviewed(ev) for ev in evidence):
         return "reject", "guardrail_failures", list(evidence)
     good = promotion.qualifying(evidence, promo)
     if not good:
@@ -448,7 +451,7 @@ def build_report(
                 },
                 "effect_range_relative": promotion.effect_range(used),
                 "effect_ratio": promotion.effect_ratio(used),
-                "guardrail_failures": sum(1 for ev in all_ev if not ev.get("guardrails_ok", True)),
+                "guardrail_failures": sum(1 for ev in all_ev if ev.get("guardrails_ok") is False),
                 "provenance_mix": {p: sum(1 for ev in all_ev if ev.get("provenance") == p) for p in ("api", "manual")},
                 "validation_level": _weakest_level(used),
                 "contradictions": contradictions,

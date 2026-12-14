@@ -693,3 +693,40 @@ def test_more_events_never_turns_a_breach_back_into_a_pass(sent: int, events: in
     events = min(events, sent - 1)
     if stats.guardrail_breaches(counts(sent, **{field: events})):
         assert stats.guardrail_breaches(counts(sent, **{field: events + 1}))
+
+
+@pytest.mark.parametrize("complaints,expected", [(None, None), (0, True), (20, False)])
+def test_measurement_coverage(pilot: Path, repo: entries.ClientRepo, capsys: pytest.CaptureFixture[str], complaints: int | None, expected: bool | None) -> None:
+    from gtm.digest import friday_prep
+    from gtm.experiments import promotion
+
+    cfg = pilot / "connectors" / "sending.json"
+    adapter = read_json(cfg)
+    counters = adapter["metrics"]["counters"]
+    counters["positive_replies"] = "stats.reply_count"
+    if complaints is not None:
+        counters["spam_complaints"] = "stats.complaints"
+    write_json(cfg, adapter)
+    dec = launch(repo, daily=300)
+    row = ab(stats_row(1000, 0, 10, complaints=0), stats_row(1000, 0, 55, complaints=complaints or 0))
+    snap, _ = read_in(pilot, row, ts(10))
+    attach(repo, dec, snap)
+    capsys.readouterr()
+    assert entries.main(["--root", str(pilot), "--now", ts(11).isoformat(), "conclude", dec]) == 0
+    assert json.loads(capsys.readouterr().out)["guardrails_ok"] is expected
+    d = repo.decision(dec)[1]
+    r = d["results"]
+    assert r["guardrails_ok"] is expected
+    assert r["per_arm"]["B"]["spam_complaint_rate"] == (None if complaints is None else complaints / 1000)
+    if complaints is None:
+        assert provenance.verify_snapshot(provenance.seal({**snap, "unmeasured": []}))
+        why = dict(mechanism="m" * 90, falsifier="f" * 60, boundary="b" * 60)
+        with pytest.raises(entries.EntryError, match="unmeasured"):
+            entries.promote_winner(repo, dec, **why)
+        company = friday_prep.Company("example", "c-1", pilot, {})
+        assert not promotion.reviewed(friday_prep.evidence_for(company, d))
+        path = entries.promote_winner(repo, dec, unmeasured_reviewed_by="@reviewer", **why)
+        company.winners[dec] = entries.read_frontmatter(path)[0]
+        ev = friday_prep.evidence_for(company, d)
+        assert promotion.reviewed(ev)
+        assert friday_prep.lesson_evidence(ev)["unmeasured_reviewed"]

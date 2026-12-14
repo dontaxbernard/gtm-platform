@@ -16,9 +16,17 @@
     "arms",
     "sha256"
   ],
+  "if": {"properties": {"schema_version": {"const": 2}}},
+  "then": {"required": ["unmeasured", "adapter_sha256"]},
+  "else": {"not": {"required": ["unmeasured"]}},
   "properties": {
+    "unmeasured": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["bounces", "spam_complaints", "unsubscribes"]}
+    },
     "schema_version": {
-      "const": 1
+      "enum": [1, 2]
     },
     "id": {
       "type": "string",
