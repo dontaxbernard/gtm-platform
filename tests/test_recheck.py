@@ -600,3 +600,20 @@ def test_validation_rejects_a_recheck_whose_later_pull_is_gone(
     repo.reindex()
     msgs = [e.message for e in validate_repo(repo.root)]
     assert "provenance: the re-check's later pull 'snap-20200101T0000Z-sending-gone' not found" in msgs
+
+
+def test_late_unmapped_counts_stay_unknown(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    dec, _ = _watched_win(run_experiment)
+    _pull(repo, dec, 20, 1380)
+    late = _pull(repo, dec, 27, 1500)
+    d = entries.recheck(repo, dec, ts(28))
+    snaps = provenance.load_snapshots(repo.root)
+    path, snap = snaps[late]
+    snap["schema_version"] = 2
+    for arm in snap["arms"]:
+        arm.pop("spam_complaints", None)
+    snap["unmeasured"] = ["spam_complaints"]
+    snaps[late] = path, provenance.seal(snap)
+    r, _, _ = provenance.compute_results(d, snaps)
+    assert r["per_arm"]["B"]["spam_complaint_rate"] is None
+    assert r["guardrails_ok"] is None

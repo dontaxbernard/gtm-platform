@@ -342,7 +342,10 @@ def winner_rule_errors(
     if not stats.confidence_at_least(conf, "medium"):
         hint = " (manual provenance without verified_by caps at low)" if d.get("provenance") == "manual" else ""
         errors.append(f"decision confidence is '{conf}', below 'medium'{hint}")
-    if results.get("guardrails_ok") is not True:
+    if results.get("measurement_version") == 2 and results.get("guardrails_ok") is None:
+        if not w.get("unmeasured_reviewed_by"):
+            errors.append("unmeasured guardrails require --unmeasured-reviewed-by @handle")
+    elif results.get("guardrails_ok") is not True:
         errors.append("decision failed guardrails")
     if w.get("confidence") != results.get("confidence"):
         errors.append("winner confidence must equal the decision's computed confidence")

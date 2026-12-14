@@ -150,6 +150,7 @@
             "type": "string",
             "pattern": "^c-[0-9a-f]{8}$"
           },
+          "unmeasured_reviewed": {"const": true},
           "decision_id": {
             "type": "string",
             "pattern": "^dec-\\d{8}-[a-z0-9]+(-[a-z0-9]+)*-[a-z0-9]{4}$"

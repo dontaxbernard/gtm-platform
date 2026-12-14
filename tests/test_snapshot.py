@@ -300,3 +300,12 @@ def test_retire_cli(client_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: 
                                      "--no-index"])  # fmt: skip
     assert snapshots.main() == 0
     assert not other.exists()
+
+
+def test_adapter_versioning_is_specific_to_email() -> None:
+    other = norm(channel="phone", adapter_sha256="a" * 64)
+    assert other["schema_version"] == 1 and "unmeasured" not in other
+    email = norm(adapter_sha256="a" * 64)
+    assert email["schema_version"] == 2 and email["unmeasured"] == []
+    del email["unmeasured"]
+    assert provenance.verify_snapshot(provenance.seal(email))

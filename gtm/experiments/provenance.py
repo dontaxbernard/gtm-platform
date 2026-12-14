@@ -37,6 +37,10 @@ def verify_snapshot(snapshot: Mapping[str, Any]) -> list[str]:
         return ["snapshot has no sha256"]
     if stored != snapshot_hash(snapshot):
         return ["snapshot sha256 mismatch: snapshot was edited after it was stored"]
+    if snapshot.get("schema_version") == 2:
+        for arm in snapshot["arms"]:
+            if snapshot.get("unmeasured") != [key for key in LATE_COUNTS if key not in arm]:
+                return ["snapshot counter coverage does not match its arms"]
     return []
 
 
@@ -167,12 +171,21 @@ def compute_results(
     target = prereg.recheck_target(first_results(decision, snapshots, config)) if decision.get("recheck") else None
     sample = _at_target(counts[str(target["arm"])], int(target["at_delivered"])) if target else {}
     late = str((decision.get("recheck") or {}).get("late_snapshot") or "")
+    ids = [ref["snapshot"] for ref in decision["arm_map"].values()]
+    modern = any(snapshots[key][1].get("schema_version") == 2 for key in ids)
+    missing = {arm: set(LATE_COUNTS).difference(row) for arm, row in counts.items()}
     if late:
         if late not in snapshots:
             raise ProvenanceError(f"the re-check's later pull '{late}' not found")
+        modern = modern or snapshots[late][1].get("schema_version") == 2
         for arm_id, ref in (decision.get("arm_map") or {}).items():
             later = arm_counts(snapshots[late][1], str(ref["arm_ref"]))
-            counts[arm_id] = {**counts[arm_id], **{k: later.get(k, 0) for k in LATE_COUNTS}}
+            missing[arm_id].update(set(LATE_COUNTS).difference(later))
+            for key in LATE_COUNTS:
+                if modern and key in missing[arm_id]:
+                    counts[arm_id].pop(key, None)
+                else:
+                    counts[arm_id][key] = later.get(key, 0)
     plan = decision.get("prereg") or {}
     results = stats.analyze(
         counts,
@@ -196,7 +209,30 @@ def compute_results(
                 f"confidence is capped at {cap}, what the numbers at conclusion supported, so a re-check of the"
                 " guardrail can't raise the lift's confidence"
             )
+    if modern:
+        _apply_coverage(results, missing)
     return results, counts, provenance
+
+
+def _apply_coverage(results: dict[str, Any], missing: dict[str, set[str]]) -> None:
+    """Keep statistical lift, but never report an unknown rate as a measured pass."""
+    results["measurement_version"] = 2
+    for arm, absent in missing.items():
+        row = results["per_arm"][arm]
+        row["unmeasured"] = sorted(absent)
+        if absent:
+            for rate, counter, _, _ in stats.GUARDRAILS:
+                if counter in absent:
+                    row[rate] = None
+            results.setdefault("warnings", []).append(f"arm {arm} unmeasured: {', '.join(sorted(absent))}")
+            if row["guardrails_ok"]:
+                row["guardrails_ok"] = None
+                if arm in results["treatments"]:
+                    results["treatments"][arm]["guardrails_ok"] = None
+    compared = [row for arm, row in results["per_arm"].items()
+                if row["role"] == "control" or arm == results["lift"]["arm"]]
+    flags = [row["guardrails_ok"] for row in compared]
+    results["guardrails_ok"] = False if False in flags else None if None in flags else True
 
 
 def _at_target(reached: Mapping[str, Any], need: int) -> dict[str, int]:

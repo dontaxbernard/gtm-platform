@@ -14,6 +14,11 @@ from gtm.experiments import stats
 Evidence = Mapping[str, Any]
 
 
+def reviewed(ev: Evidence) -> bool:
+    status = ev.get("guardrails_ok", True)
+    return status is True or (status is None and ev.get("unmeasured_reviewed") is True)
+
+
 def distinct_clients(evidence: Sequence[Evidence]) -> set[str]:
     return {str(ev["client_ref"]) for ev in evidence if ev.get("client_ref")}
 
