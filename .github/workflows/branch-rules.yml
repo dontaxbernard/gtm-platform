@@ -1,0 +1,43 @@
+name: branch rules
+
+# Ruleset drift (docs/ENTERPRISE_RULES.md, rule C12): main's live rules must require the checks the standards
+# depend on (gtm/safety/ruleset.py). It reads them with the run's own read-only token. No schedule: an unattended
+# run may not use the GitHub token (gtm/safety/workflows.py), so drift shows at the next pull request.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    name: branch rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install pinned dependencies (hash-checked)
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - name: Read main's rules (one retry, then fail)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          read_rules() { gh api "repos/$REPO/rules/branches/main" > "$RUNNER_TEMP/rules.json" 2> "$RUNNER_TEMP/err.txt"; }
+          if ! read_rules && ! { sleep 10; read_rules; }; then
+            echo "::error title=branch rules::GitHub would not show main's rules ($(head -c 200 "$RUNNER_TEMP/err.txt")). If this repository is private on GitHub Free, rulesets aren't available there: make it public or move to a paid plan, then re-run this check (docs/CI_CD.md)."
+            exit 1
+          fi
+      - name: Main requires every check the standards depend on
+        run: python scripts/check_ruleset.py "$RUNNER_TEMP/rules.json"
