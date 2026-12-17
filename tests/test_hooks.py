@@ -1473,3 +1473,31 @@ def test_a_snapshot_retire_asks_the_operator_and_a_hand_delete_is_denied(client_
     assert decide(client_ws, "Bash", {"command": "rm snapshots/2026-11-20T1000Z-sending-c1abc123.json"})[0] == "deny"
     mv = "mv snapshots/2026-11-20T1000Z-sending-c1abc123.json snapshots/retired/"
     assert decide(client_ws, "Bash", {"command": mv})[0] == "deny"
+
+
+def test_hook_lookalike_code_matches_core() -> None:
+    import inspect
+
+    from gtm.safety import anonymize
+
+    assert common.LOOKALIKES == anonymize.LOOKALIKES
+    assert common._INVISIBLE == anonymize._INVISIBLE
+    for name in ("_wide", "_lookalikes", "lookalike_pattern", "counts_as_match"):
+        assert inspect.getsource(getattr(common, name)) == inspect.getsource(getattr(anonymize, name))
+
+
+@pytest.mark.parametrize("text", ["N0rthwind saw a lift", "Nοrthwind saw a lift", "ＮＯＲＴＨＷＩＮＤ", "C4rewe11 Clinics"])
+def test_g7_catches_look_alike_spellings(review_ws: Path, text: str) -> None:
+    # Audit 2026-12-17: digit-for-letter and Greek or full-width spellings used to pass G7.
+    assert decide(review_ws, "Write", {"file_path": "shared/lessons/x.md", "content": text}) == ("deny", "G7")
+
+
+@pytest.mark.parametrize("text", ["| Northwind | 12 |", "|northwind|", "$Northwind", "North\u200bwind"])
+def test_g7_still_catches_names_next_to_separators(review_ws: Path, text: str) -> None:
+    # Council 2026-12-17: folding "|" and "$" into letters had let markdown tables past G7.
+    assert decide(review_ws, "Write", {"file_path": "shared/lessons/x.md", "content": text}) == ("deny", "G7")
+
+
+def test_g7_does_not_read_numbers_as_short_names() -> None:
+    assert guard.find_identifiers("we sent 501 emails, 305 replied", ["Sol", "Eos"]) == []
+    assert guard.find_identifiers("acme health and acmehealth", ["acme-health"]) == ["acme-health"]

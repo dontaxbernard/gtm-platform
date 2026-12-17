@@ -286,7 +286,7 @@ def recheck_errors(
 ) -> list[str]:
     """A re-check must start from a watched win and use the pulls the rule picks, never ones chosen by hand."""
     # Runs only once results verify, and they can't verify unless the first numbers recompute too.
-    target = prereg.recheck_target(provenance.first_results(d, snaps, config))
+    target = prereg.recheck_target(provenance.first_results(d, snaps, config, provenance.recorded_engine(d)))
     if target is None:
         return ["re-checked, but the first result was not a win with a guardrail on watch"]
     try:

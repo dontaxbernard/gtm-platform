@@ -157,14 +157,21 @@ def earliest_pull(
     return min(times) if times else None
 
 
+def recorded_engine(decision: Mapping[str, Any]) -> str:
+    """The stats engine a decision's stored results were computed with (the current one if none is named)."""
+    return str(((decision.get("results") or {}).get("method") or {}).get("engine") or stats.ENGINE)
+
+
 def compute_results(
     decision: Mapping[str, Any],
     snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
     config: Mapping[str, Any] | None = None,
+    engine: str = stats.ENGINE,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
-    """Recompute `results` exactly as `new_entry.py conclude` would."""
+    """Recompute `results` exactly as `new_entry.py conclude` would, with `engine` (the current one by default)."""
     counts, provenance = resolve_arm_map(decision, snapshots)
-    target = prereg.recheck_target(first_results(decision, snapshots, config)) if decision.get("recheck") else None
+    first = first_results(decision, snapshots, config, engine) if decision.get("recheck") else None
+    target = prereg.recheck_target(first) if first else None
     sample = _at_target(counts[str(target["arm"])], int(target["at_delivered"])) if target else {}
     late = str((decision.get("recheck") or {}).get("late_snapshot") or "")
     if late:
@@ -182,6 +189,7 @@ def compute_results(
         provenance=provenance,
         verified_by=decision.get("verified_by"),
         guardrail_counts={str(target["arm"]): {**counts[str(target["arm"])], **sample}} if target else None,
+        engine=engine,
     )
     if target:
         results.setdefault("warnings", []).append(
@@ -189,7 +197,7 @@ def compute_results(
             f" {target['at_delivered']} delivered set at conclusion, so sends past it can't lower its rates"
         )
     if decision.get("recheck"):
-        cap = _first_confidence(decision, snapshots, config)
+        cap = _first_confidence(decision, snapshots, config, engine)
         if stats.cap_confidence(results["confidence"], cap) != results["confidence"]:
             results["confidence"] = cap
             results.setdefault("warnings", []).append(
@@ -214,17 +222,19 @@ def first_results(
     decision: Mapping[str, Any],
     snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
     config: Mapping[str, Any] | None = None,
+    engine: str = stats.ENGINE,
 ) -> dict[str, Any]:
     """The results a re-checked decision had at conclusion, recomputed from `recheck.first_arm_map`."""
     first = {k: v for k, v in decision.items() if k != "recheck"}
     first["arm_map"] = (decision.get("recheck") or {}).get("first_arm_map")
-    return compute_results(first, snapshots, config)[0]
+    return compute_results(first, snapshots, config, engine)[0]
 
 
 def _first_confidence(
     decision: Mapping[str, Any],
     snapshots: Mapping[str, tuple[Path, Mapping[str, Any]]],
     config: Mapping[str, Any] | None,
+    engine: str,
 ) -> str:
     """The confidence the numbers at conclusion supported with the watch set aside: the most a re-check may give."""
     first = {k: v for k, v in decision.items() if k != "recheck"}
@@ -232,9 +242,10 @@ def _first_confidence(
     counts, provenance = resolve_arm_map(first, snapshots)
     plan = decision.get("prereg") or {}
     args = (plan.get("arms") or [], str(plan.get("primary_metric")), config)
-    won = stats.analyze(counts, *args, provenance=provenance, verified_by=first.get("verified_by"))["lift"]["arm"]
+    by = first.get("verified_by")
+    won = stats.analyze(counts, *args, provenance=provenance, verified_by=by, engine=engine)["lift"]["arm"]
     counts[won] = {**counts[won], **{num: 0 for _, num, _, _ in stats.GUARDRAILS}}
-    return str(stats.analyze(counts, *args, provenance=provenance, verified_by=first.get("verified_by"))["confidence"])
+    return str(stats.analyze(counts, *args, provenance=provenance, verified_by=by, engine=engine)["confidence"])
 
 
 def recheck_arm_map(
@@ -318,7 +329,7 @@ def verify_results(
             return ["concluded experiment has no results"]
         return []
     try:
-        expected, _, provenance = compute_results(decision, snapshots, config)
+        expected, _, provenance = compute_results(decision, snapshots, config, recorded_engine(decision))
     except (ProvenanceError, stats.StatsError) as exc:
         return [f"provenance: {exc}"]
     errors: list[str] = []

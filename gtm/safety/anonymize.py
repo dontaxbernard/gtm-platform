@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import hmac
 import json
@@ -169,10 +170,63 @@ def denylist_from_env(value: str | None = None) -> list[str]:
     return sorted(t for t in terms if len(t) >= _MIN_TERM_LEN)
 
 
+# Look-alike characters a company name may be written with: digits and symbols that read as letters,
+# Cyrillic and Greek letters that look Latin, full-width forms, and invisible characters inside a name
+# ("N0rthwind", "Nοrthwind" with a Greek omicron, "North\u200bwind"; audit 2026-12-17). Each pair is
+# "<look-alike><letter>". Names are matched on the original text, so separators such as "|" and "$" still
+# count as word boundaries, and the plain letter is matched exactly as before: a look-alike only adds
+# matches. A match with no letter in it ("501" for a name "Sol") is ignored unless the name has no letter.
+# Kept equal to gtm/safety/anonymize.py and hooks/common.py (tests check).
+# shortcut: a hand-picked list, not Unicode's full confusables table; accented letters written as one
+# character ("ȯ"), "vv" for "w" and letters split by dots or dashes are still missed; extend it when a
+# real miss shows up.
+LOOKALIKES = (
+    "0o 1l 1i |l !i Il 3e 4a @a 5s $s 7t "
+    "аa еe оo рp сc уy хx іi јj ѕs ԁd ӏl Аa Вb Еe Кk Мm Нh Оo Рp Сc Тt Хx Іi Іl Јj Ѕs "
+    "αa οo ρp νv ιi κk υu χx Αa Βb Εe Ζz Ηh Ιi Ιl Κk Μm Νn Οo Ρp Τt Υy Χx"
+)
+_INVISIBLE = "[\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u0300-\u036f]*"
+
+
+def _wide(chars: str) -> str:
+    """`chars` plus the full-width form of each printable ASCII one."""
+    return chars + "".join(chr(ord(c) + 0xFEE0) for c in chars if "!" <= c <= "~")
+
+
+def _lookalikes() -> dict[str, str]:
+    table: dict[str, str] = {}
+    for pair in LOOKALIKES.split():
+        table[pair[1]] = table.get(pair[1], "") + pair[0]
+    return table
+
+
+_LOOKS = _lookalikes()
+
+
+def lookalike_pattern(term: str, separator: str) -> str:
+    """Regex body for `term`, compiled with re.IGNORECASE: each letter also matches its look-alikes, with
+    case kept for those (a capital "I" may stand for "l", a small "i" may not), and invisible characters
+    may sit between letters. Each space, "_" or "-" in the term becomes `separator`."""
+    parts = []
+    for ch in term.strip(" \t\n_-"):
+        if ch in " \t\n_-":
+            parts.append(separator)
+            continue
+        cases = "".join(c for c in (ch.lower(), ch.upper()) if len(c) == 1)
+        extra = _wide(cases + _LOOKS.get(ch.lower(), "")) if ch.isalpha() else _wide(ch)
+        parts.append("(?:" + re.escape(ch) + "|(?-i:[" + re.escape(extra) + "]))" + _INVISIBLE)
+    return "".join(parts)
+
+
+def counts_as_match(found: str, term: str) -> bool:
+    """False for a match with no letter in it when the term has letters ("501" for "Sol")."""
+    return any(c.isalpha() for c in found) or not any(c.isalpha() for c in term)
+
+
+@functools.lru_cache(maxsize=1024)
 def _term_regex(term: str) -> re.Pattern[str]:
-    # Separators in names ("acme-health", "Acme Health") match any of space/-/_.
-    parts = [re.escape(p) for p in re.split(r"[\s_-]+", term) if p]
-    body = r"[\s_-]*".join(parts)
+    # Separators in names ("acme-health", "Acme Health") match any run of space/-/_.
+    body = lookalike_pattern(term, r"[\s_-]*")
     return re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])", re.IGNORECASE)
 
 
@@ -194,11 +248,19 @@ def _line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
+def _identifier_spans(text: str, denylist: Iterable[str]) -> list[tuple[int, int, str]]:
+    """(start, end, matched text) of every denylist match, look-alikes included."""
+    return [
+        (m.start(), m.end(), m.group())
+        for term in denylist
+        for m in _term_regex(term).finditer(text)
+        if counts_as_match(m.group(), term)
+    ]
+
+
 def find_identifiers(text: str, denylist: Iterable[str]) -> list[Finding]:
     """Denylist matches; a match inside a longer match ("Acme" in "Acme Health") is reported once."""
-    spans: list[tuple[int, int, str]] = []
-    for term in denylist:
-        spans.extend((m.start(), m.end(), m.group(0)) for m in _term_regex(term).finditer(text))
+    spans = _identifier_spans(text, denylist)
     spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
     found: list[Finding] = []
     covered_until = -1
@@ -217,7 +279,8 @@ def redact(text: str, denylist: Iterable[str], placeholder: str = "{{company}}")
     """Replace every denylisted name with the placeholder, longest first, swallowing a legal suffix
     ("Acme Health Inc." becomes "{{company}}", not "{{company}} Inc.")."""
     for term in sorted(denylist, key=len, reverse=True):
-        text = _term_regex(term).sub(placeholder, text)
+        for start, end, _ in sorted(_identifier_spans(text, [term]), reverse=True):
+            text = text[:start] + placeholder + text[end:]
     return re.sub(re.escape(placeholder) + LEGAL_SUFFIX_RE, placeholder, text)
 
 

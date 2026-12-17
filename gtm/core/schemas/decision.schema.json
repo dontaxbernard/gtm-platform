@@ -200,6 +200,21 @@
           "minimum": 1,
           "description": "Most emails this campaign sends in one day. All running campaigns together must stay within the company's daily_send_cap."
         },
+        "planned_per_arm": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Contacts each arm will be sent to. Lock refuses a plan too small to answer the test unless small_sample_accepted says why."
+        },
+        "small_sample_accepted": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason", "problems"],
+          "properties": {
+            "reason": {"type": "string", "minLength": 1},
+            "problems": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+          },
+          "description": "The operator's reason for launching a plan too small to answer the test, and the problems it accepted, sealed at lock."
+        },
         "guardrail_min_delivered": {
           "type": "integer",
           "minimum": 1,

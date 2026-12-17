@@ -199,17 +199,13 @@ def load_denylist(root: str) -> list[str]:
 
 
 def find_identifiers(text: str, terms: Iterable[str]) -> list[str]:
+    """Terms found in `text`, look-alike spellings included ("N0rthwind", a Greek "Nοrthwind"). Ids like
+    "acme-health" also show up as "acme health" or "acmehealth"."""
     hits = []
     for term in terms:
-        pattern = r"(?<![\w-])" + re.escape(term) + r"(?![\w-])"
-        if re.search(pattern, text, re.IGNORECASE):
+        pattern = r"(?<![\w-])" + common.lookalike_pattern(term, r"[\s_-]?") + r"(?![\w-])"
+        if any(common.counts_as_match(m.group(), term) for m in re.finditer(pattern, text, re.IGNORECASE)):
             hits.append(term)
-            continue
-        # Ids like "acme-health" also show up as "acme health" or "acmehealth".
-        if "-" in term:
-            loose = re.escape(term).replace(r"\-", r"[\s_-]?")
-            if re.search(r"(?<![\w-])" + loose + r"(?![\w-])", text, re.IGNORECASE):
-                hits.append(term)
     return hits
 
 
