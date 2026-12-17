@@ -4,7 +4,7 @@
   "input": {
     "counts": {
       "A": {
-        "contacted": 1000,
+        "contacted": 1010,
         "delivered": 1000,
         "positive_replies": 10,
         "bounces": 10,
@@ -12,7 +12,7 @@
         "unsubscribes": 0
       },
       "B": {
-        "contacted": 1000,
+        "contacted": 1090,
         "delivered": 1000,
         "positive_replies": 25,
         "bounces": 90,
@@ -39,7 +39,7 @@
         "delivered": 1000,
         "positive_replies": 10,
         "positive_reply_rate": 0.01,
-        "bounce_rate": 0.01,
+        "bounce_rate": 0.0099,
         "spam_complaint_rate": 0.0,
         "unsubscribe_rate": 0.0,
         "guardrails_ok": true,
@@ -51,7 +51,7 @@
         "delivered": 1000,
         "positive_replies": 25,
         "positive_reply_rate": 0.025,
-        "bounce_rate": 0.09,
+        "bounce_rate": 0.0826,
         "spam_complaint_rate": 0.0,
         "unsubscribe_rate": 0.0,
         "guardrails_ok": false,

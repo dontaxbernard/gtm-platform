@@ -323,3 +323,13 @@ def test_good_links_pass_and_code_blocks_and_web_links_are_skipped(repo: Path) -
 def test_slug_matches_githubs_anchors() -> None:
     assert gate.slug("Q. The quality gate") == "q-the-quality-gate"
     assert gate.slug("What runs where: CI, merge") == "what-runs-where-ci-merge"
+
+
+def test_stats_cases_only_use_counts_a_snapshot_would_store() -> None:
+    # Audit M5: an approved answer for counts the engine refuses to import (bounces plus delivered above
+    # contacted) pins behavior no real campaign can reach.
+    from gtm.sending import snapshots
+
+    for path in sorted((gate.ROOT / "quality" / "cases").glob("stats-*.json")):
+        for arm, counts in json.loads(path.read_text(encoding="utf-8"))["input"]["counts"].items():
+            snapshots.normalize_arm({"arm_ref": arm, **counts})  # raises SnapshotError on impossible counts
