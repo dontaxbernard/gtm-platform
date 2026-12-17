@@ -43,5 +43,5 @@ strict = true
 warn_unreachable = true
 
 [[tool.mypy.overrides]]
-module = ["jsonschema.*"]
+module = ["jsonschema.*", "autoevals.*"]
 ignore_missing_imports = true
