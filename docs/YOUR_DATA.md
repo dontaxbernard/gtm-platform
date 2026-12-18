@@ -26,6 +26,8 @@ My tool has a personal "shared brain" of general lessons, such as "question-styl
 
 If you don't agree, nothing from your company reaches it. That is the default.
 
+You can ask me at any time for a one-page ledger of every test (`gtm report`): what each tried, the result and how sure it is, and whether the numbers came from your sending tool or were entered by hand. I delete my copy once it's sent (gtm can't check that, so it's my promise, not the tool's).
+
 ## When I leave
 
 One command removes your company from my side:

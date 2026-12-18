@@ -42,6 +42,8 @@ If you hit one of these, Claude explains which rule stopped it.
 
 `gtm status [company-id]` shows the same summary in your terminal without opening Claude Code.
 
+`gtm report <company-id> --out ~/Desktop/<company-id>-tests.html` writes one page with every test the company ran, then `open ~/Desktop/<company-id>-tests.html` shows it: what each test tried, when, each version's counts and rate, the result and why, the lift and its 95% range, the chance it beats the control against the bar it needed, how sure the engine is of the direction, guardrails, the engine's own warnings, what was done about it (rolled out, or recorded as what not to repeat), pipeline if recorded, and whether the numbers were read from the sending tool or entered by hand. A result appears only once a test has concluded. It is what to put on screen for a manager. `--csv` gives the same rows for a spreadsheet. For a demo on made-up numbers, add `--simulated`: every result is then labelled Simulated. It reads only what the engine recorded and changes nothing. The file holds the company's results: send it to them and delete your copy (`gtm offboard` can't find it, and a folder that syncs to a cloud drive copies it there).
+
 Every tool call in a company workspace is logged in its `audit/` folder, the company's own record (`gtm start` commits it; push it with the rest of your work). `gtm audit <company-id>` checks it and counts the calls that asked for your yes and what happened to each: see [runbooks/audit-log.md](runbooks/audit-log.md).
 
 ## Running an experiment

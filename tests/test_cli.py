@@ -1139,6 +1139,22 @@ def test_gtm_audit_checks_the_chain(env: dict[str, str], workspace: Path, tmp_pa
     assert gtm(env, "audit", "Bad Id").returncode != 0
 
 
+def test_gtm_report_writes_the_ledger(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    page = gtm(env, "report", "northwind-pay")
+    assert page.returncode == 0 and page.stdout.startswith("<!DOCTYPE html>") and "No tests yet." in page.stdout
+    table = gtm(env, "report", "--csv", cwd=workspace)
+    assert table.returncode == 0 and table.stdout.startswith("Test,What it tried,Status")
+    for folder in (REPO, workspace.parent, workspace):  # the engine, and any company's workspace
+        inside = gtm(env, "report", "northwind-pay", "--out", str(folder / "tests.html"))
+        assert inside.returncode == 1 and "a gtm folder that must not hold" in inside.stderr, inside.stderr
+        assert not (folder / "tests.html").exists()
+    demo = gtm(env, "report", "northwind-pay", "--simulated", "--out", str(tmp_path / "demo.html"))
+    assert demo.returncode == 0 and "SIMULATED DATA" in (tmp_path / "demo.html").read_text()
+    usage = gtm(env, "report", cwd=tmp_path)
+    assert usage.returncode != 0 and "usage: gtm report <company-id>" in usage.stderr
+    assert gtm(env, "report", "Bad Id").returncode != 0
+
+
 @pytest.mark.parametrize(("version", "warns"), [("2.1.331 (Claude Code)", True), ("2.1.332", False), ("3.0.0", False),
                                                 ("unknown", False)])  # fmt: skip
 def test_start_warns_when_claude_code_is_too_old_for_the_key_helper(

@@ -60,7 +60,12 @@ def test_approved_answers_say_what_their_case_is_about() -> None:
         "digest-one-company-is-a-candidate": ("candidate", "single_client"),
         "digest-guardrail-failure-rejects": ("reject", "guardrail_failures"),
         "digest-spam-not-measured-is-not-promoted": ("reject", "below_min_confidence"),
+        "report-ledger-row": "win",
     }
+    # The ledger row says what a manager needs to read it: counts, the version compared, and where numbers came from.
+    row = answers["report-ledger-row"]
+    assert row["compared"] == "B vs A" and row["p_beat"] == "99.8%" and row["data"].startswith("Real: entered by hand")
+    assert row["counts"].startswith("A: 12 positive replies of 1,200 (1.0%)")
     # Missing counts read as not measured, never as a 0% rate (rule H2).
     # A win with a guardrail not measured is capped at low, so the digest can't promote it.
     assert answers["stats-spam-not-measured"]["guardrails_not_measured"] == ["spam_complaint_rate"]
@@ -98,7 +103,7 @@ def test_bless_approves_the_current_answer(repo: Path, capsys: pytest.CaptureFix
     assert json.loads(path.read_text())["expected"] == approved
     assert gate.main(["--root", str(repo)]) == 0
     out = capsys.readouterr().out
-    assert "FAIL" in out and "approved the current answer" in out and "19 of 19 checks passed" in out
+    assert "FAIL" in out and "approved the current answer" in out and "20 of 20 checks passed" in out
 
 
 def test_bless_of_a_missing_case_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -163,8 +168,8 @@ def test_the_gate_cannot_be_loosened_quietly() -> None:
     assert docs["README.md"].get("honest_numbers") is True
     assert len(docs["docs/ENTERPRISE_RULES.md"]["sections"]) == 13
     assert gate.PASS == 1.0
-    assert len(list((ROOT / "quality" / "cases").glob("*.json"))) == 8
-    assert set(gate.RUNNERS) == {"stats.analyze", "digest.verdict"}
+    assert len(list((ROOT / "quality" / "cases").glob("*.json"))) == 9
+    assert set(gate.RUNNERS) == {"stats.analyze", "digest.verdict", "report.row"}
 
 
 def test_honesty_reads_only_tables_with_the_column() -> None:
@@ -281,7 +286,7 @@ def test_the_script_runs(tmp_path: Path) -> None:
         [sys.executable, str(ROOT / "scripts" / "quality_gate.py")], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "quality gate: 19 of 19 checks passed" in done.stdout
+    assert "quality gate: 20 of 20 checks passed" in done.stdout
 
 
 def test_a_changed_digest_verdict_fails(repo: Path) -> None:

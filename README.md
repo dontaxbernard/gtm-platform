@@ -56,6 +56,7 @@ The simulated rows come from a simulator built for this project: they show the s
 
 ## Known limitations
 
+- **A `gtm report` file is the operator's to keep track of.** It holds the company's test results (no contacts). gtm refuses to write it inside the engine, gtm's home (the shared brain and every company's workspace) or plugin data, but a file saved elsewhere is outside what `gtm offboard` deletes, and a folder that syncs to a cloud drive (on many Macs, Desktop and Documents) copies it there: send it to the company and delete it. A page labels results Real unless run with `--simulated`; the engine can't tell demo numbers loaded into a workspace from real ones. It shows results as recorded and doesn't recompute them: a hand-edited result is caught by `gtm validate`, not by the report.
 - **Never run against live sending.** All campaign numbers so far come from test files and a simulator. The first real import must be checked against the sending tool's own report.
 - **The engine does not send.** Unsubscribe handling, bounce pausing and per-inbox daily caps are the sending tool's job; the engine checks the settings and watches the rates.
 - **One guardrail is blind on the pilot.** The pilot's sending-tool report has no spam-complaint count, so that guardrail can't fire there. The snapshot and the result say "not measured" for it (never 0%), and a win on that arm is capped at low confidence, so it can't be promoted to a lesson; complaints must be watched in the sending tool. `scripts/complaints.py` counts complaints from complaint reports you saved, but those reports usually go to the sending tool's own feedback loop, not to you, Gmail sends none per message, and the count isn't split by test arm or fed into the guardrail.
@@ -99,6 +100,7 @@ gtm key <company-id>           # replace (or --remove) the company's sending-too
 gtm connect <company-id> <url> # connect its sending tool (https address or local server path); --read-tool / --metrics-tool name report tools
 gtm sync <company-id>          # update the workspace's copy of your shared brain
 gtm status                     # open experiments, shared-brain version gap, lesson warnings
+gtm report <company-id>        # one page of every test and its result for a manager (HTML; --csv; --out FILE; --simulated)
 gtm audit <company-id>         # check the company's own audit log (audit/ in its repo) and what each asked call did
 gtm audit <company-id> --accept "why"   # record why the problems it found are expected (audit/accepted.json)
 gtm offboard <company-id>      # leaving: withdraw its lessons, delete its key and local data, print a receipt

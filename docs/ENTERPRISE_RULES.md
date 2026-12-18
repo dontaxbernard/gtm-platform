@@ -30,7 +30,7 @@ Words used on this page:
 
 **What the gate guarantees, plainly:** it catches an unplanned change to the outputs it lists. It does not prove those outputs are right, it does not grade writing, and it does not use AI. Every check must score exactly 1.0, so today the autoevals scorers work as exact-match checks.
 
-**What it checks today:** three made-up A/B tests run through the stats engine (a clear winner, no difference, and a guardrail loss), the required sections of five documents, and the Real/Simulated labels in the README's results table.
+**What it checks today:** made-up A/B tests run through the stats engine (a clear winner, no difference, a guardrail loss and an unmeasured guardrail), the Friday digest's verdicts, one row of the test ledger (`gtm report`), the required sections of five documents, and the Real/Simulated labels in the README's results table.
 
 **What it does not check yet:** the Friday digest, learning-loop updates, lead-list reports, experiment write-ups and email copy. Those are covered by tests and the reviewer, not by the gate. Adding the Friday digest is the next step.
 
