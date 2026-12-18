@@ -182,10 +182,19 @@ def exposure(counts: Mapping[str, Any], metric: Metric) -> int:
     return _int(counts, metric.denominator)
 
 
+def not_measured(counts: Mapping[str, Any]) -> list[str]:
+    """Guardrails whose event count the arm doesn't carry: not measured, never read as 0 events (rule H2)."""
+    return [name for name, num_key, _, _ in GUARDRAILS if num_key not in counts]
+
+
 def _guardrail_counts(counts: Mapping[str, Any]) -> dict[str, tuple[int, int]]:
-    """Rate name -> (events, out of)."""
+    """Rate name -> (events, out of), for the measured guardrails only. Every guardrail rate, watch and breach
+    goes through here, so an unmeasured one can never pass as a measured 0."""
     out: dict[str, tuple[int, int]] = {}
+    skip = not_measured(counts)
     for name, num_key, den_key, _ in GUARDRAILS:
+        if name in skip:
+            continue
         den = _int(counts, den_key)
         if den_key == "contacted" and den == 0:
             den = _int(counts, "delivered") + _int(counts, "bounces")
@@ -340,7 +349,12 @@ def analyze(
             metric.numerator: succ[idx[arm]],
             primary_metric: _r(rate(arm) * metric.scale),
         }
-        entry.update({name: _r(v) for name, v in guardrail_rates(c).items()})
+        # A count the arm doesn't carry was not measured: its rate is None, never a measured 0 (rule H2).
+        unmeasured = not_measured(c)
+        rates = guardrail_rates(c)
+        entry.update({name: _r(rates[name]) if name in rates else None for name, _, _, _ in GUARDRAILS})
+        if unmeasured:
+            entry["guardrails_not_measured"] = unmeasured
         entry["guardrails_ok"] = not breaches
         entry["guardrail_breaches"] = breaches
         watch = guardrail_watch(c, th)
@@ -395,8 +409,11 @@ def analyze(
         outcome = "loss"
     else:
         outcome = "inconclusive"
+    # A win whose safety is unproven (a guardrail on watch, or one not measured at all) is reported, but stays below
+    # the promotion floor: not measured is less known than on watch.
     watched = outcome == "win" and bool(per_arm[chosen].get("guardrail_watch"))
-    if watched:  # a win whose safety is unproven is reported, but stays below the promotion floor
+    blind = outcome == "win" and bool(per_arm[chosen].get("guardrails_not_measured"))
+    if watched or blind:
         confidence = cap_confidence(confidence, "low")
 
     chosen_res = t_results[chosen]
@@ -411,8 +428,19 @@ def analyze(
                 f"arm {arm}: {name} is over its limit, but on too few events to tell from chance, so it does not"
                 " count as a breach yet; watch it in the sending tool"
             )
+    unmeasured_any = [name for name, _, _, _ in GUARDRAILS if any(name in a.get("guardrails_not_measured", ())
+                                                                  for a in per_arm.values())]
+    if unmeasured_any:
+        warnings.append(
+            f"not measured: {', '.join(n.replace('_', ' ') for n in unmeasured_any)}. The pull has no count for"
+            f" {'it' if len(unmeasured_any) == 1 else 'them'}, so guardrails_ok covers only the measured guardrails;"
+            " watch that rate in the sending tool"
+        )
     if watched:
         warnings.append(f"arm {chosen} won, but a guardrail is on watch, so confidence is capped at low and the"
+                        " result can't be promoted to a lesson")
+    if blind:
+        warnings.append(f"arm {chosen} won, but a guardrail was not measured, so confidence is capped at low and the"
                         " result can't be promoted to a lesson")
     extra: dict[str, Any] = {"warnings": warnings} if warnings else {}
     return {
@@ -428,6 +456,7 @@ def analyze(
         "p_beat_control": chosen_res["p_beat"],
         "required_p_beat": _r(medium_bar),
         "guardrails_ok": guardrails_ok,
+        **({"guardrails_not_measured": unmeasured_any} if unmeasured_any else {}),
         "confidence": confidence,
         "outcome": outcome,
         "validation_level": metric.validation_level,

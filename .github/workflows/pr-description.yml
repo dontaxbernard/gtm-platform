@@ -1,0 +1,51 @@
+name: pr description
+
+# Checks the pull request's description against .github/pull_request_template.md and the diff
+# (docs/ENTERPRISE_RULES.md, rule C10). Runs again when the description is edited. Standard library only:
+# nothing is installed, and the description is passed through a file, never into the shell.
+# The checker and template come from the base branch, so a pull request can't loosen its own check; the
+# evidence (test files, transcripts) is looked up in the pull request's own checkout.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-description-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  description:
+    name: pull request description
+    # Dependabot's pull requests don't use the template (checked by author, not by who triggered the run).
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check the description
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/body.md"
+          git diff --no-renames "$BASE_SHA...HEAD" > "$RUNNER_TEMP/diff.patch"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          checker="$RUNNER_TEMP/base"
+          if [ ! -f "$checker/scripts/check_pr_description.py" ]; then
+            # Only the pull request that adds this check has no base copy to run.
+            echo "::notice::the base branch has no description check yet; running this pull request's own copy"
+            checker="$GITHUB_WORKSPACE"
+          fi
+          python "$checker/scripts/check_pr_description.py" --template "$checker/.github/pull_request_template.md" \
+            --repo "$GITHUB_WORKSPACE" --body "$RUNNER_TEMP/body.md" --diff "$RUNNER_TEMP/diff.patch"
