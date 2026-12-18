@@ -42,6 +42,8 @@ If you hit one of these, Claude explains which rule stopped it.
 
 `gtm status [company-id]` shows the same summary in your terminal without opening Claude Code.
 
+Every tool call in a company workspace is logged in its `audit/` folder, the company's own record (`gtm start` commits it; push it with the rest of your work). `gtm audit <company-id>` checks it and counts the calls that asked for your yes and what happened to each: see [runbooks/audit-log.md](runbooks/audit-log.md).
+
 ## Running an experiment
 
 An experiment is a decision you register **before** you launch, so the result can't be bent to fit afterwards. Ask Claude to plan it, and it walks you through these steps with `/gtm:experiment`:

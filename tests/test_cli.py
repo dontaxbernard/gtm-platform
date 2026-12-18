@@ -1090,6 +1090,55 @@ def test_start_upgrades_an_old_sending_server(env: dict[str, str], workspace: Pa
     assert json.loads((workspace / ".mcp.json").read_text())["mcpServers"]["sending"] == stuck
 
 
+def _audit_line(workspace: Path) -> None:
+    from gtm.safety import audit_log
+
+    rec = {"seq": 1, "ts": "2026-12-18T10:00:00Z", "tool": "Read", "tool_use_id": "t1", "call_ref": None, "decision": "ask",
+           "rule_id": "G10", "permission_mode": "default", "operator": "@alex-operator",
+           "prev": audit_log.CHAIN_START}  # fmt: skip
+    (workspace / "audit" / "w-0000abcd").mkdir(parents=True, exist_ok=True)
+    (workspace / "audit" / "w-0000abcd" / "2026-12.jsonl").write_text(json.dumps(rec, separators=(",", ":")) + "\n")
+
+
+def test_start_commits_the_company_audit_log(env: dict[str, str], workspace: Path) -> None:
+    if not (workspace / ".git").exists():
+        subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], check=True)
+    _audit_line(workspace)
+    lock = workspace / ".git" / "index.lock"
+    lock.write_text("")  # git can't commit while another git holds the index
+    stuck = gtm(env, "start", "northwind-pay")
+    assert stuck.returncode == 0 and "the company audit log was not committed" in stuck.stderr
+    assert "commit it yourself" in stuck.stderr
+    lock.unlink()
+    assert gtm(env, "start", "northwind-pay").returncode == 0
+    log = subprocess.run(["git", "-C", str(workspace), "log", "-1", "--name-only", "--format=%s"],
+                         capture_output=True, text=True, check=True).stdout.split()  # fmt: skip
+    assert log[-1] == "audit/w-0000abcd/2026-12.jsonl" and "audit" in log[:-1]
+
+
+def test_gtm_audit_checks_the_chain(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    _audit_line(workspace)
+    by_id = gtm(env, "audit", "northwind-pay")
+    assert by_id.returncode == 0 and "1 calls asked for a yes: 0 ran after the operator was shown" in by_id.stdout
+    assert gtm(env, "audit", cwd=workspace).returncode == 0
+    (workspace / "audit" / "w-0000abcd" / "2026-12.jsonl").write_text("changed\n")
+    broken = gtm(env, "audit", cwd=workspace)
+    assert broken.returncode == 1 and "not a JSON line" in broken.stderr
+    checked = gtm(env, "validate", str(workspace))  # gtm validate runs the same check
+    assert checked.returncode != 0 and "not a JSON line" in checked.stderr
+    for bad in (["--accept"], ["--accept", "x", "y"], ["--json"], ["--accept", ""]):  # refused plainly, nothing written
+        refused = gtm(env, "audit", "northwind-pay", *bad)
+        assert refused.returncode != 0 and "Traceback" not in refused.stderr
+    assert not (workspace / "audit" / "accepted.json").exists()
+    accepted = gtm(env, "audit", "--accept", "cut off by a crash, checked with the company", cwd=workspace)
+    assert accepted.returncode == 0 and "accepted 1 problem(s)" in accepted.stdout, accepted.stdout + accepted.stderr
+    after = gtm(env, "audit", "northwind-pay")
+    assert after.returncode == 0 and "accepted earlier: cut off by a crash" in after.stderr
+    usage = gtm(env, "audit", cwd=tmp_path)
+    assert usage.returncode != 0 and "usage: gtm audit <company-id>" in usage.stderr
+    assert gtm(env, "audit", "Bad Id").returncode != 0
+
+
 @pytest.mark.parametrize(("version", "warns"), [("2.1.331 (Claude Code)", True), ("2.1.332", False), ("3.0.0", False),
                                                 ("unknown", False)])  # fmt: skip
 def test_start_warns_when_claude_code_is_too_old_for_the_key_helper(

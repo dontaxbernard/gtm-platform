@@ -483,6 +483,16 @@ def test_offboard_company_errors(home: Path, tmp_path: Path) -> None:
     git(ws, "push", "-q", "-u", "origin", "main")
     git(ws, "commit", "-q", "--no-verify", "-am", "voice")
     assert offboard.workspace_warnings(ws) == ["the workspace has 1 commit(s) not pushed to the company's repo"]
+    # The last session's audit lines are committed first, so the push takes them to the company.
+    (ws / "audit" / "2026-12.jsonl").write_text('{"seq":1}\n')  # audit/ comes with the workspace template
+    planned = offboard.plan_company(home, "ledgerly", workspace=ws)["warnings"]
+    assert planned == ["the workspace has 2 commit(s) not pushed to the company's repo"]
+    assert git(ws, "log", "-1", "--format=%s") == "chore: company audit log"
+    (ws / "audit" / "2026-12.jsonl").write_text('{"seq":1}\n{"seq":2}\n')
+    (ws / ".git" / "index.lock").write_text("")
+    stuck = offboard.plan_company(home, "ledgerly", workspace=ws)["warnings"]
+    assert "audit log" in stuck[0] and "commit it yourself" in stuck[0]
+    (ws / ".git" / "index.lock").unlink()
     assert offboard.workspace_warnings(tmp_path / "missing") == []
     (tmp_path / "loose").mkdir()
     assert "not a git repository" in offboard.workspace_warnings(tmp_path / "loose")[0]

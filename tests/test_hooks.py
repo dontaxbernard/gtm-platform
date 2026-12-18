@@ -172,7 +172,7 @@ def test_local_salt_without_ref_salt(plugin_data: Path, monkeypatch: pytest.Monk
 def test_hooks_json_registration() -> None:
     data = json.loads((REPO / "hooks" / "hooks.json").read_text())
     hooks = data["hooks"]
-    assert set(hooks) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop"}
+    assert set(hooks) == {"SessionStart", "PreToolUse", "PermissionRequest", "PostToolUseFailure", "PostToolUse", "Stop"}
     pre = hooks["PreToolUse"][0]
     assert pre["hooks"][0]["onFailure"] == "block"
     assert pre["hooks"][0]["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"]

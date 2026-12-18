@@ -32,7 +32,7 @@ from gtm.brain import index as gindex
 from gtm.core.config import DEFAULT_LIMITS
 from gtm.core.schema import validate as schema_validate
 from gtm.core.util import TEMP_GLOB, write_text
-from gtm.safety import anonymize
+from gtm.safety import anonymize, audit_log
 from gtm.safety.validation import validate_repo
 from gtm.sending import connector as sending_connector
 from gtm.setup import registry
@@ -97,6 +97,30 @@ def commit_file(path: Path, name: str, message: str) -> bool:
         return False
     git(path, "commit", "-q", "--no-verify", "-m", message, "--", name)
     return True
+
+
+def commit_audit(workspace: Path) -> bool:
+    """Commit the company's audit log lines written since the last commit (run by gtm start and gtm offboard).
+    False if none. The message names each chain's length and last hash, so once pushed it pins the log's end:
+    lines cut from the end later no longer match it. A log that fails its check is committed all the same, with
+    the count in the message, so the break stays on record. The commit skips the repository's own pre-commit
+    check (commit_file): it holds only audit/, which the guard keeps the assistant from writing."""
+    if not (workspace / audit_log.COMPANY_AUDIT_DIR).is_dir() or not is_repo(workspace):
+        return False
+    report = audit_log.verify(workspace)
+    message = "chore: company audit log\n\n" + "".join(
+        f"{writer}: {count} lines, last line {head}\n" for writer, (count, head) in sorted(report.heads.items())
+    )
+    if report.problems:
+        message += f"check: {len(report.keys)} problem(s), see gtm audit\n"
+        print(f"warning: the audit log in {workspace} fails its check: run gtm audit", file=sys.stderr)
+    try:
+        return commit_file(workspace, audit_log.COMPANY_AUDIT_DIR, message)
+    except BootstrapError as exc:
+        raise BootstrapError(
+            f"the audit log in {workspace} was not committed ({exc}); commit it yourself: "
+            f"git -C {shlex.quote(str(workspace))} commit -m 'chore: company audit log' -- audit"
+        ) from exc
 
 
 def commit_all(path: Path, message: str) -> bool:
@@ -552,6 +576,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("upgrade-mcp", help="move the sending server's key out of the session (run by gtm start)")
     p.add_argument("workspace", type=Path)
 
+    p = sub.add_parser("commit-audit", help="commit the company's audit log lines (run by gtm start)")
+    p.add_argument("workspace", type=Path)
+
     p = sub.add_parser("tools", help="declare sending-tool read and campaign-report tools in client.json")
     p.add_argument("workspace", type=Path)
     p.add_argument("--read-tool", action="append", default=[])
@@ -612,6 +639,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(connect_sending(args.workspace, args.url, header=args.header, scheme=args.scheme))
         elif args.cmd == "upgrade-mcp":
             print("upgraded" if upgrade_sending(args.workspace) else "current")
+        elif args.cmd == "commit-audit":
+            print("committed" if commit_audit(args.workspace) else "current")
         elif args.cmd == "tools":
             print(json.dumps(declare_tools(args.workspace, args.read_tool, args.metrics_tool)))
         else:  # sync

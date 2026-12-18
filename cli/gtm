@@ -70,6 +70,8 @@ Usage: gtm <command> [args]
                           valid, risky or invalid and the row numbers to fix. Advice only: it saves
                           nothing, never prints an address, and blocks nothing
   status [company-id]     Active company, open experiments, shared-brain version gap, lesson warnings
+  audit [company-id]      Check the company's audit log (audit/ in its repo) and count what each asked call did
+                          (--accept REASON records why the problems found now are expected)
   validate [dir]          validate.py + build_index.py --check + scan_leaks.py (+ tests in gtm-platform)
   setup                   Create your personal home and shared brain (onboard runs it when needed)
   version                 Print the platform version
@@ -433,6 +435,8 @@ launch_claude() {  # launch_claude <workspace> [prompt]: check the key, then exe
   # can't be rewritten just won't connect: the session still starts for work that doesn't use the sending tool.
   python3 "$SCRIPTS/bootstrap.py" upgrade-mcp "$dir" >/dev/null \
     || warn "see the message above; if it says to connect again, the sending tool won't connect until you run: gtm connect $id <address or program>"
+  # The company's audit log (audit/) from earlier sessions is committed on its own, so it travels with the next push.
+  python3 "$SCRIPTS/bootstrap.py" commit-audit "$dir" >/dev/null || warn "the company audit log was not committed: see the message above"
   operator="$(operator_handle)"
   if [[ -z "$operator" ]]; then operator="$(ask_username "to skip")" || exit 1; fi
   info "starting Claude Code for $id as ${operator:-unknown} (plugin $VERSION)"
@@ -975,6 +979,19 @@ cmd_status() {
   python3 "$GTM_ROOT/hooks/session_start.py" --status --project-dir "$dir"
 }
 
+# gtm audit [company-id] [--accept REASON]: check the company's own audit log and count its asks
+cmd_audit() {
+  local dir
+  if [[ $# -ge 1 && "$1" != --* ]]; then valid_id "$1"; dir="$(client_dir "$1")"; shift;
+  elif [[ -f "$PWD/client.json" ]]; then dir="$PWD";
+  else die "usage: gtm audit <company-id> [--accept REASON] (or run it inside a company workspace)"; fi
+  [[ -d "$dir" ]] || die "no workspace at $dir"
+  if [[ $# -gt 0 ]]; then
+    [[ $# -eq 2 && "$1" == "--accept" ]] || die "usage: gtm audit <company-id> [--accept REASON]"
+  fi
+  python3 "$SCRIPTS/audit_log.py" "$dir" "$@"
+}
+
 cmd_validate() {
   local dir="${1:-$PWD}" rc=0
   [[ -d "$dir" ]] || die "no directory $dir"
@@ -987,6 +1004,7 @@ cmd_validate() {
     registry=(--registry "$REVIEW_DIR/registry/clients.json")
   fi
   info "validate.py";        python3 "$SCRIPTS/validate.py" "$dir" ${registry[@]+"${registry[@]}"} || rc=1
+  if [[ -f "$dir/client.json" ]]; then info "audit_log.py"; python3 "$SCRIPTS/audit_log.py" "$dir" || rc=1; fi
   if [[ -f "$dir/index.json" ]]; then
     info "build_index.py --check"; python3 "$SCRIPTS/build_index.py" --root "$dir" --check || rc=1
   fi
@@ -1016,6 +1034,7 @@ case "${1:-help}" in
   schedule) shift; cmd_schedule "$@" ;;
   leads) shift; cmd_leads "$@" ;;
   status) shift; cmd_status "$@" ;;
+  audit) shift; cmd_audit "$@" ;;
   validate) shift; cmd_validate "$@" ;;
   setup) shift; [[ $# -eq 0 ]] || die "usage: gtm setup"; cmd_setup ;;
   --version|version) echo "gtm ${VERSION}" ;;

@@ -95,21 +95,33 @@ def check(payload: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 
 def main() -> int:
-    if common.parse_fingerprint(os.environ.get(common.KEY_FP_VAR)) is None:
-        return 0  # not a gtm start session: nothing to watch for
+    watching = common.parse_fingerprint(os.environ.get(common.KEY_FP_VAR)) is not None
     tool = "unknown"
+    payload: dict[str, Any] = {}
+    out: dict[str, Any] = {}
+    decision = "pass"
     try:
         if os.environ.get("GTM_KEY_WATCH_TEST_RAISE") == "1":  # tests: exercise the failure path
             raise RuntimeError("forced failure")
         payload = common.read_payload()
         tool = str(payload.get("tool_name") or "unknown")
-        out, decision = check(payload)
+        if watching:
+            out, decision = check(payload)
     except Exception as exc:
-        out = stop(f"gtm couldn't check a tool's output for the sending key ({type(exc).__name__}), so Claude "
-                   "stopped. Close this session and run gtm start again.")  # fmt: skip
-        decision = "deny"
+        if not watching:
+            print(f"gtm: company audit line not recorded (unreadable hook input: {type(exc).__name__})",
+                  file=sys.stderr)  # fmt: skip
+        if watching:
+            out = stop(f"gtm couldn't check a tool's output for the sending key ({type(exc).__name__}), so Claude "
+                       "stopped. Close this session and run gtm start again.")  # fmt: skip
+            decision = "deny"
     common.emit(out)
+    root = common.client_root(payload)
+    if root:  # the company's log records that the tool ran
+        common.company_record(root, payload, tool, "ran", "-")
     if decision != "pass":
+        if root:
+            common.company_record(root, payload, tool, "deny", "G14-output")
         common.audit(
             mode=common.detect_mode(common.project_dir()),
             client_id=os.environ.get("GTM_CLIENT"),

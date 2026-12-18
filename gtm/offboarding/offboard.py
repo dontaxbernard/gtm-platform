@@ -37,7 +37,7 @@ from gtm.offboarding import breakdown, claude_history
 from gtm.safety import anonymize, leaks
 from gtm.sending import connector as sending
 from gtm.setup import registry
-from gtm.setup.bootstrap import BootstrapError, commit_all, git, is_repo
+from gtm.setup.bootstrap import BootstrapError, commit_all, commit_audit, git, is_repo
 
 ENTRY_DIRS = ("lessons", "patterns", "anti-patterns")
 
@@ -339,6 +339,13 @@ def plan_company(
         # The workspace may already be gone: fall back to the registry, then to where onboarding stores keys.
         secret_ref = entry.get("secret_ref") or f"keychain:{KEYCHAIN_PREFIX}{client_id}"
     ref = _company_ref(entry)
+    audit_warning = []
+    if workspace is not None and workspace.exists():
+        # The last session's audit lines are committed first, so they go out with the operator's push.
+        try:
+            commit_audit(workspace)
+        except BootstrapError as exc:
+            audit_warning.append(str(exc))
     shared = review / "shared"
     if (shared / "config" / "gtm.json").is_file():
         # Before the plan is shown, so a damaged file stops offboarding before the key or anything else goes.
@@ -352,7 +359,7 @@ def plan_company(
         "secret_ref": secret_ref,
         "workspace": workspace.as_posix() if workspace else None,
         "workspace_exists": bool(workspace and workspace.exists()),
-        "warnings": workspace_warnings(workspace) if workspace else [],
+        "warnings": audit_warning + (workspace_warnings(workspace) if workspace else []),
         # Claude Code sessions running inside the workspace would write their transcript back.
         "live_sessions": sorted(
             set(claude_history.sessions_in(workspace) if workspace else [])

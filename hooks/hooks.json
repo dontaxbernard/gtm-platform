@@ -1,5 +1,5 @@
 {
-  "description": "GTM Brain hooks (spec §6): brain loader, fail-closed guard, sending-key output watch, workflow counter, weekly review nudge.",
+  "description": "GTM Brain hooks (spec §6): brain loader, fail-closed guard, sending-key output watch, company audit log, workflow counter, weekly review nudge.",
   "hooks": {
     "SessionStart": [
       {
@@ -24,6 +24,32 @@
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"],
             "timeout": 10,
             "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/company_log.py"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/company_log.py"],
+            "timeout": 10
           }
         ]
       }

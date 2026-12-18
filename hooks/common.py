@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import fcntl
 import hashlib
 import hmac
 import json
@@ -22,6 +23,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -424,12 +426,191 @@ _WEBHOOK_SNIPPET = (
 
 AUDIT_FIELDS = ("ts", "mode", "client_ref", "tool", "decision", "rule_id", "operator")
 
+# The company's own audit log (audit 2026-12-17, M3): in a company workspace every guard decision, every
+# permission prompt shown, and every tool that ran or failed is appended to `audit/<writer>/YYYY-MM.jsonl` in the
+# company's repository. Each line carries the SHA-256 of the line before it, so an edited or deleted line breaks the
+# chain (`gtm audit <company-id>` checks it). Each install writes its own chain (`<writer>` is a random id kept in
+# the plugin's data), so two computers working on one repository never fork a chain.
+# Kept equal to gtm/safety/audit_log.py (tests check).
+COMPANY_AUDIT_DIR = "audit"
+CHAIN_START = "0" * 64
+COMPANY_FIELDS = (
+    "seq", "ts", "tool", "tool_use_id", "call_ref", "decision", "rule_id", "permission_mode", "operator", "prev"
+)
+_TAIL_BYTES = 65536
+_LOCK_SECONDS = 3.0
+_MONTH_RE = re.compile(r"[0-9]{4}-[0-9]{2}\.jsonl\Z")
+
+
+def chain_hash(line: str) -> str:
+    """SHA-256 of one log line as written (without its newline): the next line's `prev`."""
+    return hashlib.sha256(line.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def client_root(payload: Mapping[str, Any] | None = None) -> str | None:
+    """The workspace root when this is a company workspace, else None."""
+    root = project_dir(payload)
+    return root if detect_mode(root) == MODE_CLIENT else None
+
+
+def writer_id() -> str:
+    """This install's chain name (`w-` and 8 hex characters), made once and kept in the plugin's data. The file
+    appears whole or not at all (written aside, then linked into place), so a crash or a second hook never sees
+    it half-written."""
+    path = os.path.join(plugin_data(), "audit", "writer-id")
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("w-" + secrets.token_hex(4))
+        try:
+            with contextlib.suppress(FileExistsError):  # two hooks at once: the first one's id wins
+                os.link(tmp, path)
+        finally:
+            os.unlink(tmp)
+    with open(path, encoding="utf-8") as fh:
+        found = fh.read().strip()
+    if not re.fullmatch(r"w-[0-9a-f]{8}", found):  # never used as a folder name unless it is one
+        raise ValueError(f"{path} doesn't hold a writer id; delete it and gtm makes a new one")
+    return found
+
+
+def _tail(path: str) -> list[bytes]:
+    """The last lines of `path` (at least the whole last line), ending a line cut off by a crash first."""
+    with open(path, "rb+") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        if size == 0:
+            return []
+        start = max(0, size - _TAIL_BYTES)
+        fh.seek(start)
+        data = fh.read()
+        if not data.endswith(b"\n"):  # a write cut off mid-line: end it, so the next line starts clean
+            fh.write(b"\n")
+            data += b"\n"
+        lines = data[:-1].split(b"\n")
+        if start > 0:
+            if len(lines) == 1:  # a last line longer than the tail read: read the whole file
+                fh.seek(0)
+                return fh.read().rstrip(b"\n").split(b"\n")
+            lines = lines[1:]  # the first piece may start mid-line
+        return lines
+
+
+def _parse(line: bytes) -> dict[str, Any] | None:
+    try:
+        rec = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    ok = isinstance(rec, dict) and tuple(rec) == COMPANY_FIELDS
+    return rec if ok and isinstance(rec["seq"], int) and not isinstance(rec["seq"], bool) else None
+
+
+def _next(directory: str, months: list[str]) -> tuple[str, int, bytes | None]:
+    """(`prev`, `seq`, damaged last line or None) for the next line of the chain in `directory`."""
+    for index in range(len(months) - 1, -1, -1):  # an empty month (a crash before its first line) is passed over
+        path = os.path.join(directory, months[index])
+        lines = _tail(path)
+        if not lines:
+            continue
+        last = lines[-1]
+        rec = _parse(last)
+        if rec is not None:
+            return chain_hash(last.decode("utf-8", "surrogateescape")), rec["seq"] + 1, None
+        # Number the break after the last good line, counting the damaged lines since: the checker expects that.
+        good = _last_good(lines)
+        if good is None:  # none in the tail read: look at the whole month, then the months before it
+            with open(path, "rb") as fh:
+                lines = fh.read().rstrip(b"\n").split(b"\n")
+            good = _last_good(lines)
+        if good is not None:
+            seq = good[1]["seq"] + len(lines) - good[0]
+        else:
+            seq = _next(directory, months[:index])[1] + len(lines)
+        return chain_hash(last.decode("utf-8", "surrogateescape")), seq, last
+    return CHAIN_START, 1, None
+
+
+def _last_good(lines: list[bytes]) -> tuple[int, dict[str, Any]] | None:
+    return next(((i, r) for i, ln in reversed(list(enumerate(lines))) if (r := _parse(ln)) is not None), None)
+
+
+def company_audit(root: str, line: Mapping[str, Any]) -> None:
+    """Append one chained line to this install's chain in the company's log. Raises on failure (the caller
+    decides). A damaged last line never stops the log: a `break` line records it and the chain goes on."""
+    directory = os.path.join(root, COMPANY_AUDIT_DIR, writer_id())
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(plugin_data(), "audit", "company.lock"), "a", encoding="utf-8") as lock:
+        # Parallel tool calls run hooks at the same time: one lock per install keeps the chain in order. A hook
+        # that can't get it in 3 s gives up (the guard then asks the operator) rather than stall every call.
+        # shortcut: a POSIX file lock (macOS and Linux, the platforms the engine supports); revisit for Windows.
+        deadline = time.monotonic() + _LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("another gtm hook held the audit log for 3 s") from None
+                time.sleep(0.02)
+        months = sorted(n for n in os.listdir(directory) if _MONTH_RE.match(n))
+        prev, seq, damaged = _next(directory, months)
+        # A clock set back never writes into an older month than the chain has reached.
+        month = max(str(line.get("ts"))[:7], months[-1][:7] if months else "")
+        texts: list[str] = []
+        if damaged is not None:
+            gap = {**{k: None for k in COMPANY_FIELDS}, "seq": seq, "ts": line.get("ts"), "tool": "audit-log"}
+            gap |= {"decision": "break", "rule_id": "-", "operator": line.get("operator"), "prev": prev}
+            texts.append(json.dumps(gap, separators=(",", ":")))
+            prev, seq = chain_hash(texts[0]), seq + 1
+        record = {"seq": seq, **{k: line.get(k) for k in COMPANY_FIELDS[1:-1]}, "prev": prev}
+        texts.append(json.dumps(record, separators=(",", ":")))
+        fd = os.open(os.path.join(directory, month + ".jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write("".join(t + "\n" for t in texts))
+
+
+def call_ref(payload: Mapping[str, Any]) -> str | None:
+    """A short fingerprint of a call (its tool and input), never the input itself: it ties a permission prompt,
+    which carries no `tool_use_id`, to the guard's line for the same call."""
+    tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
+    if not isinstance(tool, str):
+        return None
+    text = json.dumps([tool, tool_input], sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
 
 def utcnow() -> _dt.datetime:
     fake = os.environ.get("GTM_FAKE_NOW")  # tests only
     if fake:
         return _dt.datetime.fromisoformat(fake.replace("Z", "+00:00")).astimezone(_dt.UTC)
     return _dt.datetime.now(_dt.UTC)
+
+
+def company_record(root: str, payload: Mapping[str, Any], tool: str, decision: str, rule_id: str) -> str | None:
+    """Write one line in the company's log. Returns None, or why it couldn't (the caller decides what follows)."""
+    call = payload.get("tool_use_id")
+    mode = payload.get("permission_mode")
+    try:
+        company_audit(
+            root,
+            {
+                "ts": utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "tool": tool,
+                "tool_use_id": call if isinstance(call, str) else None,
+                "call_ref": call_ref(payload),
+                "decision": decision,
+                "rule_id": rule_id,
+                "permission_mode": mode if isinstance(mode, str) else None,
+                "operator": os.environ.get("GTM_OPERATOR") or "unknown",
+            },
+        )
+    except Exception as exc:
+        why = f"{type(exc).__name__}: {exc}"
+        with contextlib.suppress(Exception):
+            print(f"gtm: company audit line not recorded ({why})", file=sys.stderr)
+        return why
+    return None
 
 
 def audit(
@@ -442,8 +623,8 @@ def audit(
     extra: Mapping[str, Any] | None = None,
 ) -> None:
     """Append one audit line. Never raises; never records tool input or content."""
+    now = utcnow()
     try:
-        now = utcnow()
         line: dict[str, Any] = {
             "ts": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "mode": mode,
