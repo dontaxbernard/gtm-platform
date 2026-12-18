@@ -176,7 +176,7 @@ def denylist_from_env(value: str | None = None) -> list[str]:
 # "<look-alike><letter>". Names are matched on the original text, so separators such as "|" and "$" still
 # count as word boundaries, and the plain letter is matched exactly as before: a look-alike only adds
 # matches. A match with no letter in it ("501" for a name "Sol") is ignored unless the name has no letter.
-# Kept equal to gtm/safety/anonymize.py and hooks/common.py (tests check).
+# Kept equal to hooks/common.py (tests check).
 # shortcut: a hand-picked list, not Unicode's full confusables table; accented letters written as one
 # character ("ȯ"), "vv" for "w" and letters split by dots or dashes are still missed; extend it when a
 # real miss shows up.
@@ -356,6 +356,43 @@ def looks_like_secret(token: str) -> bool:
     return classes == 3 and shannon_entropy(token) >= 3.5
 
 
+# --------------------------------------------------------------------------- #
+# The sending key is never in the session (audit H4): `gtm start` passes only its fingerprint, its length in
+# bytes and its SHA-256, so the guard and the secret scan can still spot the key in text without holding it.
+# Kept equal to hooks/common.py (tests check).
+# --------------------------------------------------------------------------- #
+KEY_FP_VAR = "GTM_SENDING_KEY_FP"
+_FP_RE = re.compile(r"([0-9]{1,4}):([0-9a-f]{64})\Z")
+MIN_KEY_BYTES = 8
+
+
+def key_fingerprint(key: str) -> str:
+    """'<length in bytes>:<sha256 hex>' of a key, as `gtm start` computes it."""
+    data = key.encode("utf-8")
+    return f"{len(data)}:{hashlib.sha256(data).hexdigest()}"
+
+
+def parse_fingerprint(value: str | None) -> tuple[int, str] | None:
+    """(length, digest) of a well-formed fingerprint of a key at least MIN_KEY_BYTES long, else None."""
+    m = _FP_RE.match(value or "")
+    if not m or int(m.group(1)) < MIN_KEY_BYTES:
+        return None
+    return int(m.group(1)), m.group(2)
+
+
+def find_key(text: str, fingerprint: tuple[int, str]) -> str | None:
+    """The key, if `text` contains it: hashes every run of that many bytes and compares it with the digest.
+    shortcut: one hash per byte of text (about 0.3 s per MB); fine for tool inputs and commits, revisit if the
+    scan ever runs over whole repositories."""
+    length, digest = fingerprint
+    data = text.encode("utf-8", "surrogatepass")
+    for start in range(len(data) - length + 1):
+        window = data[start : start + length]
+        if hashlib.sha256(window).hexdigest() == digest:
+            return window.decode("utf-8", "replace")
+    return None
+
+
 SESSION_KEY_VAR = "GTM_SENDING_KEY"  # same name as gtm.setup.bootstrap.SENDING_KEY_VAR
 
 
@@ -363,7 +400,10 @@ def find_secrets(text: str) -> list[Finding]:
     found = [Finding("secret", m.group(0), _line_of(text, m.start())) for m in KNOWN_SECRET_RE.finditer(text)]
     # The session's own sending key, whatever its shape (an all-hex key would pass the checks below).
     key = os.environ.get(SESSION_KEY_VAR, "")
-    if len(key) >= 8 and key in text:
+    fingerprint = parse_fingerprint(os.environ.get(KEY_FP_VAR))
+    if len(key) < MIN_KEY_BYTES or key not in text:
+        key = (find_key(text, fingerprint) if fingerprint else None) or ""
+    if key and key in text:
         found.append(Finding("secret", key, _line_of(text, text.index(key))))
     seen = {f.match for f in found}
     for m in _TOKEN_RE.finditer(text):

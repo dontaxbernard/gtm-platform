@@ -20,10 +20,11 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from gtm.core.schema import validate as schema_validate
 from gtm.core.util import TEMP_GLOB, write_text
 from gtm.safety import anonymize
 from gtm.safety.validation import validate_repo
+from gtm.sending import connector as sending_connector
 from gtm.setup import registry
 
 REPO = Path(__file__).resolve().parents[2]
@@ -86,6 +88,15 @@ def init_repo(path: Path, message: str, *, hooks: bool = True) -> None:
     git(path, "commit", "-q", "--no-verify", "-m", message)
     if hooks and (path / ".githooks").is_dir():
         git(path, "config", "core.hooksPath", ".githooks")
+
+
+def commit_file(path: Path, name: str, message: str) -> bool:
+    """Commit one file only, leaving the operator's other changes as they were. False if it didn't change."""
+    git(path, "add", "--", name)
+    if not git(path, "diff", "--cached", "--name-only", "--", name):
+        return False
+    git(path, "commit", "-q", "--no-verify", "-m", message, "--", name)
+    return True
 
 
 def commit_all(path: Path, message: str) -> bool:
@@ -257,16 +268,25 @@ SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}\Z")
 
 LOCAL_COMMAND_RE = re.compile(r"^/[A-Za-z0-9 ._~/+@-]{1,1023}\Z")  # no $, quotes, ?, = or line breaks
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
+# The engine's own CLI fetches the key from the company's secret_ref when Claude Code connects the server, so the
+# key is never in Claude Code's environment, where every shell command the assistant runs could print it (audit H4).
+GTM_CLI = ENGINE_ROOT / "cli" / "gtm"
+HEADERS_COMMAND = "mcp-headers"
+LAUNCH_COMMAND = "sending-server"
 
 
 def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> dict[str, Any]:
-    """The workspace's `.mcp.json`: one server named `sending`, key in a header or env var, never in the URL.
+    """The workspace's `.mcp.json`: one server named `sending`. The key is never in the file, the URL or the session.
 
     `url` is a remote https address, or the absolute path of a local executable that speaks MCP over stdio.
-    A local server gets the key only as `GTM_SENDING_KEY` in its environment, never as an argument. Its path is
-    stored with symlinks resolved, so the file that runs is the file that was checked.
+    A remote server gets the key in a header from `headersHelper`: Claude Code runs `gtm mcp-headers` when it
+    connects, which reads the key from the company's secret_ref. A local server is started through
+    `gtm sending-server`, which reads the key the same way and passes it to the program only as `GTM_SENDING_KEY`
+    in that program's environment, never as an argument. Its path is stored with symlinks resolved, so the file
+    that runs is the file that was checked.
     `scheme` is the word before the key in the header (`Bearer` by default); `none` sends the key alone.
     """
+    gtm_cli = str(GTM_CLI)
     if url.startswith("/"):
         real = os.path.realpath(url)
         for candidate in (url, real):
@@ -279,7 +299,7 @@ def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer
             raise BootstrapError("--header and --scheme only apply to an https address, not a local command")
         if not (Path(real).is_file() and os.access(real, os.X_OK)):
             raise BootstrapError(f"{url} is not an executable file")
-        local = {"type": "stdio", "command": real, "args": [], "env": {SENDING_KEY_VAR: f"${{{SENDING_KEY_VAR}}}"}}
+        local = {"type": "stdio", "command": gtm_cli, "args": [LAUNCH_COMMAND, real]}
         return {"mcpServers": {SENDING_SERVER: local}}
     if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?\Z", url):
         raise BootstrapError(
@@ -290,12 +310,94 @@ def mcp_config(url: str, *, header: str = "Authorization", scheme: str = "Bearer
         raise BootstrapError(f"invalid header name '{header}'")
     if scheme != "none" and not SCHEME_RE.match(scheme):
         raise BootstrapError(f"invalid auth scheme '{scheme}' (a word such as Bearer, or none)")
-    value = f"${{{SENDING_KEY_VAR}}}" if scheme == "none" else f"{scheme} ${{{SENDING_KEY_VAR}}}"
-    return {"mcpServers": {SENDING_SERVER: {"type": "http", "url": url, "headers": {header: value}}}}
+    helper = f"{shlex.quote(gtm_cli)} {HEADERS_COMMAND} {header} {scheme}"
+    return {"mcpServers": {SENDING_SERVER: {"type": "http", "url": url, "headersHelper": helper}}}
 
 
 def _server_identity(server: Any) -> tuple[Any, ...]:
-    return (server.get("type"), server.get("url"), server.get("command")) if isinstance(server, dict) else ()
+    """What a server is: its address, or the program it starts (the program behind `gtm sending-server`)."""
+    if not isinstance(server, dict):
+        return ()
+    args = server.get("args") or []
+    if server.get("command") == str(GTM_CLI) and args[:1] == [LAUNCH_COMMAND]:
+        return ("stdio", None, args[1] if len(args) > 1 else None)
+    return (server.get("type"), server.get("url"), server.get("command"))
+
+
+def _old_sending_server(server: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    """(url, header, scheme) of a `sending` server written before the key left the session, or None if it isn't
+    one. Such a server reads `${GTM_SENDING_KEY}` from Claude Code's environment."""
+    marker = f"${{{SENDING_KEY_VAR}}}"
+    if server.get("type") == "stdio" and server.get("env") == {SENDING_KEY_VAR: marker} and not server.get("args"):
+        return str(server.get("command") or ""), "Authorization", "Bearer"
+    headers = server.get("headers") or {}
+    for name, value in headers.items() if isinstance(headers, dict) else ():
+        if isinstance(value, str) and value.endswith(marker):
+            prefix = value[: -len(marker)]
+            return str(server.get("url") or ""), str(name), prefix.strip() or "none"
+    return None
+
+
+def upgrade_sending(workspace: Path) -> bool:
+    """Rewrite a `sending` server that reads the key from the session (written before audit H4 was fixed), or
+    whose helper points at another copy of the engine, to the current form. Its address or program, header and
+    declared tools stay. True if the file changed; commits if a repo. Refuses a server that still names the key
+    variable in a form it can't read, so a session never starts with the key in its environment."""
+    path = workspace / ".mcp.json"
+    if not path.is_file():
+        return False
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise BootstrapError(f"{path} is not valid JSON; fix or remove it first ({exc})") from exc
+    servers = config.get("mcpServers") if isinstance(config, dict) else None
+    if not isinstance(servers, dict) or not isinstance(server := servers.get(SENDING_SERVER), dict):
+        return False
+    old = _old_sending_server(server)
+    args = server.get("args")
+    helper = server.get("headersHelper")
+    if old is not None:
+        new = mcp_config(old[0], header=old[1], scheme=old[2])["mcpServers"][SENDING_SERVER]
+    elif server.get("type") == "stdio" and isinstance(args, list) and len(args) == 2 and args[0] == LAUNCH_COMMAND:
+        new = mcp_config(str(args[1]))["mcpServers"][SENDING_SERVER]
+    elif isinstance(helper, str) and f" {HEADERS_COMMAND} " in helper:
+        header, scheme = helper.rsplit(" ", 2)[1:]
+        new = mcp_config(str(server.get("url") or ""), header=header, scheme=scheme)["mcpServers"][SENDING_SERVER]
+    else:
+        new = server
+    if SENDING_KEY_VAR in json.dumps(new):
+        raise BootstrapError(
+            f"{path}: the sending server reads {SENDING_KEY_VAR} from the session in a form this can't rewrite "
+            "(extra arguments or settings, or the key outside a header); connect it again with gtm connect "
+            "<company-id> <address>"
+        )
+    if new == server:
+        return False
+    _check_local_program(workspace, new)
+    servers[SENDING_SERVER] = new
+    write_text(path, json.dumps(config, indent=2) + "\n")
+    if is_repo(workspace):  # only .mcp.json: the operator's unfinished work stays uncommitted
+        try:
+            commit_file(workspace, ".mcp.json", "chore: the sending tool reads its key outside the session")
+        except BootstrapError as exc:
+            raise BootstrapError(
+                f"{path} was updated but not committed ({exc}); commit it yourself: git -C {workspace} commit -m "
+                "'chore: the sending tool reads its key outside the session' -- .mcp.json"
+            ) from exc
+    return True
+
+
+def _check_local_program(workspace: Path, server: Mapping[str, Any]) -> None:
+    """Refuse a local sending tool inside the workspace or the engine, where the assistant could edit a program that
+    is handed the key."""
+    command = _server_identity(server)[2]  # the program behind `gtm sending-server`
+    if command:
+        for root in (workspace.resolve(), ENGINE_ROOT):
+            if Path(command).is_relative_to(root):
+                raise BootstrapError(
+                    f"{command} is inside {root}, where the assistant can edit it; keep the local sending tool "
+                    "outside the company workspace and the engine"
+                )
 
 
 def connect_sending(workspace: Path, url: str, *, header: str = "Authorization", scheme: str = "Bearer") -> Path:
@@ -309,14 +411,7 @@ def connect_sending(workspace: Path, url: str, *, header: str = "Authorization",
     if not client_path.is_file():
         raise BootstrapError(f"{workspace} is not a company workspace (no client.json)")
     new = mcp_config(url, header=header, scheme=scheme)["mcpServers"]
-    command = new[SENDING_SERVER].get("command")
-    if command:
-        for root in (workspace.resolve(), ENGINE_ROOT):
-            if Path(command).is_relative_to(root):
-                raise BootstrapError(
-                    f"{command} is inside {root}, where the assistant can edit it; keep the local sending tool "
-                    "outside the company workspace and the engine"
-                )
+    _check_local_program(workspace, new[SENDING_SERVER])
     path = workspace / ".mcp.json"
     config: dict[str, Any] = {}
     if path.is_file():
@@ -364,6 +459,8 @@ def declare_tools(workspace: Path, read_tools: list[str], metrics_tools: list[st
             raise BootstrapError(f"'{name}' is not a tool name (use the name without the mcp__sending__ prefix)")
         if NEVER_READ_RE.search(name):
             raise BootstrapError(f"'{name}' looks like a key or credential tool; it can never run without asking")
+        if sending_connector.named_like_write(name):
+            raise BootstrapError(f"'{name}' is named like a tool that changes something; it always asks first")
     doc = json.loads(path.read_text(encoding="utf-8"))
     sending = doc.setdefault("connectors", {}).setdefault("sending", {})
     reads = list(dict.fromkeys([*(sending.get("read_tools") or []), *read_tools, *metrics_tools]))
@@ -452,6 +549,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--header", default="Authorization")
     p.add_argument("--scheme", default="Bearer")
 
+    p = sub.add_parser("upgrade-mcp", help="move the sending server's key out of the session (run by gtm start)")
+    p.add_argument("workspace", type=Path)
+
     p = sub.add_parser("tools", help="declare sending-tool read and campaign-report tools in client.json")
     p.add_argument("workspace", type=Path)
     p.add_argument("--read-tool", action="append", default=[])
@@ -510,6 +610,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(entry["client_ref"])
         elif args.cmd == "connect":
             print(connect_sending(args.workspace, args.url, header=args.header, scheme=args.scheme))
+        elif args.cmd == "upgrade-mcp":
+            print("upgraded" if upgrade_sending(args.workspace) else "current")
         elif args.cmd == "tools":
             print(json.dumps(declare_tools(args.workspace, args.read_tool, args.metrics_tool)))
         else:  # sync

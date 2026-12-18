@@ -430,6 +430,14 @@ def validate_client(ctx: _Ctx) -> None:
         stray = sorted(set(map(str, conn.get("metrics_tools") or [])) - set(map(str, conn.get("read_tools") or [])))
         if stray:
             ctx.add(root / "client.json", "schema", f"connectors.sending.metrics_tools not in read_tools: {stray}")
+        writes = sorted({str(t) for t in conn.get("read_tools") or [] if sending.named_like_write(str(t))})
+        if writes:
+            ctx.add(
+                root / "client.json",
+                "schema",
+                f"connectors.sending.read_tools names tools that change something, which always ask: {writes}; "
+                "remove them from connectors.sending.read_tools in client.json",
+            )
     adapter: dict[str, Any] | None = None
     if (root / sending.ADAPTER_PATH).is_file():
         try:

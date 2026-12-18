@@ -5,6 +5,7 @@ All names, domains and people are fictional (`.test` domains, 555-01xx numbers).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -21,6 +22,15 @@ REPO = Path(__file__).resolve().parent.parent
 HOOKS = REPO / "hooks"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 HOOK_PAYLOADS = FIXTURES / "hooks"
+
+
+def key_fp(key: str) -> str:
+    """The fingerprint `gtm start` gives a session for `key` (length in bytes, then SHA-256)."""
+    return f"{len(key.encode())}:{hashlib.sha256(key.encode()).hexdigest()}"
+
+
+TEST_KEY = "test-key-not-real"
+TEST_KEY_FP = key_fp(TEST_KEY)
 
 if str(HOOKS) not in sys.path:
     sys.path.insert(0, str(HOOKS))

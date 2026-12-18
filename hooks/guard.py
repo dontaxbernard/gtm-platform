@@ -14,7 +14,7 @@ Every decision, including pass-through, is appended to the audit stream (no tool
 
 from __future__ import annotations
 
-import json
+import glob
 import os
 import re
 import shlex
@@ -53,13 +53,25 @@ AWK = re.compile(r"^(?:awk|gawk|mawk|nawk|busybox)$")
 INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|ruby|perl|deno|bun|bash|sh|zsh|dash|ksh)$")
 # Files that decide what the guard allows or how a tool's numbers are read: an edit asks the operator (G5),
 # and a shell command can't write them.
-# The session's sending key must never be printed, logged or written (G14).
+# The session's sending key must never be printed, logged or written (G14). `gtm start` keeps it out of the session
+# and passes only its fingerprint (audit H4); the reads below are still denied for any key a session ends up with.
 KEY_VAR = "GTM_SENDING_KEY"
+KEY_FP_VAR = common.KEY_FP_VAR
+# The engine commands that fetch the key for Claude Code when it connects the sending tool.
+KEY_HELPER_RE = re.compile(r"mcp-headers|sending-server|CLAUDE_CODE_MCP_SERVER_NAME")
+# Clearing the environment or dropping the fingerprint is how a command would pass the helper's own check.
+# eval whose text holds a substitution or variable: split_shell lifts `$(...)` into its own segment, so the raw
+# command is checked before splitting.
+EVAL_DYNAMIC_RE = re.compile(r"(?<![\w.-])eval\s+[^;&|\n]*[$`]")
+ENV_CLEAR_RE = re.compile(r"(?<![\w-])env\s+(?:-\S*\s+)*(?:-[a-zA-Z]*[iu]|--ignore-environment|--unset)")
+# Text bigger than this isn't searched for the key; the call is refused instead (the search is about 0.3 s per MB and
+# the hook has 10 s).
+MAX_SCAN_BYTES = 8 * 1024 * 1024
 KEY_EXPOSURE_RE = re.compile(
     r"GTM_SENDING_KEY"
     r"|/proc/[^\s/]+/environ"  # a process's environment
     r"|(?i:\benvironb?\b)"  # os.environ, os.environb, awk's ENVIRON
-    r"|process\.env\b|\bgetenv\b"  # node, C, python, php
+    r"|process\.env\b|process\s*\[|\bgetenv\b"  # node, C, python, php
     r"|\bENV\s*[\[{.]|%ENV\b|\$ENV\b|\$_ENV\b"  # ruby, perl, jq, php
     r"|\$\{!"  # bash indirect expansion: ${!GTM_S*}, ${!name}
 )
@@ -78,7 +90,12 @@ SECRET_READERS: dict[str, frozenset[str]] = {
 }
 TEST_CLOCK_RE = re.compile(r"GTM_TEST_")
 ENV_DUMP_COMMANDS = {"env", "printenv"}
-CONTROL_FILES = frozenset({".mcp.json", "CODEOWNERS", "client.json", "connectors/sending.json"})
+# Words that run the next word as the command; `env` is not one here, because `env` alone lists the environment.
+ENV_WRAPPERS = {"command", "builtin", "exec", "sudo", "doas", "nohup", "nice", "time", "xargs", "busybox", "stdbuf"}
+# Compared in lower case: macOS disks ignore case, so "Client.json" is client.json (audit H3).
+CONTROL_FILES = frozenset({".mcp.json", "codeowners", "client.json", "connectors/sending.json"})
+# Folders whose files decide what runs or what is checked: settings, CI, git itself and the pre-commit check.
+CONTROL_DIRS = frozenset({".claude", ".github", ".git", ".githooks"})
 
 NETWORK_TOOLS = {
     "curl",
@@ -96,7 +113,44 @@ NETWORK_TOOLS = {
     "xh",
     "aria2c",
     "socat",
+    # Name lookups carry data out in the name asked for; text browsers fetch pages (audit M2).
+    "nslookup",
+    "dig",
+    "host",
+    "drill",
+    "lynx",
+    "w3m",
+    "links",
+    "elinks",
 }
+# openssl subcommands that open a connection.
+OPENSSL_NETWORK = {"s_client", "s_server", "s_time", "ocsp"}
+# Inline interpreter code that opens a connection (audit M2).
+CODE_NETWORK_HINTS = re.compile(
+    r"urllib|urlopen|\bsocket\b|\brequests\b|http\.client|httpx|aiohttp|(?<![\w.])fetch\s*\(|XMLHttpRequest"
+    r"|Net::HTTP|LWP|IO::Socket|open-uri|net/http|\bhttps?\.(?:get|request)\b|/dev/(?:tcp|udp)/"
+)
+# Package managers that download and run code: (command, subcommands that do; empty = every use) (audit M2).
+PACKAGE_RUNNERS: dict[str, frozenset[str]] = {
+    "pip": frozenset(),
+    "pip3": frozenset(),
+    "pipx": frozenset(),
+    "uvx": frozenset(),
+    "npx": frozenset(),
+    "bunx": frozenset(),
+    "uv": frozenset({"pip", "tool", "run", "add", "sync"}),
+    "npm": frozenset({"install", "i", "ci", "add", "exec", "x", "create", "init", "update"}),
+    "pnpm": frozenset({"install", "i", "add", "dlx", "exec", "create", "update"}),
+    "yarn": frozenset({"install", "add", "dlx", "create", "up"}),
+    "bun": frozenset({"install", "i", "add", "x", "create"}),
+    "gem": frozenset({"install"}),
+    "brew": frozenset({"install", "reinstall", "upgrade", "tap"}),
+    "cargo": frozenset({"install"}),
+    "go": frozenset({"install", "get", "run"}),
+}
+# Programs that write files the command line doesn't name: archives and patches (audit M1).
+UNNAMED_WRITERS = {"patch", "unzip", "cpio", "7z", "7za", "ar"}
+GLOB_CHARS = re.compile(r"[*?\[{]")
 WRITE_COMMANDS = {
     "tee",
     "cp",
@@ -114,6 +168,19 @@ WRITE_COMMANDS = {
     "rsync",
     "shred",
     "unlink",
+    "ditto",
+    # Editors write the files they are given (audit M1).
+    "vim",
+    "vi",
+    "nvim",
+    "view",
+    "ed",
+    "ex",
+    "nano",
+    "pico",
+    "emacs",
+    "micro",
+    "joe",
 }
 PREFIX_COMMANDS = {"sudo", "env", "time", "nohup", "nice", "command", "builtin", "exec", "xargs"}
 CODE_WRITE_HINTS = re.compile(
@@ -286,6 +353,9 @@ def simulate_edit(tool: str, ti: Mapping[str, Any], current: str) -> str | None:
 # ---------------------------------------------------------------------------
 # Bash analysis (G8). Heuristic by design; repository access, branch protection and CI are
 # the enforced backstops (SECURITY.md).
+# shortcut: a list of known commands and patterns, a guard against mistakes and common tricks rather than a boundary
+# (the session runs as the operator's own user, who can read the keychain); revisit if the key moves behind a separate
+# user or a broker that never hands it out.
 # ---------------------------------------------------------------------------
 @dataclass
 class Segment:
@@ -430,16 +500,67 @@ def skips_git_hooks(args: list[str]) -> bool:
     return False
 
 
+def edits_in_place(name: str, args: list[str]) -> bool:
+    """sed -i / -Ei / --in-place=.bak, perl -pi / -i.bak, awk -i inplace (audit M1)."""
+    if name == "sed":
+        options = args[: args.index("--")] if "--" in args else args
+        return any(a.startswith("--in-place") or re.fullmatch(r"-[a-zA-Z]*i.*", a) for a in options)
+    if name == "perl":
+        for a in args:
+            m = re.fullmatch(r"-([a-zA-Z0-9]+.*)", a)
+            if m:
+                letters = m.group(1)
+                cut = min((letters.index(c) for c in "eEMmIdDxCF" if c in letters), default=len(letters))
+                if "i" in letters[:cut]:
+                    return True
+        return False
+    return bool(AWK.match(name)) and any("inplace" in a for a in args)
+
+
+def writes_unnamed_files(name: str, args: list[str]) -> str:
+    """Why a command writes files its arguments don't name (archives, patches, find -delete), or ""."""
+    first = args[0] if args else ""
+    if name in UNNAMED_WRITERS and not (name == "unzip" and {"-l", "-t", "-v", "-Z"} & set(args)):
+        return f"{name} command writes files named inside its input"
+    if name in {"tar", "bsdtar", "gtar"} and (
+        any(a in {"--extract", "--get"} or a.startswith("--extract") for a in args)
+        or re.fullmatch(r"[A-Za-z]*x[A-Za-z]*", first)  # old style: tar xf
+        or any(re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", a) for a in args)  # -xf, -C . -xf, -f x.tar -x
+    ):
+        return "archive extraction writes files named inside the archive"
+    if name == "git" and args[:1] in (["apply"], ["am"]):
+        return "git command applies a patch, which writes files named inside it"
+    if name == "find" and {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"} & set(args):
+        return "find command deletes or writes the files it finds"
+    return ""
+
+
+def glob_protected(ctx: Ctx, raw: str, base: str) -> str | None:
+    """Why a wildcard path, or a folder on its way, already matches a protected file or a path outside the
+    workspace ("snap*/a.json" reaches snapshots/), or None."""
+    parts = common.canon(os.path.expandvars(raw), base).split("/")
+    for depth in range(2, len(parts) + 1):
+        if not GLOB_CHARS.search(parts[depth - 1]):
+            continue
+        for path in sorted(glob.glob("/".join(parts[:depth]))):
+            rel = ctx.rel(path)
+            why = f"it matches {path}, outside the workspace" if rel is None else bash_protected(ctx, rel)
+            if why:
+                return why
+    return None
+
+
 def bash_protected(ctx: Ctx, rel: str) -> str | None:
-    """Return why ``rel`` must not be written by a shell command, or None."""
+    """Return why ``rel`` must not be written by a shell command, or None. Case is ignored (macOS disks)."""
+    rel = rel.lower()
     top = rel.split("/", 1)[0]
     name = rel.rsplit("/", 1)[-1]
     if name == "index.json":
         return "index.json is generated by scripts/build_index.py"
     if top == "snapshots":
         return "snapshots/ is written only by scripts/snapshot.py"
-    if top in {".claude", ".github", ".git"} or rel in CONTROL_FILES:
-        return f"{top if top in {'.claude', '.github', '.git'} else rel} is a protected control file"
+    if top in CONTROL_DIRS or rel in CONTROL_FILES or name == "claude.md":
+        return f"{top if top in CONTROL_DIRS else rel} is a protected control file"
     if ctx.mode == common.MODE_CLIENT and top == "shared":
         return "shared/ is a read-only copy of the shared brain"
     if ctx.mode == common.MODE_REVIEW and top == "clients":
@@ -458,15 +579,37 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
     except ValueError as exc:
         return Decision(DENY if review else ASK, "G8", f"Shell command could not be parsed safely ({exc}).")
     asks: list[Decision] = []
+    if EVAL_DYNAMIC_RE.search(command):
+        asks.append(
+            Decision(
+                DENY if review else ASK,
+                "G8",
+                "eval runs a command built at run time, so the guard can't read it. Write the command out.",
+            )
+        )
     for seg in segments:
+        if any(KEY_HELPER_RE.search(w) for w in seg.words):
+            return Decision(
+                DENY,
+                "G14",
+                "gtm mcp-headers and gtm sending-server fetch the sending key; only Claude Code runs them, when it "
+                "connects the sending tool.",
+            )
         words = strip_prefix(seg.words)
         name = os.path.basename(words[0]) if words else ""
         args = words[1:]
-        writes = name in WRITE_COMMANDS or (
-            name in {"sed", "perl"} and any(a == "-i" or a.startswith("-i") or a == "--in-place" for a in args)
-        )
+        writes = name in WRITE_COMMANDS or edits_in_place(name, args)
         if name == "git" and args and args[0] in {"rm", "mv", "restore", "clean", "checkout", "apply", "am"}:
             writes = True
+        unnamed = writes_unnamed_files(name, args)
+        if unnamed:
+            asks.append(
+                Decision(
+                    DENY if review else ASK,
+                    "G8",
+                    f"This {unnamed}, so the guard can't check them against protected files. Confirm first.",
+                )
+            )
 
         # Paths: outside the workspace, or protected write targets.
         checks: list[tuple[str, bool]] = [(w, writes) for w in args]
@@ -478,6 +621,19 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             checks = [(a, False) for a in args[:1]]
         for word, is_write in checks:
             for raw in path_candidates(word):
+                if (is_write or name == "cd") and GLOB_CHARS.search(raw):
+                    why = glob_protected(ctx, raw, seg.base)
+                    if why:
+                        return Decision(DENY, "G8", f"Shell command would modify '{raw}': {why}.")
+                    asks.append(
+                        Decision(
+                            DENY if review else ASK,
+                            "G8",
+                            f"Wildcards in '{raw}' decide which files change, so the guard can't check them. "
+                            "Write the path out.",
+                        )
+                    )
+                    continue
                 expanded = os.path.expandvars(raw)
                 if "$" in expanded:
                     if looks_like_path(raw) or is_write:
@@ -530,6 +686,10 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
         cw = list(seg.words)
         while cw and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", cw[0]):
             cw.pop(0)  # leading assignments only; `export A=1` keeps its argument
+        while cw and os.path.basename(cw[0]) in ENV_WRAPPERS:  # `command env`, `sudo -E printenv` (audit H4)
+            cw.pop(0)
+            while cw and (cw[0].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*|\d+", cw[0])):
+                cw.pop(0)
         first_cw = os.path.basename(cw[0]) if cw else ""
         rest_cw = [w for w in cw[1:] if not w.startswith("-") and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w)]
         if (
@@ -590,6 +750,11 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
                     path = common.canon(os.path.expandvars(script), seg.base)
                     if not common.is_within(path, ctx.plugin_root):
                         reason = f"runs a program that isn't one of the platform's scripts ({script})"
+            elif name in {"source", "."}:
+                script = args[0] if args else ""
+                path = common.canon(os.path.expandvars(script), seg.base)
+                if not script or not common.is_within(path, ctx.plugin_root):
+                    reason = f"runs a file's commands in this shell ({name} {script})".replace(" )", ")")
             elif "/" in first and not INTERPRETERS.match(name):
                 path = common.canon(os.path.expandvars(first), seg.base)
                 if ctx.rel(path) is not None:
@@ -608,6 +773,26 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
                     "G8",
                     "Retiring a snapshot takes its numbers out of every test. A lower pull is usually a partial one,"
                     " not a wrong snapshot: confirm with the operator which snapshot is wrong.",
+                )
+            )
+
+        # Inline code that opens a connection, and package managers that fetch and run code (audit M2).
+        inline_code = name.startswith(("python", "node", "ruby", "perl", "deno", "bun", "php")) and any(
+            a in {"-c", "-e", "-r", "--eval", "-p"} for a in args
+        )
+        if inline_code and CODE_NETWORK_HINTS.search(" ".join(args)):
+            return Decision(DENY, "G8", "Inline code that opens a network connection could send data out.")
+        runner = re.sub(r"(?<=pip)[0-9.]+\Z", "", name)  # pip3.12 is pip
+        if runner in PACKAGE_RUNNERS and (
+            not PACKAGE_RUNNERS[runner] or (args[:1] and args[0] in PACKAGE_RUNNERS[runner])
+        ):
+            asks.append(
+                Decision(
+                    DENY if review else ASK,
+                    "G8",
+                    f"{name} {' '.join(args[:1])} downloads or runs a package. Confirm with the operator.".replace(
+                        "  ", " "
+                    ),
                 )
             )
 
@@ -636,6 +821,13 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
                 )
 
         # Skipping the pre-commit check: it validates every entry and is the backstop behind this guard.
+        hook_vars = {w.split("=", 1)[0] for w in seg.words if "=" in w}
+        if any(v.startswith("GIT_CONFIG_") for v in hook_vars) or (name == "git" and hook_vars & {"HUSKY", "SKIP"}):
+            return Decision(
+                DENY,
+                "G8",
+                "GIT_CONFIG_*, HUSKY and SKIP settings can switch the pre-commit check off; commit without them.",
+            )
         if name == "git" and skips_git_hooks(args):
             return Decision(
                 DENY,
@@ -654,12 +846,21 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
                 return Decision(DENY, "G8", "gh is not allowed in review mode; the workflow opens the PR.")
             if args[:1] == ["repo"]:
                 asks.append(Decision(ASK, "G8", "gh repo changes repositories on GitHub. Confirm with the operator."))
+            elif args[:1] == ["gist"] or (
+                args[:1] in (["issue"], ["pr"], ["release"])
+                and bool({"create", "comment", "edit", "upload", "review"} & set(args[1:2]))
+            ):
+                asks.append(
+                    Decision(ASK, "G8", f"gh {' '.join(args[:2])} posts content to GitHub. Confirm with the operator.")
+                )
             elif args[:1] == ["api"] and any(
                 re.fullmatch(r"(?:-X|--method)=?(POST|PUT|PATCH|DELETE)?", a, re.IGNORECASE) for a in args
             ):
                 asks.append(Decision(ASK, "G8", "gh api with a write method. Confirm with the operator."))
 
         # Network tools.
+        if name == "openssl" and args[:1] and args[0] in OPENSSL_NETWORK:
+            return Decision(DENY, "G8", f"openssl {args[0]} opens a network connection to a host not on the allowlist.")
         if name in NETWORK_TOOLS:
             decision = analyze_network(ctx, name, args)
             if decision and decision.kind == DENY:
@@ -757,8 +958,8 @@ def rule_g4_computed(ctx: Ctx) -> Decision | None:
     rel = _write_rel(ctx)
     if rel is None:
         return None
-    name = rel.rsplit("/", 1)[-1]
-    parts = rel.split("/")
+    name = rel.rsplit("/", 1)[-1].lower()
+    parts = rel.lower().split("/")
     hint = "Use scripts/new_entry.py or scripts/snapshot.py; computed files are written only by scripts."
     if name == "index.json":
         return Decision(DENY, "G4", f"index.json is generated. Run scripts/build_index.py instead. {hint}")
@@ -811,14 +1012,15 @@ def rule_g5_control(ctx: Ctx) -> Decision | None:
     rel = _write_rel(ctx)
     if rel is None:
         return None
-    top = rel.split("/", 1)[0]
-    if top in {".claude", ".github"} or rel in CONTROL_FILES:
+    top = rel.split("/", 1)[0].lower()
+    if top in CONTROL_DIRS or rel.lower() in CONTROL_FILES or rel.rsplit("/", 1)[-1].lower() == "claude.md":
         if ctx.mode == common.MODE_REVIEW:
             return Decision(DENY, "G5", f"{rel} is a protected control file and cannot change in review mode.")
         return Decision(
             ASK,
             "G5",
-            f"{rel} controls permissions, MCP servers, the sending tool's read list, ownership or CI for this client. "
+            f"{rel} controls permissions, MCP servers, the sending tool's read list, ownership, the assistant's "
+            "instructions, the pre-commit check or CI for this client. "
             "Confirm the change with the operator.",
         )
     return None
@@ -909,11 +1111,30 @@ def reads_secret_store(command: str, args: list[str]) -> bool:
 
 def rule_g14_secrets(ctx: Ctx) -> Decision | None:
     """The sending key never leaves the MCP server: not printed, not written, not sent anywhere else."""
+    text = "\n".join(strings_in(ctx.tool_input))
+    if len(text.encode("utf-8", "surrogatepass")) > MAX_SCAN_BYTES:
+        return Decision(DENY, "G14", "This input is too large to check for the sending key; split it into parts.")
+    if any(KEY_HELPER_RE.search(t) for t in written_texts(ctx.tool, ctx.tool_input)):
+        return Decision(
+            DENY,
+            "G14",
+            "A file that runs gtm mcp-headers or gtm sending-server could fetch the sending key; only Claude Code runs "
+            "them.",
+        )
     key = os.environ.get(KEY_VAR, "")
-    if len(key) >= 8 and key in json.dumps(ctx.tool_input, ensure_ascii=False):
-        return Decision(DENY, "G14", "This would expose the sending key. It stays in the sending tool's settings.")
+    fingerprint = common.parse_fingerprint(os.environ.get(KEY_FP_VAR))
+    if (len(key) >= common.MIN_KEY_BYTES and key in text) or (fingerprint and common.find_key(text, fingerprint)):
+        return Decision(DENY, "G14", "This would expose the sending key. It stays with the sending tool.")
     if ctx.tool in SHELL_TOOLS:
         command = str(ctx.tool_input.get("command") or "")
+        if KEY_HELPER_RE.search(re.sub(r"[\"'\\]", "", command)) or ENV_CLEAR_RE.search(command):
+            return Decision(
+                DENY,
+                "G14",
+                "gtm mcp-headers and gtm sending-server fetch the sending key; only Claude Code runs them, when it "
+                "connects the sending tool. Commands that name them, set their settings or clear the environment "
+                "with env -i or -u are refused.",
+            )
         if KEY_EXPOSURE_RE.search(command):
             return Decision(
                 DENY,
@@ -928,6 +1149,19 @@ def rule_g14_secrets(ctx: Ctx) -> Decision | None:
                 "GTM_TEST_ settings are for the test suite only; they would fake the clock or running sessions.",
             )
     return None
+
+
+def strings_in(value: Any) -> Iterable[str]:
+    """Every string in a tool input, keys included, as written (not JSON-escaped)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for k, v in value.items():
+            yield str(k)
+            yield from strings_in(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings_in(v)
 
 
 def mcp_target(ctx: Ctx) -> tuple[str, str] | None:
@@ -994,9 +1228,16 @@ def rule_g9_to_g12_mcp(ctx: Ctx) -> Decision | None:
                 f"Key mismatch: GTM_CLIENT is '{env_client or 'unset'}' but this workspace is '{ctx.client_id}'. "
                 f"Restart with `gtm start {ctx.client_id}`.",
             )
-        if not os.environ.get("GTM_SENDING_KEY"):
+        if os.environ.get(KEY_VAR):
             return Decision(
-                DENY, "G9", "GTM_SENDING_KEY is not set for this session. Restart with `gtm start <client-id>`."
+                DENY,
+                "G9",
+                f"{KEY_VAR} is in this session's environment, where any command could print it. Close the session "
+                "and start it again with `gtm start <client-id>`, which keeps the key out.",
+            )
+        if common.parse_fingerprint(os.environ.get(KEY_FP_VAR)) is None:
+            return Decision(
+                DENY, "G9", "This session was not started with `gtm start <client-id>`, which checks the sending key."
             )
         if SENDING_ALWAYS_DENY.search(tool):
             return Decision(
@@ -1098,7 +1339,7 @@ def evaluate(payload: dict[str, Any]) -> tuple[Decision, Ctx | None]:
                 DENY, "G9", "The sending tool needs a client workspace. Start the session with `gtm start <client-id>`."
             ), ctx
         # A key loaded into a session that left its workspace still never gets printed.
-        if os.environ.get(KEY_VAR):
+        if os.environ.get(KEY_VAR) or os.environ.get(KEY_FP_VAR):
             secret = rule_g14_secrets(ctx)
             if secret is not None:
                 return secret, ctx

@@ -523,7 +523,13 @@ def test_mcp_config_and_connect(tmp_path: Path) -> None:
     from gtm.setup import bootstrap
 
     cfg = bootstrap.mcp_config("https://mcp.sender.example:8443/v2/mcp", header="X-Token", scheme="Token")
-    assert cfg["mcpServers"]["sending"]["headers"] == {"X-Token": "Token ${GTM_SENDING_KEY}"}
+    cli = str(bootstrap.GTM_CLI)
+    assert cfg["mcpServers"]["sending"] == {
+        "type": "http",
+        "url": "https://mcp.sender.example:8443/v2/mcp",
+        "headersHelper": f"{cli} mcp-headers X-Token Token",
+    }
+    assert "GTM_SENDING_KEY" not in json.dumps(cfg)
     for url in ("https://mcp.sender.example/mcp#frag", "https://mcp.sender.example/${GTM_SENDING_KEY}", "ftp://x"):
         with pytest.raises(bootstrap.BootstrapError):
             bootstrap.mcp_config(url)
@@ -531,7 +537,8 @@ def test_mcp_config_and_connect(tmp_path: Path) -> None:
         bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/mcp")
     (tmp_path / "client.json").write_text("{}")
     path = bootstrap.connect_sending(tmp_path, "https://mcp.sender.example/mcp", scheme="none")
-    assert json.loads(path.read_text())["mcpServers"]["sending"]["headers"] == {"Authorization": "${GTM_SENDING_KEY}"}
+    sending = json.loads(path.read_text())["mcpServers"]["sending"]
+    assert sending["headersHelper"] == f"{cli} mcp-headers Authorization none"
     assert bootstrap.main(["connect", str(tmp_path), "--url", "http://insecure.example"]) == 2
     other = {"type": "http", "url": "https://other.example/mcp"}
     path.write_text(json.dumps({"mcpServers": {"other": other, "sending": {}}}))
@@ -656,13 +663,9 @@ def test_connect_local_command_keeps_the_key_out_of_config_and_args(tmp_path: Pa
     bridge.chmod(0o755)
     path = bootstrap.connect_sending(ws, str(bridge))
     server = json.loads(path.read_text())["mcpServers"]["sending"]
-    assert server == {
-        "type": "stdio",
-        "command": str(bridge),
-        "args": [],
-        "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}"},
-    }
-    assert "url" not in server and "headers" not in server
+    # Audit H4: the program is started by `gtm sending-server`, which gives it the key; the session never has it.
+    assert server == {"type": "stdio", "command": str(bootstrap.GTM_CLI), "args": ["sending-server", str(bridge)]}
+    assert "url" not in server and "headers" not in server and "env" not in server
     assert bootstrap.main(["connect", str(ws), "--url", str(bridge)]) == 0
 
 
@@ -748,7 +751,7 @@ def test_connect_stores_the_resolved_path(tmp_path: Path) -> None:
     link = tmp_path / "bridge"
     link.symlink_to(real)
     path = bootstrap.connect_sending(ws, str(link))
-    assert json.loads(path.read_text())["mcpServers"]["sending"]["command"] == str(real.resolve())
+    assert json.loads(path.read_text())["mcpServers"]["sending"]["args"] == ["sending-server", str(real.resolve())]
     bad = tmp_path / "bad"
     bad.symlink_to(_executable(tmp_path / "t$x" / "bridge"))  # a safe-looking link to an unsafe path
     with pytest.raises(bootstrap.BootstrapError, match="may hold only"):
@@ -809,3 +812,157 @@ def test_a_key_kept_outside_gtm_keeps_offboarding_open_until_confirmed(home: Pat
     assert offboard.complete(confirmed) and (registry.get(home, "ledgerly") or {})["sending_key_removed_on"]
     later = offboard.offboard_company(home, "ledgerly", key_status="manual", today=TODAY)
     assert later["sending_key"] == "confirmed" and offboard.complete(later)
+
+
+# --------------------------------------------------------------------------- audit H4: upgrading old workspaces
+def _mcp(ws: Path, server: object) -> Path:
+    path = ws / ".mcp.json"
+    path.write_text(json.dumps({"mcpServers": {"other": {"type": "http", "url": "https://o.example"}, "sending": server}}))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("old", "expect"),
+    [
+        (
+            {"type": "http", "url": "https://mcp.sender.example/mcp",
+             "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"}},
+            {"type": "http", "url": "https://mcp.sender.example/mcp", "headersHelper": "{cli} mcp-headers Authorization Bearer"},
+        ),
+        (
+            {"type": "http", "url": "https://mcp.sender.example/mcp", "headers": {"X-Api-Key": "${GTM_SENDING_KEY}"}},
+            {"type": "http", "url": "https://mcp.sender.example/mcp", "headersHelper": "{cli} mcp-headers X-Api-Key none"},
+        ),
+        (
+            {"type": "http", "url": "https://mcp.sender.example/mcp", "headersHelper": "/old/engine/cli/gtm mcp-headers X-T Token"},
+            {"type": "http", "url": "https://mcp.sender.example/mcp", "headersHelper": "{cli} mcp-headers X-T Token"},
+        ),
+        (
+            {"type": "stdio", "command": "{bridge}", "args": [], "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}"}},
+            {"type": "stdio", "command": "{cli}", "args": ["sending-server", "{bridge}"]},
+        ),
+        (
+            {"type": "stdio", "command": "/old/engine/cli/gtm", "args": ["sending-server", "{bridge}"]},
+            {"type": "stdio", "command": "{cli}", "args": ["sending-server", "{bridge}"]},
+        ),
+    ],
+)  # fmt: skip
+def test_upgrade_moves_the_key_out_of_the_session(tmp_path: Path, old: dict[str, Any], expect: dict[str, Any]) -> None:
+    from gtm.setup import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "client.json").write_text("{}")
+    bridge = _executable(tmp_path / "tools" / "bridge")
+
+    def fill(value: dict[str, Any]) -> dict[str, Any]:
+        text = json.dumps(value).replace("{cli}", str(bootstrap.GTM_CLI)).replace("{bridge}", str(bridge))
+        return dict(json.loads(text))
+
+    old, expect = fill(old), fill(expect)
+    path = _mcp(ws, old)
+    assert bootstrap.upgrade_sending(ws) is True
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers["sending"] == expect and servers["other"] == {"type": "http", "url": "https://o.example"}
+    assert bootstrap.upgrade_sending(ws) is False  # a second run changes nothing
+    assert bootstrap.main(["upgrade-mcp", str(ws)]) == 0
+
+
+def test_upgrade_commits_in_a_repo(tmp_path: Path) -> None:
+    from gtm.setup import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "client.json").write_text("{}")
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+    _mcp(ws, {"type": "http", "url": "https://s.example/mcp", "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"}})
+    (ws / "notes.md").write_text("the operator's unfinished work\n")
+    assert bootstrap.upgrade_sending(ws) is True
+    log = subprocess.run(["git", "-C", str(ws), "log", "--format=%s", "--name-only"], capture_output=True, text=True,
+                         check=True)  # fmt: skip
+    assert log.stdout.split() == ["chore:", "the", "sending", "tool", "reads", "its", "key", "outside", "the", "session",
+                                  ".mcp.json"]  # fmt: skip
+    status = subprocess.run(["git", "-C", str(ws), "status", "--porcelain"], capture_output=True, text=True, check=True)
+    assert "?? client.json" in status.stdout and "?? notes.md" in status.stdout  # left for the operator
+
+
+def test_commit_file_commits_nothing_when_the_file_is_unchanged(tmp_path: Path) -> None:
+    from gtm.setup import bootstrap
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.txt").write_text("x")
+    assert bootstrap.commit_file(tmp_path, "a.txt", "add a") is True
+    assert bootstrap.commit_file(tmp_path, "a.txt", "again") is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, '{"mcpServers": {}}', '{"mcpServers": {"sending": "x"}}', '[]', '{"mcpServers": []}'],
+)
+def test_upgrade_leaves_workspaces_without_a_sending_server(tmp_path: Path, content: str | None) -> None:
+    from gtm.setup import bootstrap
+
+    if content is not None:
+        (tmp_path / ".mcp.json").write_text(content)
+    assert bootstrap.upgrade_sending(tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"type": "http", "url": "https://s.example/mcp", "headers": {"X": "k=${GTM_SENDING_KEY}&v=1"}},
+        {"type": "stdio", "command": "/x", "env": {"TOKEN": "${GTM_SENDING_KEY}"}},
+        {"type": "stdio", "command": "/x", "args": ["--port", "1"], "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}"}},
+        {"type": "stdio", "command": "/x", "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}", "LOG": "1"}},
+        {"type": "http", "url": "https://s.example/${GTM_SENDING_KEY}"},
+    ],
+)
+def test_upgrade_refuses_a_key_reference_it_cant_rewrite(tmp_path: Path, server: dict[str, Any]) -> None:
+    from gtm.setup import bootstrap
+
+    path = _mcp(tmp_path, server)
+    before = path.read_text()
+    with pytest.raises(bootstrap.BootstrapError, match="reads GTM_SENDING_KEY from the session in a form"):
+        bootstrap.upgrade_sending(tmp_path)
+    assert path.read_text() == before
+    assert bootstrap.main(["upgrade-mcp", str(tmp_path)]) == 2
+
+
+def test_upgrade_refuses_broken_json(tmp_path: Path) -> None:
+    from gtm.setup import bootstrap
+
+    (tmp_path / ".mcp.json").write_text("{not json")
+    with pytest.raises(bootstrap.BootstrapError, match="not valid JSON"):
+        bootstrap.upgrade_sending(tmp_path)
+
+
+def test_a_custom_sending_server_is_left_alone(tmp_path: Path) -> None:
+    from gtm.setup import bootstrap
+
+    _mcp(tmp_path, {"type": "http", "url": "https://s.example/mcp", "headers": {"X": "static"}})
+    assert bootstrap.upgrade_sending(tmp_path) is False
+
+
+def test_upgrade_refuses_a_local_tool_inside_the_workspace(tmp_path: Path) -> None:
+    from gtm.setup import bootstrap
+
+    inside = _executable(tmp_path / "tools" / "bridge")
+    path = _mcp(tmp_path, {"type": "stdio", "command": str(inside), "env": {"GTM_SENDING_KEY": "${GTM_SENDING_KEY}"}})
+    before = path.read_text()
+    with pytest.raises(bootstrap.BootstrapError, match="where the assistant can edit it"):
+        bootstrap.upgrade_sending(tmp_path)
+    assert path.read_text() == before
+
+
+def test_upgrade_that_cant_commit_says_how_to_finish(tmp_path: Path) -> None:
+    from gtm.setup import bootstrap
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+    _mcp(ws, {"type": "http", "url": "https://s.example/mcp", "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"}})
+    (ws / ".git" / "index.lock").write_text("")  # another git command holds the index
+    with pytest.raises(bootstrap.BootstrapError, match=r"(?s)was updated but not committed.*commit it yourself"):
+        bootstrap.upgrade_sending(ws)
+    assert "headersHelper" in (ws / ".mcp.json").read_text()  # written whole; a rerun is a no-op
+    assert bootstrap.upgrade_sending(ws) is False

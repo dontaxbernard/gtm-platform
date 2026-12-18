@@ -70,7 +70,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 # "<look-alike><letter>". Names are matched on the original text, so separators such as "|" and "$" still
 # count as word boundaries, and the plain letter is matched exactly as before: a look-alike only adds
 # matches. A match with no letter in it ("501" for a name "Sol") is ignored unless the name has no letter.
-# Kept equal to gtm/safety/anonymize.py and hooks/common.py (tests check).
+# Kept equal to gtm/safety/anonymize.py (tests check).
 # shortcut: a hand-picked list, not Unicode's full confusables table; accented letters written as one
 # character ("ȯ"), "vv" for "w" and letters split by dots or dashes are still missed; extend it when a
 # real miss shows up.
@@ -153,6 +153,43 @@ def redact(value: str) -> str:
         local, _, domain = value.partition("@")
         return f"{local[:1]}***@{domain[:1]}***"
     return re.sub(r"\d", "#", value)
+
+
+# ---------------------------------------------------------------------------
+# The sending key is never in the session (audit H4): `gtm start` passes only its fingerprint, its length in
+# bytes and its SHA-256, so the guard and the secret scan can still spot the key in text without holding it.
+# Kept equal to gtm/safety/anonymize.py (tests check).
+# ---------------------------------------------------------------------------
+KEY_FP_VAR = "GTM_SENDING_KEY_FP"
+_FP_RE = re.compile(r"([0-9]{1,4}):([0-9a-f]{64})\Z")
+MIN_KEY_BYTES = 8
+
+
+def key_fingerprint(key: str) -> str:
+    """'<length in bytes>:<sha256 hex>' of a key, as `gtm start` computes it."""
+    data = key.encode("utf-8")
+    return f"{len(data)}:{hashlib.sha256(data).hexdigest()}"
+
+
+def parse_fingerprint(value: str | None) -> tuple[int, str] | None:
+    """(length, digest) of a well-formed fingerprint of a key at least MIN_KEY_BYTES long, else None."""
+    m = _FP_RE.match(value or "")
+    if not m or int(m.group(1)) < MIN_KEY_BYTES:
+        return None
+    return int(m.group(1)), m.group(2)
+
+
+def find_key(text: str, fingerprint: tuple[int, str]) -> str | None:
+    """The key, if `text` contains it: hashes every run of that many bytes and compares it with the digest.
+    shortcut: one hash per byte of text (about 0.3 s per MB); fine for tool inputs and commits, revisit if the
+    scan ever runs over whole repositories."""
+    length, digest = fingerprint
+    data = text.encode("utf-8", "surrogatepass")
+    for start in range(len(data) - length + 1):
+        window = data[start : start + length]
+        if hashlib.sha256(window).hexdigest() == digest:
+            return window.decode("utf-8", "replace")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -266,16 +303,41 @@ def capture_root(client_id: str) -> str:
     return os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "gtm", "pulls", client_id)
 
 
+# Verbs that mark a sending-tool call as one that changes something. Such a tool is never a read, whatever
+# client.json declares: relabeling "start_campaign" as a read would have let it run without a prompt (audit H3).
+# Kept equal to gtm/sending/connector.py (tests check).
+# shortcut: matched on the name's words only; a write tool with a neutral name ("campaign_state") still needs
+# the operator to leave it off the read list; extend the verbs when a real tool shows up with a new one.
+_WRITE_VERB_WORDS = (
+    "activate add approve archive assign attach block cancel change clone connect copy create deactivate delete "
+    "detach disable disconnect duplicate edit enable enroll execute forward import insert launch mark merge modify "
+    "move patch pause post push put reject remove rename reply resume run save schedule send set start stop "
+    "subscribe trigger unarchive unblock unenroll unsubscribe update upload upsert write"
+)
+WRITE_VERBS = frozenset(_WRITE_VERB_WORDS.split())
+# A name that opens with one of these only reads, whatever follows ("get_send_metrics").
+_READ_VERB_WORDS = "count describe download export fetch find get list lookup query read search show stat view"
+READ_VERBS = frozenset(_READ_VERB_WORDS.split())
+
+
+def named_like_write(tool: str) -> bool:
+    """True if a tool's name has a write verb as one of its words ("start_campaign", "sendEmail", "leads.add"),
+    unless it opens with a read verb and joins no second action ("get_reply_stats" reads; "get_or_create_lead"
+    and "fetch_and_send" don't)."""
+    words = [w for w in re.split(r"[^a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", tool).lower()) if w]
+    if words and words[0] in READ_VERBS and not {"and", "or", "then"} & set(words):
+        return False
+    return any(word in WRITE_VERBS for word in words)
+
+
 def sending_read_tools(client: Mapping[str, Any] | None, key: str = "read_tools") -> frozenset[str]:
-    """Exact tool names the workspace declares under `connectors.sending.<key>` (bare or prefixed)."""
+    """Exact tool names the workspace declares under `connectors.sending.<key>` (bare or prefixed), less any
+    named like a write (audit H3)."""
     connectors = (client or {}).get("connectors")
     sending = connectors.get("sending") if isinstance(connectors, Mapping) else None
     tools = sending.get(key) if isinstance(sending, Mapping) else None
-    return frozenset(
-        t[len(SENDING_PREFIX) :] if t.startswith(SENDING_PREFIX) else t
-        for t in as_list(tools)
-        if isinstance(t, str) and t
-    )
+    names = (t.removeprefix(SENDING_PREFIX) for t in as_list(tools) if isinstance(t, str))
+    return frozenset(t for t in names if t and not named_like_write(t))
 
 
 def sending_metrics_tools(client: Mapping[str, Any] | None) -> frozenset[str]:

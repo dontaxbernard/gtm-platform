@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 import yaml
-from hook_helpers import REPO, payload, run_hook
+from hook_helpers import REPO, key_fp, payload, run_hook
 from test_stats import exact_p_beat
 
 from gtm.brain import index as gindex
@@ -387,7 +387,7 @@ def company(home: Path, tmp_path: Path) -> Iterator[tuple[Path, dict[str, str]]]
     ws = workspace(home, "northwind-pay")
     bootstrap.connect_sending(ws, "https://mcp.sending-tool.test/mcp")
     bootstrap.declare_tools(ws, [READ_TOOL], ["campaign_metrics"])
-    yield ws, hook_env(ws, tmp_path / "plugin-data", GTM_CLIENT="northwind-pay", GTM_SENDING_KEY=KEY)
+    yield ws, hook_env(ws, tmp_path / "plugin-data", GTM_CLIENT="northwind-pay", GTM_SENDING_KEY_FP=key_fp(KEY))
 
 
 @pytest.fixture
@@ -462,7 +462,7 @@ def test_06_guard_rules_in_every_mode(
     # The sending tool needs the session `gtm start` opened: the right company and its key.
     read = sending(READ_TOOL)
     assert guard({**env, "GTM_CLIENT": "ledgerly"}, read["tool"], {}, mcp_server=read["mcp_server"]) == ("deny", "G9")
-    no_key = {k: v for k, v in env.items() if k != "GTM_SENDING_KEY"}
+    no_key = {k: v for k, v in env.items() if k != "GTM_SENDING_KEY_FP"}
     assert guard(no_key, read["tool"], {}, mcp_server=read["mcp_server"]) == ("deny", "G9")
 
     _, renv = session
@@ -827,7 +827,7 @@ def test_14_release_bumps_tags_and_the_workspace_shows_the_new_version(home: Pat
 
     # The company workspace moves to the release, and SessionStart shows it.
     ws = workspace(home, "ledgerly")
-    env = hook_env(ws, tmp_path / "plugin-data", GTM_CLIENT="ledgerly", GTM_SENDING_KEY=KEY)
+    env = hook_env(ws, tmp_path / "plugin-data", GTM_CLIENT="ledgerly", GTM_SENDING_KEY_FP=key_fp(KEY))
     assert "Shared brain: v1.0.0 pinned" in session_context(env)
     assert script("bootstrap.py", "sync", ws, "--shared", shared).returncode == 0
     assert (ws / "SHARED_VERSION").read_text().strip() == "1.1.0"
