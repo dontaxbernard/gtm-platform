@@ -91,7 +91,7 @@ When Claude is refused, the message names one of these rules. "Company" means a 
 
 | Rule | What it checks | Company | Review | What to do |
 |---|---|---|---|---|
-| G0 | Bad input to the guard, or an error inside it | deny | deny | Retry. If it repeats, it's a bug: report it. |
+| G0 | Bad input to the guard (including a built-in tool call whose command, path or text field is missing or not text; in every mode), or an error inside it | deny | deny | Retry. If it repeats, it's a bug: report it. If every call of one tool is refused as "Malformed hook input" after a Claude Code update (the tool's input changed shape), go back to the version gtm was tested with (`claude --version`; CI validates with 2.1.332) until gtm is updated. `claude plugin disable gtm@gtm-platform` turns off every check, so never do that in a company workspace. |
 | G1 | A path outside the workspace (reading the plugin's own files is fine) | deny | deny | Work inside the workspace. |
 | G2 | Writes into `shared/`, the workspace's copy of the brain | deny | allowed | Brain changes go through `gtm review`. |
 | G3 | Writes into `clients/`, the company copies | n/a | deny | Copies are read-only evidence. |

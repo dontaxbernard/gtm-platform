@@ -230,8 +230,8 @@ def test_a_tampered_writer_id_is_never_used(plugin_data: Path, monkeypatch: pyte
     monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
     (plugin_data / "audit").mkdir()
     (plugin_data / "audit" / "writer-id").write_text("../../escape")
-    with pytest.raises(ValueError, match="doesn't hold a writer id; delete it"):
-        common.writer_id()
+    assert common.writer_id() != "../../escape"  # replaced with a new id (a new chain), no hand edit needed
+    assert not (plugin_data.parent / "escape").exists()
 
 
 def test_a_held_lock_gives_up_in_seconds(tmp_path: Path, plugin_data: Path, monkeypatch: pytest.MonkeyPatch) -> None:

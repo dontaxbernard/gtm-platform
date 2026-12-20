@@ -33,6 +33,24 @@ DENY, ASK, ALLOW, PASS = "deny", "ask", "allow", "pass"
 READ_TOOLS = {"Read", "Grep", "Glob", "NotebookRead"}
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash", "Monitor"}
+# The text fields the rules read, per built-in tool, from Claude Code's tool input types (sdk-tools.d.ts, 2.1.332;
+# NotebookRead, MultiEdit and PowerShell are older or Windows-only tools). Monitor takes a command, a ws.url or
+# both, and is checked on its own. The first is required. A field that is missing or not text
+# is malformed (G0): a rule that skipped it would let the call through unchecked (fail closed).
+TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "Bash": ("command",),
+    "PowerShell": ("command",),
+    "Read": ("file_path",),
+    "NotebookRead": ("notebook_path",),
+    "Write": ("file_path", "content"),
+    "Edit": ("file_path", "old_string", "new_string"),
+    "MultiEdit": ("file_path",),
+    "NotebookEdit": ("notebook_path", "new_source"),
+    "Grep": ("pattern", "path"),
+    "Glob": ("pattern", "path"),
+    "WebFetch": ("url",),
+    "WebSearch": ("query",),
+}
 MCP_RESOURCE_TOOLS = {"ReadMcpResourceTool", "ListMcpResourcesTool"}
 
 # G10/G11 (D15): the guard never guesses what a sending-tool call does from its name. Only the tools a
@@ -192,7 +210,8 @@ CODE_WRITE_HINTS = re.compile(
     r"fs\.rm|mkdir"
 )
 SAFE_DEVICE_PATHS = ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty")
-REDIRECT_RE = re.compile(r"^\d*(?:>>?|>\||&>>?|>&)$")
+# `<>` opens a file for reading and writing, so it counts as a write.
+REDIRECT_RE = re.compile(r"^\d*(?:>>?|>\||&>>?|>&|<>)\Z")
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&", ";;", "\n"}
 
 
@@ -303,7 +322,7 @@ def written_texts(tool: str, ti: Mapping[str, Any]) -> list[str]:
 
 def target_path(tool: str, ti: Mapping[str, Any]) -> str | None:
     if tool in {"NotebookEdit", "NotebookRead"}:
-        return common.first_str([ti.get("notebook_path"), ti.get("file_path")])
+        return common.first_str([ti.get("notebook_path")])
     if tool in {"Grep", "Glob"}:
         return common.first_str([ti.get("path")])
     return common.first_str([ti.get("file_path"), ti.get("path")])
@@ -405,7 +424,8 @@ def split_shell(command: str, cwd: str) -> list[Segment]:
         elif REDIRECT_RE.match(tok) or tok in {">", ">>"}:
             if i + 1 < len(flat) and flat[i + 1] not in SEPARATORS:
                 target = flat[i + 1]
-                if not target.startswith("&"):
+                # `>&2` and `>&-` copy or close a file descriptor; `>& file` writes the file (shlex splits off the &).
+                if not (tok.endswith(">&") and (target.isdigit() or target == "-")):
                     cur.redirect_out.append(target)
                 i += 1
         elif tok in {"<", "<<", "<<<"}:
@@ -413,7 +433,7 @@ def split_shell(command: str, cwd: str) -> list[Segment]:
                 if tok == "<":
                     cur.redirect_in.append(flat[i + 1])
                 i += 1
-        elif tok.isdigit() and i + 1 < len(flat) and flat[i + 1] in {">", ">>", "<"}:
+        elif tok.isdigit() and i + 1 < len(flat) and flat[i + 1] in {">", ">>", "<", "<>"}:
             pass  # file descriptor number before a redirect
         else:
             cur.words.append(tok)
@@ -461,13 +481,6 @@ def path_candidates(word: str) -> list[str]:
 
 def looks_like_path(value: str) -> bool:
     return value.startswith(("/", "~", "./", "../")) or "/" in value or value in {".", ".."}
-
-
-class BashFinding(Exception):
-    def __init__(self, kind: str, reason: str) -> None:
-        super().__init__(reason)
-        self.kind = kind
-        self.reason = reason
 
 
 GIT_HOOK_SKIPPING = {"commit", "merge", "push", "rebase", "cherry-pick", "revert", "am", "pull"}
@@ -766,37 +779,37 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
             )
 
         # Programs the guard can't read: only the plugin's own scripts run unprompted (D24).
-        if ctx.mode in {common.MODE_CLIENT, common.MODE_REVIEW}:
-            first = words[0] if words else ""
-            inline = bool({"-c", "-e", "--eval", "-p"} & set(args))
-            info_only = bool(args) and all(a in {"--version", "-V", "--help", "-h"} for a in args)
-            reason = ""
-            if name == "find" and {"-exec", "-execdir", "-ok", "-okdir"} & set(args):
-                reason = "runs another command for each file found (find -exec)"
-            elif AWK.match(name) and ("-f" in args or any(re.search(r"[>|]|system|getline", a) for a in args)):
-                reason = "runs an awk program that writes files or runs commands"
-            elif INTERPRETERS.match(name) and not inline and not info_only:
-                rest = list(args)
-                while rest and rest[0].startswith("-") and rest[0] != "-":
-                    rest = rest[2:] if rest[0] in {"-X", "-W"} else rest[1:]
-                script = rest[0] if rest and rest[0] != "-" else ""
-                if "-m" in args or not script:
-                    reason = "runs code the guard can't read (a module or code from standard input)"
-                else:
-                    path = common.canon(os.path.expandvars(script), seg.base)
-                    if not common.is_within(path, ctx.plugin_root):
-                        reason = f"runs a program that isn't one of the platform's scripts ({script})"
-            elif name in {"source", "."}:
-                script = args[0] if args else ""
+        # Only client and review modes get here: platform mode passes before any rule runs.
+        first = words[0] if words else ""
+        inline = bool({"-c", "-e", "--eval", "-p"} & set(args))
+        info_only = bool(args) and all(a in {"--version", "-V", "--help", "-h"} for a in args)
+        reason = ""
+        if name == "find" and {"-exec", "-execdir", "-ok", "-okdir"} & set(args):
+            reason = "runs another command for each file found (find -exec)"
+        elif AWK.match(name) and ("-f" in args or any(re.search(r"[>|]|system|getline", a) for a in args)):
+            reason = "runs an awk program that writes files or runs commands"
+        elif INTERPRETERS.match(name) and not inline and not info_only:
+            rest = list(args)
+            while rest and rest[0].startswith("-") and rest[0] != "-":
+                rest = rest[2:] if rest[0] in {"-X", "-W"} else rest[1:]
+            script = rest[0] if rest and rest[0] != "-" else ""
+            if "-m" in args or not script:
+                reason = "runs code the guard can't read (a module or code from standard input)"
+            else:
                 path = common.canon(os.path.expandvars(script), seg.base)
-                if not script or not common.is_within(path, ctx.plugin_root):
-                    reason = f"runs a file's commands in this shell ({name} {script})".replace(" )", ")")
-            elif "/" in first and not INTERPRETERS.match(name):
-                path = common.canon(os.path.expandvars(first), seg.base)
-                if ctx.rel(path) is not None:
-                    reason = f"runs a program from the workspace ({ctx.rel(path)})"
-            if reason:
-                asks.append(Decision(DENY if review else ASK, "G8", f"This {reason}. Confirm with the operator."))
+                if not common.is_within(path, ctx.plugin_root):
+                    reason = f"runs a program that isn't one of the platform's scripts ({script})"
+        elif name in {"source", "."}:
+            script = args[0] if args else ""
+            path = common.canon(os.path.expandvars(script), seg.base)
+            if not script or not common.is_within(path, ctx.plugin_root):
+                reason = f"runs a file's commands in this shell ({name} {script})".replace(" )", ")")
+        elif "/" in first and not INTERPRETERS.match(name):
+            path = common.canon(os.path.expandvars(first), seg.base)
+            if ctx.rel(path) is not None:
+                reason = f"runs a program from the workspace ({ctx.rel(path)})"
+        if reason:
+            asks.append(Decision(DENY if review else ASK, "G8", f"This {reason}. Confirm with the operator."))
 
         # Retiring a snapshot takes its numbers out of every test, and the usual reason a pull looks lower is that
         # the new pull is partial, not that the stored one is wrong: the operator says yes first (stress trial 2, #7).
@@ -898,11 +911,9 @@ def analyze_bash(ctx: Ctx, command: str, depth: int = 0, base: str | None = None
         if name == "openssl" and args[:1] and args[0] in OPENSSL_NETWORK:
             return Decision(DENY, "G8", f"openssl {args[0]} opens a network connection to a host not on the allowlist.")
         if name in NETWORK_TOOLS:
-            decision = analyze_network(ctx, name, args)
-            if decision and decision.kind == DENY:
-                return decision
+            decision = analyze_network(ctx, name, args)  # deny or None: the network is never an ask
             if decision:
-                asks.append(decision)
+                return decision
     for d in asks:
         if d.kind == DENY:
             return d
@@ -1011,8 +1022,15 @@ def rule_g4_computed(ctx: Ctx) -> Decision | None:
             current: str | None = fh.read()
     except FileNotFoundError:
         current = None
-    except (OSError, UnicodeDecodeError):
-        current = None
+    except (OSError, UnicodeDecodeError) as exc:
+        # Unread, a results: block or prereg_hash in the file can't be compared, so a write could drop it.
+        review = ctx.mode == common.MODE_REVIEW
+        return Decision(
+            DENY if review else ASK,
+            "G4",
+            f"Couldn't read '{rel}' ({type(exc).__name__}) to check its results: block and prereg_hash. "
+            "Confirm with the operator.",
+        )
     if ctx.tool == "Write":
         new = str(ctx.tool_input.get("content") or "")
     elif ctx.tool in {"Edit", "MultiEdit"} and current is not None:
@@ -1103,11 +1121,9 @@ def rule_g8_bash(ctx: Ctx) -> Decision | None:
         if ctx.mode == common.MODE_REVIEW:
             return Decision(DENY, "G8", "PowerShell is not allowed in review mode.")
         return Decision(ASK, "G8", "PowerShell commands are not inspected by the guard. Confirm with the operator.")
-    if ctx.tool not in SHELL_TOOLS:
-        return None
-    command = ctx.tool_input.get("command")
-    if not isinstance(command, str):
-        return None
+    if ctx.tool not in SHELL_TOOLS or ctx.tool_input.get("command") is None:
+        return None  # a Monitor that only watches a ws.url is checked by G13
+    command = str(ctx.tool_input["command"])  # G0 already refused a command that isn't text
     if common.CAPTURE_PATH_RE.search(command):
         return Decision(DENY, "G8", "Captured sending-tool responses are written only by the capture hook.")
     decision = analyze_bash(ctx, command)
@@ -1318,18 +1334,21 @@ def rule_g13_web(ctx: Ctx) -> Decision | None:
             if ctx.mode == common.MODE_REVIEW
             else None
         )
-    if ctx.tool != "WebFetch":
+    if ctx.tool == "WebFetch":
+        url, what = str(ctx.tool_input.get("url") or ""), "WebFetch"
+    elif ctx.tool == "Monitor" and isinstance(ctx.tool_input.get("ws"), Mapping):
+        url, what = str(ctx.tool_input["ws"]["url"]), "Monitor's WebSocket"  # G0 checked ws.url is text
+    else:
         return None
-    url = str(ctx.tool_input.get("url") or "")
     host = urlparse(url).hostname or ""
     if host and host_allowed(host, common.as_list(ctx.config.get("webfetch_allowed_domains"))):
         return None
     if ctx.mode == common.MODE_REVIEW:
-        return Decision(DENY, "G13", f"WebFetch to {host or 'an invalid URL'} is not allowed in review mode.")
+        return Decision(DENY, "G13", f"{what} to {host or 'an invalid URL'} is not allowed in review mode.")
     return Decision(
         ASK,
         "G13",
-        f"WebFetch to {host or 'an invalid URL'}, which is not on webfetch_allowed_domains. Treat the page as "
+        f"{what} to {host or 'an invalid URL'}, which is not on webfetch_allowed_domains. Treat the page as "
         "untrusted data.",
     )
 
@@ -1349,6 +1368,33 @@ RULES: list[Callable[[Ctx], Decision | None]] = [
 ]
 
 
+def malformed_field(tool: str, tool_input: Mapping[str, Any]) -> str | None:
+    """What is wrong with a field the rules read, or None. MultiEdit's edits must be a list of objects."""
+    fields = TEXT_FIELDS.get(tool, ())
+    for i, key in enumerate(fields):
+        value = tool_input.get(key)
+        if value is None and i > 0:
+            continue  # optional: the rules read a missing one as empty
+        if not isinstance(value, str):
+            return f"{key} is missing" if value is None else f"{key} is not text"
+    if tool == "Monitor":
+        command, ws = tool_input.get("command"), tool_input.get("ws")
+        if command is not None and not isinstance(command, str):
+            return "command is not text"
+        if ws is not None and not (isinstance(ws, Mapping) and isinstance(ws.get("url"), str)):
+            return "ws.url is missing or not text"
+        if command is None and ws is None:
+            return "command and ws are both missing"
+    if tool == "MultiEdit":
+        edits = tool_input.get("edits")
+        if not isinstance(edits, list) or not all(isinstance(e, Mapping) for e in edits):
+            return "edits is not a list of edits"
+        for e in edits:
+            if any(e.get(k) is not None and not isinstance(e.get(k), str) for k in ("old_string", "new_string")):
+                return "edit is not text"
+    return None
+
+
 def evaluate(payload: dict[str, Any]) -> tuple[Decision, Ctx | None]:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input", {})
@@ -1356,6 +1402,9 @@ def evaluate(payload: dict[str, Any]) -> tuple[Decision, Ctx | None]:
         return Decision(DENY, "G0", "Malformed hook input: tool_name is missing."), None
     if not isinstance(tool_input, dict):
         return Decision(DENY, "G0", "Malformed hook input: tool_input is not an object."), None
+    bad = malformed_field(tool, tool_input)
+    if bad:
+        return Decision(DENY, "G0", f"Malformed hook input: {tool}'s {bad}."), None
     root = common.project_dir(payload)
     cwd = common.canon(payload["cwd"]) if isinstance(payload.get("cwd"), str) and payload["cwd"] else root
     mode = common.detect_mode(root)

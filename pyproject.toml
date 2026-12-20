@@ -17,8 +17,10 @@ pythonpath = [".", "hooks"]
 addopts = "-q --strict-markers"
 
 [tool.coverage.run]
-source = ["gtm"]
+source = ["gtm", "hooks"]
 branch = true
+# Many hook tests run a hook as a real subprocess: measure those runs too.
+patch = ["subprocess"]
 
 [tool.coverage.report]
 show_missing = true

@@ -116,6 +116,12 @@ def hook_env(project: Path, data: Path, **extra: str) -> dict[str, str]:
     return env
 
 
+def unmeasured(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` without coverage's subprocess settings, so a timing test times the hook, not coverage starting up
+    inside it (pyproject's patch = ["subprocess"] measures every other hook run)."""
+    return {k: v for k, v in env.items() if not k.startswith("COVERAGE_")}
+
+
 def run_hook(
     script: str, payload: Any, env: Mapping[str, str]
 ) -> tuple[dict[str, Any], subprocess.CompletedProcess[str]]:

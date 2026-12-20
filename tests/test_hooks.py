@@ -36,6 +36,7 @@ from hook_helpers import (
     payload,
     reindex,
     run_hook,
+    unmeasured,
 )
 
 from gtm.core import config as gconfig
@@ -961,14 +962,14 @@ def test_audit_webhook_launch_failure_is_silent(
 
 def test_audit_webhook_is_detached(client_repo: Path, plugin_data: Path) -> None:
     # An unroutable webhook must not slow the hook down (1 s timeout runs in a detached process).
-    env = hook_env(client_repo, plugin_data, GTM_AUDIT_WEBHOOK="https://10.255.255.1/hook")
+    env = unmeasured(hook_env(client_repo, plugin_data, GTM_AUDIT_WEBHOOK="https://10.255.255.1/hook"))
     start = time.perf_counter()
     run_hook("guard.py", payload("Read", {"file_path": "client.json"}, client_repo), env)
     assert time.perf_counter() - start < 0.9
 
 
 def test_guard_latency_under_200ms(client_repo: Path, plugin_data: Path) -> None:
-    env = hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY_FP=TEST_KEY_FP)
+    env = unmeasured(hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY_FP=TEST_KEY_FP))
     cmd = payload("Bash", {"command": "cd decisions && grep -r hypothesis . | head -5"}, client_repo)
     timings = []
     for _ in range(7):

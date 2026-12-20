@@ -50,7 +50,7 @@ The company's sending tool does the sending. The engine checks lists before uplo
 | Pilot lead list | 24 contacts found; 20 kept after an email-verification service (83%); 13 of the 20 have a recent federal award to cite | Real (list building only; nothing sent) |
 | Rehearsal (29 Nov 2026) | 50 A/B tests on 5 made-up companies, about 245,000 pretend sends over 26 simulated weeks. Of 35 tests with a real difference built in, 34 reached a result and none picked the wrong version (one was stopped early by a guardrail). Of 15 tests with no real difference, 2 wrongly named a winner. Peeks at unfinished tests: 49 of 49 refused. | **Simulated** |
 | False-win rate when there is no real difference | 10.6% across 3,000 simulated tests, slightly above the 10% it is designed for; 5.2% at the high-confidence level | **Simulated** |
-| Automated tests | 1,787 test cases (pytest count) on Python 3.11, 3.12 and 3.13 on every pull request; 100% line and branch coverage of the `gtm/` package | Real (test suite) |
+| Automated tests | 2,356 test cases (pytest count) on Python 3.11, 3.12 and 3.13 on every pull request; 100% line and branch coverage of the `gtm/` package and of `hooks/` (the safety guard and the other Claude Code hooks, including hook runs started as separate processes) | Real (test suite) |
 
 The simulated rows come from a simulator built for this project: they show the statistics behave as designed on data that follows the simulator's assumptions, not that the engine works on real email. The simulator and its report are build tooling kept outside this repository. Real reply rates and meetings will be added here only after the pilot sends, read from the sending tool's own report.
 
@@ -69,6 +69,7 @@ The simulated rows come from a simulator built for this project: they show the s
 - **One operator.** Built for one GTM engineer at one company at a time. No CRM connector yet: pipeline and revenue fields exist in the schema but are unfilled, so results stop at replies and meetings.
 - **The quality gate catches changes, not mistakes.** `scripts/quality_gate.py` checks fixed stats-engine answers, required document sections and Real/Simulated labels by exact match. It checks the Friday digest's verdicts (promote, hold, reject and why) but not a whole digest report, and not lessons, lead reports or email copy yet; it does not use AI to grade anything. It also fails a document with a link or quoted repository path that points at nothing. See [docs/ENTERPRISE_RULES.md](docs/ENTERPRISE_RULES.md).
 - **Pull request checks are advisory until the owner makes them required,** and GitHub doesn't enforce required checks on a private repository on its Free plan. The **branch rules** check reads `main`'s live rules and fails when a required check is missing, so that gap shows as a red check; it runs on pull requests and pushes to `main`, not on a schedule, so a settings change shows at the next pull request. The pull request description check proves the evidence exists (links, test files, listed shortcuts), not that it is good.
+- **100% coverage means every line of `gtm/` and `hooks/` ran in a test, not that every unsafe call is refused.** The guard's tests check refusals rule by rule, but nothing yet checks that weakening any one refusal makes a test fail (a mutation test), and the shell-command parser is tested on written examples, not generated ones. Outside the gate: `cli/gtm` (a bash script, run by `tests/test_cli.py`; the Python it starts is in `gtm/`) and `skills/shared-brain/query.py` (run by `tests/test_skills.py`, 96% on 19 Dec). The file-permission checks in the hook tests assume macOS or Linux.
 - **The commit hook and reviewer agent are early warnings, not gates.** The hook (off until the owner turns it on) runs only the standards tests, with no coverage check, no tests for the changed code and no security scan, so it can't catch an untested edge case; it is a bash script, so the coverage gate doesn't measure it, and it lints the whole staged copy, so a problem already on `main` blocks commits until fixed or the hook is turned off. The reviewer agent uses the same AI model as the author and has not been tested on a known-bad change. CI runs everything.
 - **Hand-entered numbers stay low-confidence** until a second person verifies them, which a solo operator can't do.
 
@@ -117,7 +118,7 @@ Python 3.11+.
 ```
 python -m venv .venv && . .venv/bin/activate
 pip install --require-hashes --no-deps -r requirements.txt
-ruff check . && mypy gtm && pytest --cov=gtm
+ruff check . && mypy gtm && pytest --cov=gtm --cov=hooks --cov-fail-under=100
 HYPOTHESIS_PROFILE=deep pytest tests/test_prop_*.py   # slower, much wider bug hunt
 claude plugin validate .
 ```

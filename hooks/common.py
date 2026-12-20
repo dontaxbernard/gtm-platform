@@ -24,7 +24,7 @@ import secrets
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 MODE_CLIENT = "client"
@@ -376,25 +376,63 @@ def load_config(root: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # client_ref
 # ---------------------------------------------------------------------------
+def _read_kept(path: str) -> str | None:
+    """A kept file's text, stripped; None if missing, "" if it can't be decoded (damaged)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except FileNotFoundError:
+        return None
+    except UnicodeDecodeError:
+        return ""
+
+
+def kept_value(path: str, make: Callable[[], str], valid: Callable[[str], bool]) -> str:
+    """A small value made once and kept in `path` (the anonymizing salt, the audit writer id).
+
+    The file appears whole or not at all: the value is written aside, then linked into place, so a crash never
+    leaves it half-written. A missing file is created (the first of two hooks wins and both use its value). An
+    empty, undecodable or invalid file, left by an older version's crash or by a hand edit, is replaced, never
+    used and never a reason to stop (no hand edit needed). Anything else that stops the write raises OSError.
+    """
+    found = _read_kept(path)
+    if found is not None and valid(found):
+        return found
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(make())
+        if found is None:
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                pass  # another hook got there first: use its value
+            except OSError:  # a disk without hard links (FAT, some network mounts)
+                if _read_kept(path) is None:
+                    os.replace(tmp, path)
+        else:
+            current = _read_kept(path)
+            if current is None or not valid(current):  # read again: another hook may have replaced it already
+                # shortcut: two hooks replacing a damaged file in the same instant can each use their own value for
+                # that one call; the file keeps one of them. Revisit if a value used once must never differ.
+                os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+    found = _read_kept(path)
+    if found is None or not valid(found):
+        raise OSError(f"{path} couldn't be written")
+    return found
+
+
 def _local_salt() -> str:
     """Per-install salt for operator machines, which never hold GTM_REF_SALT (spec §3.6).
 
     Local refs key hook state and audit lines only; they never reach the shared brain.
     """
-    path = os.path.join(plugin_data(), "ref-salt")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            salt = fh.read().strip()
-            if salt:
-                return salt
-    except OSError:
-        pass
-    salt = secrets.token_hex(32)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(salt)
-    return salt
+    return kept_value(os.path.join(plugin_data(), "ref-salt"), lambda: secrets.token_hex(32), bool)
 
 
 def client_ref(client_id: str | None) -> str:
@@ -454,26 +492,13 @@ def client_root(payload: Mapping[str, Any] | None = None) -> str | None:
 
 
 def writer_id() -> str:
-    """This install's chain name (`w-` and 8 hex characters), made once and kept in the plugin's data. The file
-    appears whole or not at all (written aside, then linked into place), so a crash or a second hook never sees
-    it half-written."""
-    path = os.path.join(plugin_data(), "audit", "writer-id")
-    if not os.path.exists(path):
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("w-" + secrets.token_hex(4))
-        try:
-            with contextlib.suppress(FileExistsError):  # two hooks at once: the first one's id wins
-                os.link(tmp, path)
-        finally:
-            os.unlink(tmp)
-    with open(path, encoding="utf-8") as fh:
-        found = fh.read().strip()
-    if not re.fullmatch(r"w-[0-9a-f]{8}", found):  # never used as a folder name unless it is one
-        raise ValueError(f"{path} doesn't hold a writer id; delete it and gtm makes a new one")
-    return found
+    """This install's chain name (`w-` and 8 hex characters), made once and kept in the plugin's data. Never used as
+    a folder name unless it is one: a damaged or edited file is replaced with a new id (a new chain)."""
+    return kept_value(
+        os.path.join(plugin_data(), "audit", "writer-id"),
+        lambda: "w-" + secrets.token_hex(4),
+        lambda value: re.fullmatch(r"w-[0-9a-f]{8}", value) is not None,
+    )
 
 
 def _tail(path: str) -> list[bytes]:
