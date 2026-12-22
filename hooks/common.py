@@ -577,6 +577,7 @@ def company_audit(root: str, line: Mapping[str, Any]) -> None:
             except BlockingIOError:
                 if time.monotonic() > deadline:
                     raise TimeoutError("another gtm hook held the audit log for 3 s") from None
+                # nosemgrep: python.lang.best-practice.arbitrary-sleep
                 time.sleep(0.02)
         months = sorted(n for n in os.listdir(directory) if _MONTH_RE.match(n))
         prev, seq, damaged = _next(directory, months)
