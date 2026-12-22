@@ -84,7 +84,7 @@ def _run(cmd: list[str], stdin: str | None = None) -> subprocess.CompletedProces
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
         return subprocess.run(cmd, input=stdin, capture_output=True, text=True, check=False)
     except FileNotFoundError:  # a Linux computer without cron: nothing is scheduled, and nothing can be
-        return subprocess.CompletedProcess(["not found"], 127, "", f"{cmd[0]} is not installed (on Linux, install cron)")
+        return subprocess.CompletedProcess(["missing"], 127, "", f"{cmd[0]} is not installed (on Linux, install cron)")
 
 
 def _crontab_without_ours() -> list[str]:
