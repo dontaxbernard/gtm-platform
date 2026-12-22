@@ -196,12 +196,13 @@ def test_suppressed_addresses_and_domains_are_invalid_and_never_looked_up() -> N
 
 
 def test_more_than_three_at_one_company_is_risky_but_free_mail_is_not() -> None:
-    cells = [f"p{i}@acme.example" for i in range(5)] + [f"p{i}@gmail.com" for i in range(5)] + ["info@acme.example"]
+    cells = [f"p{i}@acme.example" for i in range(4)] + [f"p{i}@gmail.com" for i in range(5)] + ["info@acme.example"]
     rows = list(leads.classify(enumerate(cells, start=2), None))
     crowded = leads.CROWDED.format(leads.MAX_PER_DOMAIN, 2)
-    assert [r.reason for r in rows[:5]] == ["", "", "", crowded, crowded]
-    assert all(r.status == "valid" for r in rows[5:10])
-    assert (rows[10].status, rows[10].reason) == ("risky", leads.ROLE)  # a role address keeps its own reason
+    assert [r.reason for r in rows[:4]] == ["", "", "", crowded]
+    assert all(r.status == "valid" for r in rows[4:9])
+    # Below the hard limit, a role address keeps its own reason (past it, the limit wins: see below).
+    assert (rows[9].status, rows[9].reason) == ("risky", leads.ROLE)
 
 
 def test_a_dead_domain_outranks_crowding() -> None:
@@ -535,3 +536,111 @@ def test_any_csv_round_trips_its_email_column(
     ]
     assert name == "Email"
     assert list(got) == want
+
+
+# --- the per-company hard limit and the list's age ----------------------------------------------
+
+TODAY = leads.date(2026, 12, 5)
+
+
+def test_past_the_hard_limit_at_one_company_rows_are_invalid_and_the_check_exits_1(tmp_path: Path) -> None:
+    cells = [f"p{i}@acme.example" for i in range(7)] + [f"p{i}@gmail.com" for i in range(7)]
+    rows = list(leads.classify(enumerate(cells, start=2), None))
+    crowded = leads.CROWDED.format(leads.MAX_PER_DOMAIN, 2)
+    over = leads.OVER_LIMIT.format(leads.HARD_PER_DOMAIN, 2)
+    assert [(r.status, r.reason) for r in rows[3:7]] == [("risky", crowded)] * 2 + [("invalid", over)] * 2
+    assert all(r.status == "valid" for r in rows[7:])  # free mail is never one company
+    path = write_csv(tmp_path / "l.csv", [["Email"], *([c] for c in cells)])
+    assert leads.main([str(path), "--offline", "--verified-on", "2026-12-01"], today=TODAY) == 1
+    six = write_csv(tmp_path / "six.csv", [["Email"], *([c] for c in cells[:5])])
+    assert leads.main([str(six), "--offline", "--verified-on", "2026-12-01"], today=TODAY) == 0
+
+
+def test_the_hard_limit_is_named_in_the_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], *([f"p{i}@acme.example"] for i in range(6))])
+    leads.main([str(path), "--offline"], today=TODAY)
+    text = capsys.readouterr().out
+    assert "1 more than 5 at one company (hard limit)" in text and "2 more than 3 at one company" in text
+    assert "take them out of this list" in text and "@" not in text
+
+
+@pytest.mark.parametrize(
+    ("verified", "age", "days"),
+    [("2026-12-05", "fresh", 0), ("2026-09-06", "fresh", 90), ("2026-09-05", "old", 91),
+     ("2026-06-08", "old", 180), ("2026-06-07", "too old", 181)],
+)  # fmt: skip
+def test_list_age_boundaries(tmp_path: Path, verified: str, age: str, days: int) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
+    report = leads.check(path, verified_on=leads.date.fromisoformat(verified), today=TODAY)
+    assert (report.list_age, report.list_age_days) == (age, days)
+    assert leads.blocking(report) is (age == "too old")
+
+
+def test_list_age_comes_from_the_file_name_when_not_given(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "pilot-leads-verified-2026-11-30.csv", [["Email"], ["ana@good.example"]])
+    assert leads.list_age(path, None, TODAY) == ("fresh", 5, "the file name")
+    # --verified-on wins over the name.
+    assert leads.list_age(path, leads.date(2026, 1, 1), TODAY) == ("too old", 338, "--verified-on")
+    assert leads.list_age(tmp_path / "leads.csv", None, TODAY) == ("unknown", None, "none")
+    assert leads.list_age(tmp_path / "v12026-11-301.csv", None, TODAY) == ("unknown", None, "none")  # digits run on
+
+
+@pytest.mark.parametrize(
+    ("name", "verified", "message"),
+    [("l.csv", "2026-12-06", "in the future"), ("l-2027-01-01.csv", None, "in the future"),
+     ("l-2026-13-40.csv", None, "not a real date")],
+)  # fmt: skip
+def test_bad_list_dates_are_refused(tmp_path: Path, name: str, verified: str | None, message: str) -> None:
+    path = write_csv(tmp_path / name, [["Email"], ["ana@good.example"]])
+    with pytest.raises(leads.LeadsError, match=message):
+        leads.check(path, verified_on=leads.date.fromisoformat(verified) if verified else None, today=TODAY)
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "says"),
+    [(["--verified-on", "2026-11-01"], 0, "List age: 34 days since it was verified."),
+     (["--verified-on", "2026-08-01"], 0, "older than 90. Verify the addresses again"),
+     (["--verified-on", "2026-05-01"], 1, "too old to send"),
+     ([], 0, "List age: unknown. Pass --verified-on")],
+)  # fmt: skip
+def test_main_reports_the_list_age(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], args: list[str], code: int, says: str
+) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
+    assert leads.main([str(path), "--offline", *args], today=TODAY) == code
+    text = capsys.readouterr().out
+    assert says in text and "taken from the file name" not in text
+
+
+def test_a_date_from_the_file_name_is_named_as_such(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_csv(tmp_path / "leads-2026-01-01-to-2026-11-30.csv", [["Email"], ["ana@good.example"]])
+    assert leads.main([str(path), "--offline"], today=TODAY) == 1  # the first date in the name: January 1
+    assert "(date taken from the file name; pass --verified-on" in capsys.readouterr().out
+    assert leads.main([str(path), "--offline", "--verified-on", "2026-11-30"], today=TODAY) == 0
+
+
+@pytest.mark.parametrize(
+    ("local", "lookup"),
+    [("info", "ok"), ("p", "no_mx"), ("p", "unknown")],
+)
+def test_the_hard_limit_outranks_every_risky_reason(local: str, lookup: str) -> None:
+    cells = [f"p{i}@acme.example" for i in range(5)] + [f"{local}@acme.example"]
+    rows = list(leads.classify(enumerate(cells, start=2), lambda d, i: lookup))
+    assert (rows[5].status, rows[5].reason) == ("invalid", leads.OVER_LIMIT.format(leads.HARD_PER_DOMAIN, 2))
+
+
+def test_main_refuses_a_future_or_malformed_date(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
+    assert leads.main([str(path), "--offline", "--verified-on", "2027-01-01"], today=TODAY) == 2
+    assert "in the future" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        leads.main([str(path), "--offline", "--verified-on", "12/01/2026"], today=TODAY)
+    assert exc.value.code == 2
+    assert "invalid fromisoformat value" in capsys.readouterr().err
+
+
+def test_json_report_carries_the_list_age(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_csv(tmp_path / "l.csv", [["Email"], ["ana@good.example"]])
+    leads.main([str(path), "--offline", "--json", "--verified-on", "2026-11-05"], today=TODAY)
+    out = json.loads(capsys.readouterr().out)
+    assert (out["list_age"], out["list_age_days"]) == ("fresh", 30)

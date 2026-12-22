@@ -172,7 +172,7 @@ def compute_results(
             raise ProvenanceError(f"the re-check's later pull '{late}' not found")
         for arm_id, ref in (decision.get("arm_map") or {}).items():
             later = arm_counts(snapshots[late][1], str(ref["arm_ref"]))
-            counts[arm_id] = {**counts[arm_id], **{k: later.get(k, 0) for k in LATE_COUNTS}}
+            counts[arm_id] = with_late_counts(counts[arm_id], later)
     plan = decision.get("prereg") or {}
     results = stats.analyze(
         counts,
@@ -197,6 +197,18 @@ def compute_results(
                 " guardrail can't raise the lift's confidence"
             )
     return results, counts, provenance
+
+
+def with_late_counts(counts: Mapping[str, Any], later: Mapping[str, Any]) -> dict[str, Any]:
+    """`counts` with the late counts taken from a later pull. A count the first pull measured and the later one
+    lacks is refused: dropping it would clear a guardrail on watch, and filling in 0 would invent a number."""
+    lost = [k for k in LATE_COUNTS if k in counts and k not in later]
+    if lost:
+        raise ProvenanceError(
+            f"the re-check's later pull has no {', '.join(lost)} count, which the first pull had, so the re-check can't"
+            " judge it; pull the campaign again with the same adapter"
+        )
+    return {**counts, **{k: later[k] for k in LATE_COUNTS if k in later}}
 
 
 def _at_target(reached: Mapping[str, Any], need: int) -> dict[str, int]:

@@ -82,7 +82,9 @@ It finds the email column on its own (or name it with `--column "Work Email"`), 
 
 **Do-not-contact lists.** Add `--suppress dnc.csv` (repeatable) to mark as invalid every row on a do-not-contact list: people who unsubscribed or bounced (export them from the sending tool), existing customers, or a list you already uploaded. The file needs a header row; its email column is found the same way as the lead list's (a header such as `Email`). Each entry is an address, or `@company.com` to block that company and its subdomains (`@acme.example` also blocks `eu.acme.example`). Matching ignores upper and lower case and any `+tag` (`jo+news@acme.example` matches `jo@acme.example`), but not Gmail's dots. For each list it prints, on the error stream, which column it read and how many entries: check that it is the column you meant (an export with a "Sender Email" column before the contact's may need that column removed or renamed). A list with no entries, a cell with no `@`, or a cell holding a display name (`Jane <jane@acme.example>`), `mailto:` or several addresses stops the check and names the file (and row) (for a company, write `@company.com`), so a typo can't quietly let someone through. The check still blocks nothing: delete the flagged rows yourself before upload. When any are found the command exits with code 1, so a script that uploads only on success stops.
 
-**One company at a time.** More than 3 cold emails to one company's mail server in a campaign looks like a blast to its spam filter. From the fourth contact at the same domain in the file, rows are marked risky; move them to a later send. It counts within this file only, and `eu.acme.com` separately from `acme.com`. Common personal mail domains (Gmail, Outlook, Yahoo, iCloud, GMX, web.de and similar) are never counted as one company.
+**One company at a time.** More than 3 cold emails to one company's mail server in a campaign looks like a blast to its spam filter. From the fourth contact at the same domain in the file, rows are marked risky; move them to a later send. From the sixth, rows are invalid (the hard limit): take them out of this list, and the command exits with code 1. It counts within this file only, and `eu.acme.com` separately from `acme.com`. Common personal mail domains (Gmail, Outlook, Yahoo, iCloud, GMX, web.de and similar) are never counted as one company.
+
+**How old the list is.** Addresses go bad as people change jobs. Add `--verified-on 2026-11-30` with the date the list was pulled or last verified; without it, a date in the file name (`pilot-leads-verified-2026-11-30.csv`) is used, and with neither the report says the age is unknown. Up to 90 days is fine. Over 90 days, verify the addresses again before upload. Over 180 days the list is too old to send and the command exits with code 1. A date in the future, or one that isn't a real date, stops the check.
 
 What it can't tell you: whether a mailbox really exists, or whether a domain accepts mail for any name. "Valid" means no problem was found, not that the person is there. For a bought or very old list, run a mailbox check before you send as well.
 
@@ -97,6 +99,16 @@ Ask "pull the numbers for <campaign>". Behind the scenes:
 2. A hook saves the tool's response exactly as it came back, outside every repository, in `~/.config/gtm/pulls/<company>/`, and tells Claude the pull id.
 3. `sending_import.py metrics --pull <id>` maps that response through the company's adapter (`connectors/sending.json`) into a sealed snapshot of counts per arm: contacted, delivered, replies, positive replies, meetings, bounces, spam complaints and unsubscribes.
 4. The capture is deleted once imported.
+
+A count the tool doesn't report (the pilot's report has no spam complaints) is not read as zero: the snapshot lists it under `not_measured`, the result says `guardrails_not_measured`, and its rate shows as empty, not 0%. Import warns about it every time. Watch that rate in the sending tool. A win whose winning arm has a guardrail not measured is capped at low confidence, so it can't be promoted to a lesson until the count is measured.
+
+**Counting spam complaints yourself.** Some mailbox providers send a complaint report each time someone presses "report spam" (an ARF report). They go to the address registered with that provider's feedback loop, which is usually the sending tool's, so you only have them if you registered your own address or the tool forwards them. Save them as `.eml` files and run:
+
+```
+python3 scripts/complaints.py reports/*.eml
+```
+
+It prints how many complaints arrived, by type and by day, and which providers sent them; nothing is saved and no address is printed. The same report saved twice counts once. A file that isn't a complaint report stops the count and is named. Gmail sends no such reports, so complaints from Gmail users are not in this count. Compare it with what the campaign delivered over the same days; the guardrail limit is 0.1%. The count is not split by test arm and does not feed the guardrail: the engine only judges counts that come in through a pull.
 
 When an import fails:
 - **"arms … were in … but not in this pull"** or **"this pull is partial"**: the tool returned fewer arms, or a smaller `contacted` count, than last time. That usually means a date filter or a missing page. Capture every page, without a date range, and import them together (one `--pull` per page).
