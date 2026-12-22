@@ -53,7 +53,7 @@ def env(tmp_path: Path) -> dict[str, str]:
                        ("secret-tool", "#!/bin/bash\n")):
         (stubs / name).write_text(text)
         (stubs / name).chmod(0o755)
-    for name in ("python3.12", "python3.11", "python3"):
+    for name in ("python3.12", "python3.11", "python3.14", "python3.15", "python3"):
         shutil.copy(stubs / "python3.13", stubs / name)
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / ".gitconfig").write_text("[user]\n\tname = Jane\n\temail = jane@example.com\n")
@@ -130,10 +130,14 @@ def test_install_then_update_keeps_data_and_the_old_version(package: Path, env: 
     assert not [p.name for p in dest(env).parent.glob(".gtm-platform.*")]
 
 
+@pytest.mark.parametrize("newer", ["python3.13", "python3.14", "python3.15"])
 def test_an_old_python3_beside_a_newer_one_does_not_stop_the_install(package: Path, env: dict[str, str],
-                                                                     tmp_path: Path) -> None:
-    old = tmp_path / "stubs" / "python3"
-    old.write_text('#!/bin/bash\n[[ "$1" == -V ]] && echo "Python 3.9.6"\nexit 1\n')
+                                                                     tmp_path: Path, newer: str) -> None:
+    """A Mac as it was found on 22 Dec 2026: Apple's python3 3.9.6 first, and only python3.15 from python.org."""
+    for name in ("python3.11", "python3.12", "python3.13", "python3.14", "python3.15", "python3"):
+        if name != newer:
+            old = tmp_path / "stubs" / name
+            old.write_text('#!/bin/bash\n[[ "$1" == -V ]] && echo "Python 3.9.6"\nexit 1\n')
     proc = install(package, env)
     assert proc.returncode == 0, proc.stderr
     assert (Path(env["HOME"]) / ".local" / "bin" / "gtm").is_symlink() and "done: gtm " in proc.stdout

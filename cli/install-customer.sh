@@ -39,7 +39,9 @@ git --version >/dev/null 2>&1 || die "git is missing. On a Mac run: xcode-select
 [[ "$(uname -s)" != Linux ]] || command -v secret-tool >/dev/null \
   || die "secret-tool, which keeps your API key safe, is missing. Install it (Debian or Ubuntu: libsecret-tools) and run this again"
 python=""
-for name in python3.13 python3.12 python3.11 python3; do  # the versions CI tests come first
+# The versions CI tests come first. A Mac has Apple's old python3 first on its PATH, so newer ones are asked for by name.
+# shortcut: names up to python3.15, add the next one when it is released.
+for name in python3.13 python3.12 python3.11 python3.14 python3.15 python3; do
   if command -v "$name" >/dev/null && "$name" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
     python="$name"; break
   fi
