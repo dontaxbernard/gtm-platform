@@ -12,7 +12,7 @@ Once per computer (details in [GETTING_STARTED.md](GETTING_STARTED.md)):
 3. In Claude Code, run `/plugin marketplace add <path to gtm-platform>`, then `/plugin install gtm@gtm-platform`.
 4. Run `gtm setup` once to create your home and shared brain.
 
-To update the platform later: `git pull` in `gtm-platform`, then update the `gtm` plugin from Claude Code's `/plugin` menu. `gtm version` prints the version you have. If a workspace needs a newer plugin than you have, `gtm start` says so.
+If the engine was installed for you from a package, follow [CUSTOMER_GUIDE.md](CUSTOMER_GUIDE.md) to install and update instead. With your own clone, update with `git pull` in `gtm-platform`, then update the `gtm` plugin from Claude Code's `/plugin` menu. `gtm version` prints the version you have. If a workspace needs a newer plugin than you have, `gtm start` says so.
 
 Check it's working: open Claude Code in a company workspace with `gtm start <company-id>`. The first message should show the company, its open experiments and the lessons that apply. Type `/` and you should see the eight `/gtm:` skills.
 

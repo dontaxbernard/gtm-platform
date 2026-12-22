@@ -453,7 +453,7 @@ def test_key_watch_is_registered_after_every_tool_that_returns_text() -> None:
     from hook_helpers import REPO
 
     groups = json.loads((REPO / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
-    group = next(g for g in groups if g["hooks"][0]["args"][0].endswith("key_watch.py"))
+    group = next(g for g in groups if g["hooks"][0]["args"][-1] == "key_watch.py")
     import re
 
     # Every tool: background-shell output, Edit's copy of the file and agents' reports all reach the assistant.

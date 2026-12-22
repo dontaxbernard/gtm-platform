@@ -582,6 +582,8 @@ def test_onboard_with_flags_interview_and_github(env: dict[str, str], tmp_path: 
 def test_onboard_without_key_and_failures(env: dict[str, str], tmp_path: Path) -> None:
     proc = gtm(env, "onboard", "carewell", "--yes", "--domain", "carewell.test")
     assert proc.returncode == 0, proc.stderr
+    # What the copy at offboarding leaves out is said when they sign up, not when they leave.
+    assert "not lead lists, spreadsheets, keys, exports or settings" in proc.stderr and "full copy" not in proc.stderr
     assert "gtm key carewell" in proc.stderr and "gtm-sending-carewell" not in keychain(env)
     assert "no keychain item" in gtm(env, "start", "carewell").stderr
     assert "already exists" in gtm(env, "onboard", "carewell", "--yes", "--domain", "carewell.test").stderr
@@ -906,7 +908,7 @@ def test_offboard_end_to_end(env: dict[str, str], tmp_path: Path) -> None:
     # The company's data breakdown goes to Downloads by default, named in the plan and at the end.
     made = sorted((Path(env["HOME"]) / "Downloads").glob("acme-data-breakdown-*.md"))
     assert len(made) == 1 and "Offboarding is complete." in made[0].read_text()
-    assert f"first write a breakdown of the company's data for you to send them: {made[0]} (delete it once sent" in proc.stderr
+    assert f"first write a breakdown of the company's data: {made[0]} (gtm keeps no other copy" in proc.stderr
     assert f"breakdown is at {made[0]}" in proc.stdout
     assert "Not touched by this command" in proc.stdout and "revoke the sending-tool key" in proc.stdout
     assert "# Offboarding receipt: Acme" in proc.stdout and "deleted from your keychain" in proc.stdout

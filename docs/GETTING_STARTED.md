@@ -1,6 +1,8 @@
 # Getting started
 
-The GTM Brain is your personal toolkit. You take it from company to company: each company's data stays with that company, and only anonymized lessons from companies that agree to it ever reach your shared brain.
+For the operator: the person who runs the GTM engine for one or more companies from their own computer. To install it on a customer's computer instead, use [CUSTOMER_GUIDE.md](CUSTOMER_GUIDE.md).
+
+You take the engine from company to company: each company's data stays with that company, and only anonymized lessons from companies that agree to it ever reach your shared brain.
 
 ```
 ~/gtm/gtm-review/                       your private home (registry of companies, offboarding receipts)
@@ -23,7 +25,7 @@ The GTM Brain is your personal toolkit. You take it from company to company: eac
 
 ## At each new company
 
-1. **Tell your employer** how the tool handles their data. Hand them [YOUR_DATA.md](YOUR_DATA.md), and ask whether anonymized lessons may feed your shared brain. If you aren't sure, leave sharing off.
+1. **Tell the company** how the tool handles their data. Hand them [YOUR_DATA.md](YOUR_DATA.md), and ask whether anonymized lessons may feed your shared brain. If you aren't sure, leave sharing off.
 2. **Look up three things in the company's sending tool** (the product that sends its outbound email), usually on its developer or API docs page:
    - an **API key**. Read access to campaigns and metrics is enough for measuring. Add write access only if you'll create or launch campaigns from Claude Code; every change still needs your approval.
    - its **MCP address**: the `https://` web address Claude Code uses to talk to the tool (MCP is the standard way AI assistants connect to other software). The docs may call it the "MCP server" or "MCP endpoint".
@@ -67,13 +69,13 @@ gtm offboard acme
 
 Quit every Claude Code session first: offboarding refuses to start while one is running inside the company's workspace. It shows what it will do and warns you about anything not yet pushed to the company's GitHub. After you type the company id, it:
 
-0. first writes a breakdown of the company's data for you to send them (to `~/Downloads` unless you pass `--breakdown FILE`; gtm keeps no copy, so delete it once you've sent it);
+0. first writes a breakdown of the company's data and a copy of its workspace as a zip file (to `~/Downloads` unless you pass `--breakdown FILE`; the zip goes next to it). gtm keeps no other copy. If this is your own business, keep both files: they may be your only record. If you ran the engine for another company, send both, check it can open them, then delete yours;
 1. withdraws every lesson and piece of evidence that came from the company from your shared brain, always, and deletes any weekly review you haven't accepted yet (redo it with `gtm review --fresh`);
 2. deletes the company's sending-tool key from your keychain, including a copy you saved by hand (if it can't, the receipt says NOT COMPLETE and tells you how);
 3. deletes your local copy of the company's workspace, the plugin's session state and audit-log lines for it, and Claude Code's history of that workspace (transcripts, file backups, typed prompts and its settings entry);
 4. marks the company inactive in your registry (its names stay on the blocklist);
 5. prints a removal receipt and saves it in `~/gtm/gtm-review/offboarding/`. Read its "Still on this computer" section, if it has one, and do what it says.
 
-Offboarding is final. If you work with the company again, onboard it again: it starts clean and nothing from before comes back. The company keeps its own repository. Ask the company to revoke the sending-tool key on its side, then push your shared brain and home to your personal GitHub.
+Offboarding is final. If you work with the company again, onboard it again: it starts clean and nothing from before comes back. The company keeps that copy, and its own repository if it has one. Ask the company to revoke the sending-tool key on its side, then push your shared brain and home to your personal GitHub.
 
 Details: [runbooks/client-offboarding.md](runbooks/client-offboarding.md).

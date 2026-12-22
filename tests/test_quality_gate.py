@@ -103,7 +103,7 @@ def test_bless_approves_the_current_answer(repo: Path, capsys: pytest.CaptureFix
     assert json.loads(path.read_text())["expected"] == approved
     assert gate.main(["--root", str(repo)]) == 0
     out = capsys.readouterr().out
-    assert "FAIL" in out and "approved the current answer" in out and "20 of 20 checks passed" in out
+    assert "FAIL" in out and "approved the current answer" in out and "22 of 22 checks passed" in out
 
 
 def test_bless_of_a_missing_case_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -161,6 +161,7 @@ def test_the_gate_cannot_be_loosened_quietly() -> None:
     assert set(docs) == {
         "docs/ENTERPRISE_RULES.md",
         "README.md",
+        "docs/CUSTOMER_GUIDE.md",
         "docs/YOUR_DATA.md",
         "docs/SECURITY.md",
         "docs/CI_CD.md",
@@ -286,7 +287,7 @@ def test_the_script_runs(tmp_path: Path) -> None:
         [sys.executable, str(ROOT / "scripts" / "quality_gate.py")], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "quality gate: 20 of 20 checks passed" in done.stdout
+    assert "quality gate: 22 of 22 checks passed" in done.stdout
 
 
 def test_a_changed_digest_verdict_fails(repo: Path) -> None:

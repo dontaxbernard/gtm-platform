@@ -17,6 +17,9 @@
 set -euo pipefail
 
 GTM_ROOT="$(cd "$(dirname "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")/.." && pwd)"
+# A customer install carries its own Python and pinned packages (cli/install-customer.sh). Everything below, and the
+# Claude Code session and hooks gtm starts, uses them first.
+[[ ! -x "$GTM_ROOT/.venv/bin/python3" ]] || export PATH="$GTM_ROOT/.venv/bin:$PATH"
 VERSION="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$GTM_ROOT/.claude-plugin/plugin.json")"
 GTM_HOME="${GTM_HOME:-$HOME/gtm}"
 REVIEW_DIR="${GTM_REVIEW_DIR:-$GTM_HOME/gtm-review}"
@@ -261,7 +264,7 @@ ask_username() {  # ask_username <what Enter does>: on a terminal only, asks onc
   # shortcut: checks the characters and length only (GitHub also refuses a double hyphen); gh would confirm it exists.
   [[ -t 0 ]] || return 0
   local name dropped
-  name="$(ask "gtm could not find your GitHub username. Type it once to save it (no @, for example octocat), or press Enter $1:" "" "nothing was saved")" || exit 1
+  name="$(ask "gtm could not find your GitHub username. Type it once to save it (no @, for example octocat; no GitHub account? a short name such as jane-smith works), or press Enter $1:" "" "nothing was saved")" || exit 1
   # The rest of a paste made at the question would otherwise be typed into whatever starts next (Claude Code).
   dropped="$(drop_pasted_ahead)" || die "could not clear the rest of what was pasted, so gtm stopped here; nothing was saved"
   [[ "$dropped" == 0 ]] || warn "ignored $(plural_lines "$dropped") after your answer: not used, not run. Run them again after this finishes."
@@ -636,6 +639,7 @@ cmd_onboard() {
       fi
     fi
   else
+    info "the company has no GitHub? gtm offboard writes a copy of its tests, notes and history (not lead lists, spreadsheets, keys, exports or settings); until then this workspace is the only one, so back up this computer"
     info "to back the workspace up on the company's GitHub: gh repo create <company-org>/gtm-client-$id --private --source $dir --push"
   fi
 
@@ -759,7 +763,7 @@ cmd_offboard() {
     breakdown="$downloads/$id-data-breakdown-$(date -u +%Y-%m-%d).md"
     # Never overwrite an earlier one (a rerun after NOT COMPLETE): number the new file instead.
     local n=2 base="${breakdown%.md}"
-    while [[ -e "$breakdown" ]]; do breakdown="$base-$n.md"; n=$((n + 1)); done
+    while [[ -e "$breakdown" || -e "${breakdown%.md}-workspace.zip" ]]; do breakdown="$base-$n.md"; n=$((n + 1)); done
   fi
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
@@ -782,6 +786,8 @@ cmd_offboard() {
 
   {
     printf '\nOffboarding %s (%s) will:\n' "$name" "$id"
+    printf '  - first write a breakdown of the company'"'"'s data: %s (gtm keeps no other copy)\n' "$breakdown"
+    [[ ! -d "$dir" ]] || printf '  - write the company a copy of its workspace next to that breakdown (same name, ending in -workspace.zip)\n'
     printf '  - withdraw every lesson and piece of evidence it contributed to your shared brain\n'
     printf '  - delete any unfinished or unaccepted weekly review (redo it with gtm review --fresh)\n'
     case "$secret_ref" in
@@ -789,15 +795,14 @@ cmd_offboard() {
       "") ;;
       *) printf '  - ask you to delete its key at %s (the receipt says NOT COMPLETE until you run it again with --key-deleted)\n' "$secret_ref" ;;
     esac
-    [[ ! -d "$dir" ]] || printf '  - delete your local copy of its workspace (%s)\n' "$dir"
-    printf '  - first write a breakdown of the company'"'"'s data for you to send them: %s (delete it once sent; gtm keeps no copy)\n' "$breakdown"
+    [[ ! -d "$dir" ]] || printf '  - then delete your local copy of its workspace (%s)\n' "$dir"
     printf '  - mark it inactive in your registry (its names stay blocked from the shared brain)\n'
     printf '  - delete Claude Code'"'"'s history of that workspace (transcripts, file backups, typed prompts, settings entry)\n'
-    printf 'The company keeps its own workspace repository.\n\n'
+    printf 'The company keeps its own workspace repository, if it has one.\n\n'
   } >&2
   if [[ -n "$warnings" ]]; then
     while IFS= read -r w; do warn "$w"; done <<<"$warnings"
-    printf 'Push anything the company should keep before continuing.\n\n' >&2
+    printf 'If the company has its own repository, push to it before continuing.\n\n' >&2
   fi
   if [[ -z "$yes" ]]; then
     local typed; typed="$(ask "Type the company id ($id) to confirm:" "")"
@@ -807,7 +812,7 @@ cmd_offboard() {
   # The breakdown comes first, before the key or anything else is deleted (and a bad path stops here).
   python3 "$SCRIPTS/offboard_company.py" breakdown --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" \
     --breakdown "$breakdown" --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session" \
-    --gtm-home "$GTM_HOME" >/dev/null || die "could not write the data breakdown; nothing was deleted"
+    --gtm-home "$GTM_HOME" >/dev/null || die "could not write the company's data breakdown and copy; nothing was deleted"
 
   local key_status="not-applicable"
   case "$secret_ref" in
@@ -1023,7 +1028,7 @@ cmd_validate() {
   if [[ -d "$scan_root" ]]; then
     info "scan_leaks.py";    python3 "$SCRIPTS/scan_leaks.py" --root "$scan_root" ${registry[@]+"${registry[@]}"} || rc=1
   fi
-  if [[ "$dir" == "$GTM_ROOT" ]]; then
+  if [[ "$dir" == "$GTM_ROOT" && -d "$dir/tests" ]]; then
     info "pytest";           (cd "$GTM_ROOT" && python3 -m pytest -q) || rc=1
   fi
   [[ $rc -eq 0 ]] && info "all checks passed" || info "some checks failed"

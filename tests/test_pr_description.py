@@ -330,7 +330,7 @@ def test_a_template_missing_a_checked_field_is_refused(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["enterprise-rules.md", "engine-checks.md", "guard-coverage.md", "leads-csv-quoting.md"]
+    "name", ["enterprise-rules.md", "engine-checks.md", "guard-coverage.md", "leads-csv-quoting.md", "customer-ready.md"]
 )
 def test_this_pull_requests_own_description_passes(name: str) -> None:
     """Dogfood: the descriptions written for pull requests since this check was added pass it."""

@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed (ready for customers, 22 Dec 2026)
+- `gtm offboard` writes the company a copy of its workspace, with its history, to a zip file next to the data breakdown, and reads it back before it deletes anything. Before, a company with no GitHub repository lost the only copy of its tests, and its breakdown said its own repository "was not touched" although it had none. The breakdown now says what offboarding found: the same files in the company's repository, a repository missing the latest changes, or none known. Lead lists, spreadsheets, key files, exports and local settings are left out and named, in upper or lower case.
+- What `gtm offboard` prints and writes no longer tells everyone to delete the company's files: a business that ran the engine itself is told to keep them. The breakdown no longer speaks as "I", and no longer promises that no contact data is there.
+- Offboarding that stopped while deleting the workspace could never be finished, and a retry's breakdown could say "nothing from your company" about lessons an earlier run had removed. The workspace is now moved aside in one step before it is deleted, and a retry says an earlier run already removed things.
+- The hooks use the engine's own Python when it has one (`hooks/run.sh`). With an older system `python3`, a Claude Code session not opened by `gtm start` would have had every tool call blocked by the guard.
+- `gtm schedule` on a Linux computer without cron says so instead of failing with a traceback.
+
+### Added (ready for customers, 22 Dec 2026)
+- `cli/install-customer.sh` installs or updates the engine on a customer's computer from a package folder, with no GitHub access. It checks for git and its name and email, Python 3.11, Claude Code 2.1.332 and, on Linux, `secret-tool`, builds the new copy with its own Python packages first, then swaps it in and keeps the old version as `gtm-platform.previous`, also when the same package is installed twice. `cli/gtm` uses the packages in its own `.venv` when that folder exists.
+- The package CI builds leaves out the engine's tests, review records and build notes (`.gitattributes`).
+- Version 0.2.0, so a customer and support can tell which package is installed.
+- `docs/CUSTOMER_GUIDE.md`, and a `LICENSE` (all rights reserved). The data page, security page and runbooks speak to customers as well as employers.
+
 ### Changed (safety guard coverage, 19 Dec 2026)
 - The coverage gate now measures `hooks/` (the safety guard and the other Claude Code hooks) as well as `gtm/`, at 100% line and branch, including hook runs that tests start as separate processes (coverage's `patch = ["subprocess"]`). Before, it measured `gtm/` and one hook, `hooks/pull_capture.py`; measured the same way on `main` (a7db049) on 19 Dec, the hooks stood at 90% and the guard at 95%. CI and the check list in `.claude/CLAUDE.md` run `pytest --cov=gtm --cov=hooks --cov-fail-under=100`. The two timing tests (guard under 200 ms, audit webhook detached) time the hook without coverage running inside it.
 

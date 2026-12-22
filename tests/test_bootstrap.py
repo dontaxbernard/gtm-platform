@@ -349,7 +349,8 @@ def test_offboard_company_withdraws_by_default(home: Path, tmp_path: Path, monke
     plan = offboard.plan_company(home, "northwind-pay", ws)
     assert plan["secret_ref"] == "keychain:gtm-sending-northwind-pay" and plan["client_ref"] == ref("northwind-pay")
     assert plan["warnings"] == [
-        "the workspace has no upstream on the company's GitHub, so its history exists only here"
+        "the workspace has no upstream on the company's GitHub, so its history exists only here and in the copy this "
+        "writes for them"
     ]
 
     config = Path(os.environ["CLAUDE_CONFIG_DIR"])

@@ -61,4 +61,4 @@ Within a day, write down what happened in your home's notes. Don't put the key o
 - whether the guard or the scanner caught it, and if not, why not;
 - whether the company was told, and when.
 
-If a guard rule should have stopped it and didn't, that's a platform bug. Fix it with a test in `tests/test_hooks.py` before you use the engine at that company again.
+If a guard rule should have stopped it and didn't, that's a bug in the engine. If someone installed the engine for you, report it to them, without the key. If you maintain it, fix it with a test in the repository's `tests/test_hooks.py`. Either way, don't use the engine at that company again until it's fixed.

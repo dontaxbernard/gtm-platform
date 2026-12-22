@@ -1,6 +1,6 @@
 # gtm-platform
 
-**The funnel problem:** outbound teams change subject lines, angles and sequences every week, but almost nobody can say which change actually got more positive replies. Results sit in a sending tool's dashboard, get read by eye after a few days, and are lost when the GTM engineer changes jobs. Each new company starts from zero, and "what worked" is a hunch.
+**The funnel problem:** outbound teams change subject lines, angles and sequences every week, but almost nobody can say which change actually got more positive replies. Results sit in a sending tool's dashboard, get read by eye after a few days, and are lost when the person who ran it moves on. The next campaign starts from zero, and "what worked" is a hunch.
 
 **What this engine does:** it runs every outbound A/B test as an experiment written down and locked before launch (hypothesis, versions, metric, minimum sample), reads each version's numbers directly from the sending tool's report instead of anyone retyping them, and calls a winner only when the statistics support it, never by peeking at an unfinished test. Each win or loss is stored in that company's own repository. Only anonymized lessons, from companies that opt in, go into the operator's personal lesson library (the "shared brain"), so the playbook gets better with each company instead of resetting. No company's data or contacts leave with the operator: offboarding deletes them and prints a receipt.
 
@@ -66,14 +66,14 @@ The simulated rows come from a simulator built for this project: they show the s
 - **The company's audit log is written on the operator's computer.** It shows a line changed, added or removed after it was written, but not a chain rewritten whole, or cut at its end, before it was pushed: the company's pushed commits pin it (each audit commit records the chain's length and last hash), and pushing is the operator's job. It records that a permission prompt was shown and that the call ran, not who answered the prompt. It records which tool and the decision, not the tool's input, so the sending tool's own history says which campaign changed. Lines exist only for sessions with the engine's hooks. Its lock is POSIX only (macOS and Linux). `prompted` and `failed` lines come from Claude Code hook events tested with recorded inputs, not yet seen in a live session. A line in it shows what was written, not who wrote it: anyone who can push to the company's repository can add a well-formed one.
 - **The guard reads commands; it can't stop every one.** The sending key is not in the session's environment (the sending tool fetches it from where the company's `secret_ref` points, the keychain or 1Password or Vault, when it connects), so reading the environment no longer reveals it. But the session runs as your own user, and a command can still reach the keychain or the engine's helper in ways the guard doesn't recognize (for example a name built at run time, or a program that sets the helper's expected settings itself), so the operator's approval of an asked command is a real check. The guard denies any command that names the helpers (`mcp-headers`, `sending-server`), so a harmless search for those words in a workspace is denied too. If the key does show up in a tool's output, the `key_watch` hook removes it before the assistant sees it and stops Claude (the operator then closes the session); it can't undo a command that already sent the key somewhere. The connection needs Claude Code 2.1.332 or later, and a 1Password service-account token or `VAULT_TOKEN` in the environment doesn't reach it. After `gtm key` replaces a key, an open session still checks for the old one until it is restarted. A local sending tool runs with the key in its own environment, which a same-user process can read. The key is checked only against its exact value: a key re-encoded (base64, split in parts) is not recognized.
 - **Name checks catch common look-alikes, not all.** Digits for letters, a capital I for an l, Cyrillic and Greek look-alikes, full-width letters and invisible characters inside a name are caught. A space or dots inside a name ("North wind"), accented letters written as one character and "vv" for "w" are not.
-- **One operator.** Built for one GTM engineer at one company at a time. No CRM connector yet: pipeline and revenue fields exist in the schema but are unfilled, so results stop at replies and meetings.
+- **One operator per computer.** One trained person runs it, on macOS or Linux, from a terminal: no Windows, no shared login, no web page. Updates are a new package the customer installs ([docs/CUSTOMER_GUIDE.md](docs/CUSTOMER_GUIDE.md)), never automatic. CI runs on Linux only, so installing on a Mac is checked by hand. No CRM connector yet: pipeline and revenue fields exist in the schema but are unfilled, so results stop at replies and meetings.
 - **The quality gate catches changes, not mistakes.** `scripts/quality_gate.py` checks fixed stats-engine answers, required document sections and Real/Simulated labels by exact match. It checks the Friday digest's verdicts (promote, hold, reject and why) but not a whole digest report, and not lessons, lead reports or email copy yet; it does not use AI to grade anything. It also fails a document with a link or quoted repository path that points at nothing. See [docs/ENTERPRISE_RULES.md](docs/ENTERPRISE_RULES.md).
 - **Pull request checks are advisory until the owner makes them required,** and GitHub doesn't enforce required checks on a private repository on its Free plan. The **branch rules** check reads `main`'s live rules and fails when a required check is missing, so that gap shows as a red check; it runs on pull requests and pushes to `main`, not on a schedule, so a settings change shows at the next pull request. The pull request description check proves the evidence exists (links, test files, listed shortcuts), not that it is good.
 - **100% coverage means every line of `gtm/` and `hooks/` ran in a test, not that every unsafe call is refused.** The guard's tests check refusals rule by rule, but nothing yet checks that weakening any one refusal makes a test fail (a mutation test), and the shell-command parser is tested on written examples, not generated ones. Outside the gate: `cli/gtm` (a bash script, run by `tests/test_cli.py`; the Python it starts is in `gtm/`) and `skills/shared-brain/query.py` (run by `tests/test_skills.py`, 96% on 19 Dec). The file-permission checks in the hook tests assume macOS or Linux.
 - **The commit hook and reviewer agent are early warnings, not gates.** The hook (off until the owner turns it on) runs only the standards tests, with no coverage check, no tests for the changed code and no security scan, so it can't catch an untested edge case; it is a bash script, so the coverage gate doesn't measure it, and it lints the whole staged copy, so a problem already on `main` blocks commits until fixed or the hook is turned off. The reviewer agent uses the same AI model as the author and has not been tested on a known-bad change. CI runs everything.
 - **Hand-entered numbers stay low-confidence** until a second person verifies them, which a solo operator can't do.
 
-Further reading: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md), for employers [docs/YOUR_DATA.md](docs/YOUR_DATA.md), how campaign numbers are read [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md), and what was built [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+Further reading: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md), for customers who run it themselves [docs/CUSTOMER_GUIDE.md](docs/CUSTOMER_GUIDE.md), for companies you run it for [docs/YOUR_DATA.md](docs/YOUR_DATA.md), how campaign numbers are read [docs/SENDING_ADAPTER.md](docs/SENDING_ADAPTER.md), and what was built [docs/BUILD_REPORT.md](docs/BUILD_REPORT.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What is in this repo
 
@@ -87,6 +87,10 @@ Further reading: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), [docs/OPERA
 /plugin marketplace add dontaxbernard/gtm-platform
 /plugin install gtm@gtm-platform
 ```
+
+## Install on a customer's computer
+
+Send the customer the package that CI's **build plugin** job makes (`git archive` of a commit; `.gitattributes` leaves out tests and build notes), then run `cli/install-customer.sh` from the unpacked folder: [docs/CUSTOMER_GUIDE.md](docs/CUSTOMER_GUIDE.md). It needs no GitHub access.
 
 ## Install the operator CLI
 
@@ -129,6 +133,10 @@ To change dependencies, edit `requirements.in` (and `pyproject.toml` for an engi
 uv pip compile requirements.in --python-version 3.11 --generate-hashes -o requirements.txt
 uv pip compile pyproject.toml --python-version 3.11 --generate-hashes -c requirements.txt -o requirements-runtime.txt
 ```
+
+## License
+
+Proprietary, all rights reserved: [LICENSE](LICENSE). A customer's rights come from its signed agreement.
 
 ## Docs
 

@@ -176,7 +176,7 @@ def test_hooks_json_registration() -> None:
     assert set(hooks) == {"SessionStart", "PreToolUse", "PermissionRequest", "PostToolUseFailure", "PostToolUse", "Stop"}
     pre = hooks["PreToolUse"][0]
     assert pre["hooks"][0]["onFailure"] == "block"
-    assert pre["hooks"][0]["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"]
+    assert pre["hooks"][0]["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/run.sh", "guard.py"]
     import re
 
     matcher = re.compile(pre["matcher"])
@@ -185,13 +185,44 @@ def test_hooks_json_registration() -> None:
     for name in ("Skill", "TaskUpdate", "ReadSomething"):
         assert not matcher.search(name), name
     assert "fork" in hooks["SessionStart"][0]["matcher"]
-    capture = next(g for g in hooks["PostToolUse"] if g["hooks"][0]["args"][0].endswith("pull_capture.py"))
+    capture = next(g for g in hooks["PostToolUse"] if g["hooks"][0]["args"][1] == "pull_capture.py")
     assert re.search(capture["matcher"], "mcp__sending__campaign_metrics")
     assert not re.search(capture["matcher"], "mcp__notion__search")
     for event in hooks.values():
         for group in event:
             for hook in group["hooks"]:
-                assert (REPO / hook["args"][0].replace("${CLAUDE_PLUGIN_ROOT}/", "")).is_file()
+                assert hook["command"] == "bash" and hook["args"][0] == "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"
+                assert (REPO / "hooks" / hook["args"][1]).is_file()
+
+
+def test_hooks_run_on_the_engines_own_python_when_the_computers_is_too_old(tmp_path: Path) -> None:
+    """In a session opened with plain `claude`, an old python3 made the guard fail closed on every call, everywhere."""
+    import shutil
+    import subprocess
+    import sys
+
+    plugin = tmp_path / "plugin"
+    shutil.copytree(REPO / "hooks", plugin / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(REPO / "gtm", plugin / "gtm", ignore=shutil.ignore_patterns("__pycache__"))
+    old = tmp_path / "bin"
+    old.mkdir()
+    (old / "python3").write_text("#!/bin/bash\necho \"AttributeError: no datetime.UTC\" >&2; exit 1\n")
+    (old / "python3").chmod(0o755)
+    elsewhere = tmp_path / "another project"
+    elsewhere.mkdir()
+    call = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(elsewhere), "tool_name": "Bash",
+                       "tool_input": {"command": "ls"}})
+    env = {"PATH": f"{old}:/usr/bin:/bin", "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(plugin)}
+
+    def guard() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(plugin / "hooks" / "run.sh"), "guard.py"], input=call, env=env, cwd=elsewhere,
+                              capture_output=True, text=True, check=False)
+
+    assert guard().returncode == 1  # no engine Python: the hook fails, so the guard blocks
+    (plugin / ".venv" / "bin").mkdir(parents=True)
+    (plugin / ".venv" / "bin" / "python3").symlink_to(sys.executable)
+    done = guard()
+    assert done.returncode == 0 and "deny" not in done.stdout, done.stderr
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Admin guide
 
-The one-time setup behind the engine: its repositories, GitHub settings, secrets and optional company-wide enforcement. You are the operator and the admin, so this guide is short. The spec's agency setup (a GitHub App, teams, a central runner) isn't needed under D16 ([IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md)). Each section below says what replaced it.
+The one-time setup behind the engine: its repositories, GitHub settings, secrets and optional company-wide enforcement. You are the operator and the admin, so this guide is short. The spec's agency setup (a GitHub App, teams, a central runner) isn't needed under D16 (see the implementation notes in the engine's repository). Each section below says what replaced it.
 
 ## Create the four repository types
 

@@ -33,7 +33,7 @@ from gtm.brain.index import write_index
 from gtm.core.config import load_config
 from gtm.core.util import read_frontmatter, render_frontmatter, utcnow, write_text
 from gtm.experiments import promotion
-from gtm.offboarding import breakdown, claude_history
+from gtm.offboarding import breakdown, claude_history, handover
 from gtm.safety import anonymize, leaks
 from gtm.sending import connector as sending
 from gtm.setup import registry
@@ -302,10 +302,40 @@ def _company_ref(entry: dict[str, Any]) -> str:
         ) from exc
 
 
+def in_company_repo(workspace: Path) -> str:
+    """Whether the company's own repository has the workspace: "all", "part" (something isn't pushed) or "none".
+    shortcut: judged from this computer's last contact with the repository, not by asking GitHub, revisit if a
+    company's repository is ever deleted before offboarding."""
+    if not is_repo(workspace):
+        return "none"
+    try:
+        ahead = git(workspace, "rev-list", "--count", "@{upstream}..HEAD")
+    except BootstrapError:
+        return "none"
+    return "all" if ahead == "0" and not git(workspace, "status", "--porcelain") else "part"
+
+
 def workspace_warnings(workspace: Path) -> list[str]:
-    """Reasons deleting the local workspace could lose work the company should keep."""
+    """What the operator should know before the local workspace is deleted."""
     if not workspace.exists():
         return []
+    left_out = _left_out(workspace)
+    return _push_warnings(workspace) + (
+        [f"not in the company's copy of the workspace (lead lists, exports and local settings): {', '.join(left_out)}; "
+         "move out anything the company should keep"]
+        if left_out
+        else []
+    )
+
+
+def _left_out(workspace: Path) -> list[str]:
+    try:
+        return handover.contents(workspace)[1]
+    except (OSError, handover.HandoverError) as exc:
+        raise OffboardError(f"cannot copy the workspace for the company: {exc}. Nothing was deleted") from exc
+
+
+def _push_warnings(workspace: Path) -> list[str]:
     if not is_repo(workspace):
         return ["the workspace is not a git repository, so nothing in it has been pushed to the company"]
     warnings = []
@@ -314,7 +344,10 @@ def workspace_warnings(workspace: Path) -> list[str]:
     try:
         ahead = git(workspace, "rev-list", "--count", "@{upstream}..HEAD")
     except BootstrapError:
-        warnings.append("the workspace has no upstream on the company's GitHub, so its history exists only here")
+        warnings.append(
+            "the workspace has no upstream on the company's GitHub, so its history exists only here and in the copy "
+            "this writes for them"
+        )
     else:
         if ahead != "0":
             warnings.append(f"the workspace has {ahead} commit(s) not pushed to the company's repo")
@@ -464,12 +497,14 @@ def first_breakdown(
     today: date,
 ) -> tuple[Path, dict[str, Any]]:
     """The company's breakdown, made before anything is deleted (the key included), outside gtm's folders."""
+    ws = workspace if workspace is not None and workspace.is_dir() else None
     roots = gtm_roots(review, client_id, workspace=workspace, plugin_data=plugin_data,
                       review_session=review_session, gtm_home=gtm_home)
     try:
         path = breakdown.check_path(path, roots=roots)
     except breakdown.BreakdownError as exc:
         raise OffboardError(str(exc)) from None
+    entry = registry.get(review, client_id) or {}
     held = breakdown.inventory(
         review=review,
         client_id=client_id,
@@ -477,10 +512,31 @@ def first_breakdown(
         ref=plan["client_ref"],
         workspace=workspace,
         secret_ref=plan["secret_ref"],
-        rerun=plan["status"] == "inactive",
+        rerun=plan["status"] == "inactive" or bool(entry.get("offboarding_started_on")),
     )
+    if ws is not None:
+        copy = handover.path_for(path)
+        try:
+            left_out = handover.write(ws, copy)
+        except handover.HandoverError as exc:
+            raise OffboardError(str(exc)) from exc
+        held.update(copy=copy.as_posix(), left_out=left_out, company_repo=in_company_repo(ws))
     breakdown.write(path, held, today.isoformat())
     return path, held
+
+
+def _delete_workspace(workspace: Path) -> bool:
+    """Rename the workspace out of the way, then delete it. A delete that stops part way (a locked file, a crash)
+    then never leaves half a workspace that later runs can't read or would hand over as whole: a rerun finishes it."""
+    aside = workspace.with_name(f".offboarding-{workspace.name}")
+    found = aside.exists()
+    if found:
+        shutil.rmtree(aside)
+    if workspace.exists():
+        workspace.rename(aside)
+        shutil.rmtree(aside)
+        found = True
+    return found
 
 
 def offboard_company(
@@ -522,6 +578,8 @@ def offboard_company(
     # Changes a previous run made but didn't release (it stopped at the commit or tag step).
     left_over = is_repo(shared) and bool(git(shared, "status", "--porcelain"))
     mode = "withdrawn"
+    # From here on a run that stops has removed something: the next one's breakdown must say so.
+    registry.update(review, client_id, offboarding_started_on=today.isoformat())
     summary = remove_client(shared, ref, today)
     _write_review_log(shared, summary, mode, today)
     version = None
@@ -552,10 +610,7 @@ def offboard_company(
     for branch in pending:
         git(shared, "branch", "-q", "-D", branch)
     history = claude_history.remove(workspace) if workspace is not None else claude_history.HistoryRemoval()
-    workspace_deleted = False
-    if workspace is not None and workspace.exists():
-        shutil.rmtree(workspace)
-        workspace_deleted = True
+    workspace_deleted = workspace is not None and _delete_workspace(workspace)
     # The weekly review's workspace holds copies of the companies that share lessons, and its Claude Code
     # history holds what those sessions read.
     review_copy = review_removed = False
@@ -625,6 +680,7 @@ def offboard_company(
     }
     if breakdown_path is not None:
         receipt["breakdown_path"] = breakdown_path.as_posix()
+        receipt["workspace_copy"] = (held or {}).get("copy")
     receipt_path = review / "offboarding" / f"{today.isoformat()}-{client_id}.md"
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     write_text(receipt_path, render_receipt(receipt))
@@ -637,8 +693,11 @@ def offboard_company(
     return receipt
 
 
-BREAKDOWN_NOTE = (
-    "send it to them, then delete it: gtm keeps no copy, so this file is the last of their data on this computer"
+# The operator may be the company itself, whose only record this then is.
+BREAKDOWN_NOTE = "gtm keeps no other copy"
+KEEP_OR_SEND = (
+    "If this is your own business, keep these files somewhere safe: they may be your only record. If you ran the "
+    "engine for another company, send them, check the company can open them, then delete yours."
 )
 
 KEY_STATUS_TEXT = {
@@ -709,7 +768,7 @@ def _history_left(r: dict[str, Any]) -> list[str]:
 
 
 UNTOUCHED = (
-    "the company's own repository on its GitHub, which stays with the company",
+    "the company's own repository on its GitHub, if it has one, which stays with the company",
     "past versions in the shared brain's git history (a random code and aggregate numbers, never the "
     "company's name), and any copy of the shared brain you pushed elsewhere before this release, including "
     "weekly-review branches you pushed (delete those on GitHub too)",
@@ -826,6 +885,12 @@ def render_receipt(r: dict[str, Any]) -> str:
             else []
         ),
         *(
+            [f"- Copy of the workspace for the company: {r['workspace_copy']}"]
+            if r.get("workspace_copy")
+            else []
+        ),
+        *([f"- {KEEP_OR_SEND}"] if r.get("breakdown_path") else []),
+        *(
             [
                 f"- Unaccepted weekly review: {', '.join(r['review_branches_deleted'])} deleted, because it was "
                 "prepared while the company was still in; run gtm review --fresh"
@@ -869,6 +934,11 @@ def company_main(argv: Sequence[str] | None = None) -> int:
             # Before the key or anything else is deleted; `run` then completes it.
             if args.breakdown is None:
                 raise OffboardError("breakdown needs --breakdown FILE")
+            copy = handover.path_for(args.breakdown.expanduser())
+            if copy.exists() and args.workspace is not None and args.workspace.is_dir():
+                raise OffboardError(
+                    f"{copy} already exists and may be a company's only copy; move it or pick another name"
+                )
             plan = plan_company(args.review, args.client_id, args.workspace, args.review_session)
             path, _ = first_breakdown(
                 args.review, args.client_id, plan, args.breakdown, workspace=args.workspace,
@@ -899,4 +969,7 @@ def company_main(argv: Sequence[str] | None = None) -> int:
     print(f"\nReceipt saved to {receipt['receipt_path']}")
     if receipt.get("breakdown_path"):
         print(f"The company's data breakdown is at {receipt['breakdown_path']} ({BREAKDOWN_NOTE})")
+        if receipt.get("workspace_copy"):
+            print(f"The company's copy of its workspace is at {receipt['workspace_copy']}")
+        print(KEEP_OR_SEND)
     return 0 if complete(receipt) else 3
