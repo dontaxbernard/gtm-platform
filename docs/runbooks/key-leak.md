@@ -15,7 +15,7 @@ Words used below:
 ## Detect
 
 You may have a leak if any of these happened:
-- `gtm validate` or the pre-commit hook reports a secret. The scan always matches key-shaped strings. Inside a `gtm start` session, it also matches the loaded key's own value.
+- `gtm validate` or the pre-commit hook reports a secret. The scan always matches key-shaped strings. Inside a `gtm start` session, it also matches the key's own value (by its fingerprint). If the key shows up in a command's output, the key is removed from that output, Claude stops, and it says to close the session and rotate the key.
 - The guard refused a call under **G14**: the key appeared in what Claude tried to run, or a command tried to read the environment. A refusal means it was stopped, but still check what tried and why (see "Review").
 - GitHub's secret scanning, or the sending tool, emails you about an exposed key.
 - The sending tool shows activity you didn't approve, such as campaigns started, contacts added or unfamiliar API calls.
@@ -40,6 +40,7 @@ You may have a leak if any of these happened:
 2. **Create a new key** with the least access the work needs. If you only measure campaigns, read-only access is enough. Add write access only if you create or change campaigns from Claude Code.
 3. **Store it**: `gtm key <company-id>`. It asks for the key without showing it and replaces the keychain item. If the key lives in 1Password or Vault, update the item there instead.
 4. **Test it**: run `gtm start <company-id>`, then type `/mcp` in the session. The `sending` server should show as connected.
+   - If `sending` shows as failed (not a 401), the connection couldn't fetch the key. In your own terminal (not in Claude), from the company's workspace, run `CLAUDE_CODE_MCP_SERVER_NAME=sending GTM_CLIENT=<company-id> gtm mcp-headers Authorization Bearer >/dev/null` to see why (the key goes to `/dev/null`; only the error shows). Common causes: Claude Code older than 2.1.332, a 1Password service-account token or `VAULT_TOKEN` in your environment (Claude Code doesn't pass those to the connection; sign `op` in through the 1Password app, keep Vault's token in its token file), or a workspace you haven't accepted the trust prompt for.
    - A 401 or 403 error ("not allowed") means the key or the way it's sent is wrong. Reconnect with the full form: `gtm connect <company-id> <mcp-url> --header <header-name> --scheme <word or none>` (the defaults are `Authorization` and `Bearer`).
 5. **Remove it from history** if it was committed. The old key is already revoked, so this is tidying up, not containment.
    - **Committed but not pushed**, and it's the last commit: `git -C <workspace> reset --soft HEAD~1`. This keeps your changes and undoes only the commit. Remove the key from the file, then commit again.

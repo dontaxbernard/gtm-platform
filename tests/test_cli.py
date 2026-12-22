@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from conftest import build_client, build_shared
-from hook_helpers import REPO, reindex
+from hook_helpers import REPO, key_fp, reindex
 
 CLI = REPO / "cli" / "gtm"
 FAKE_SECURITY = Path(__file__).resolve().parent / "fixtures" / "fake-security"
@@ -28,14 +28,17 @@ def env(tmp_path: Path) -> dict[str, str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     record = tmp_path / "claude-env.json"
-    # Fake claude: records whether the key arrived (and its hash), never the key itself.
+    # Fake claude: records whether the key arrived (it must not), and the fingerprint `gtm start` passes instead.
     _exe(
         bindir / "claude",
         f"""python3 - "$@" <<'PY'
 import hashlib, json, os, sys
+if sys.argv[1:] == ["--version"]:
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.340 (Claude Code)"))
+    sys.exit(0)
 key = os.environ.get("GTM_SENDING_KEY", "")
 json.dump({{"cwd": os.getcwd(), "client": os.environ.get("GTM_CLIENT"), "operator": os.environ.get("GTM_OPERATOR"),
-           "key_sha": hashlib.sha256(key.encode()).hexdigest() if key else None, "mode": os.environ.get("GTM_MODE"),
+           "key_in_env": bool(key), "key_fp": os.environ.get("GTM_SENDING_KEY_FP"), "mode": os.environ.get("GTM_MODE"),
            "args": sys.argv[1:], "salt": bool(os.environ.get("GTM_REF_SALT"))}},
           open({str(record)!r}, "w"))
 PY
@@ -120,9 +123,8 @@ def test_start_resolves_op_secret_and_execs_claude(env: dict[str, str], workspac
     assert proc.returncode == 0, proc.stderr
     assert SECRET not in proc.stdout + proc.stderr
     rec = recorded(env)
-    import hashlib
-
-    assert rec["key_sha"] == hashlib.sha256(SECRET.encode()).hexdigest()
+    # Audit H4: the session gets the key's fingerprint, never the key.
+    assert rec["key_in_env"] is False and rec["key_fp"] == key_fp(SECRET)
     assert rec["client"] == "northwind-pay" and rec["operator"] == "@alex-operator"
     assert Path(str(rec["cwd"])).resolve() == workspace.resolve()
     assert rec["mode"] is None  # GTM_MODE is cleared: one client session, never review mode
@@ -324,8 +326,10 @@ def test_start_env_and_vault_refs(env: dict[str, str], workspace: Path) -> None:
     data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING_KEY"
     (workspace / "client.json").write_text(json.dumps(data))
     reindex(workspace)
-    assert "not set" in gtm(env, "start", "northwind-pay").stderr
-    assert gtm({**env, "NW_SENDING_KEY": SECRET}, "start", "northwind-pay").returncode == 0
+    # Audit H4: an env: key sits in the shell that starts Claude Code, so every command it runs would have it.
+    refused = gtm({**env, "NW_SENDING_KEY": SECRET}, "start", "northwind-pay")
+    assert refused.returncode != 0 and "keeps the key in your shell" in refused.stderr
+    assert "gtm key northwind-pay" in refused.stderr and SECRET not in refused.stdout + refused.stderr
     data["connectors"]["sending"]["secret_ref"] = "vault:secret/gtm/nw#api_key"
     (workspace / "client.json").write_text(json.dumps(data))
     reindex(workspace)
@@ -530,9 +534,7 @@ def test_onboard_interactive(env: dict[str, str], tmp_path: Path) -> None:
 
     started = gtm(env, "start", "acme-health")
     assert started.returncode == 0, started.stderr
-    import hashlib
-
-    assert recorded(env)["key_sha"] == hashlib.sha256(INST_KEY.encode()).hexdigest()
+    assert recorded(env)["key_fp"] == key_fp(INST_KEY) and recorded(env)["key_in_env"] is False
     assert gtm(env, "onboard", "acme-health", "--yes").returncode != 0  # workspace exists
 
 
@@ -562,7 +564,7 @@ def test_onboard_with_flags_interview_and_github(env: dict[str, str], tmp_path: 
         "sending": {
             "type": "http",
             "url": "https://mcp.sender.example/mcp",
-            "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"},
+            "headersHelper": f"{CLI} mcp-headers Authorization Bearer",
         }
     }
     assert (tmp_path / "gh-args").read_text().split()[:4] == [
@@ -677,6 +679,7 @@ def test_key_question_ignores_lines_pasted_before_it(env: dict[str, str]) -> Non
     code, out = gtm_tty(env, "key", "acme", pasted_ahead=PASTED + "second line\n", answer="replacement-key-2222\n")
     assert code == 0 and keychain(env)["gtm-sending-acme"] == "replacement-key-2222" and "ignored 2 pasted lines:" in out
     assert "second line" not in out and "/opt/next-command" not in keychain(env)["gtm-sending-acme"]
+    assert "still checks for the old key: close it and run gtm start acme" in out  # a rotated key needs a restart
 
 
 def test_key_question_clears_half_a_pasted_line(env: dict[str, str]) -> None:
@@ -950,12 +953,12 @@ def test_connect(env: dict[str, str], tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert "X-Api-Key: <key>" in proc.stderr and INST_KEY not in proc.stdout + proc.stderr
     server = json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]
-    assert server["headers"] == {"X-Api-Key": "${GTM_SENDING_KEY}"}
+    assert server["headersHelper"] == f"{CLI} mcp-headers X-Api-Key none" and "headers" not in server
     assert git_out(ws, "log", "-1", "--format=%s") == "chore: connect the sending tool"
     assert gtm(env, "connect", "acme", "https://mcp.sender.example/v1/mcp").returncode == 0
-    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["headers"] == {
-        "Authorization": "Bearer ${GTM_SENDING_KEY}"
-    }
+    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["headersHelper"].endswith(
+        " mcp-headers Authorization Bearer"
+    )
     tools = gtm(env, "connect", "acme", "--read-tool", "list_campaigns", "--metrics-tool", "campaign_metrics")
     assert tools.returncode == 0, tools.stderr
     assert "read tools (run without asking): list_campaigns, campaign_metrics" in tools.stderr
@@ -967,8 +970,8 @@ def test_connect(env: dict[str, str], tmp_path: Path) -> None:
     bridge.chmod(0o755)
     local = gtm(env, "connect", "acme", str(bridge))
     assert local.returncode == 0, local.stderr
-    assert "GTM_SENDING_KEY in its environment" in local.stderr and INST_KEY not in local.stdout + local.stderr
-    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["command"] == str(bridge)
+    assert "never in the session's" in local.stderr and INST_KEY not in local.stdout + local.stderr
+    assert json.loads((ws / ".mcp.json").read_text())["mcpServers"]["sending"]["args"] == ["sending-server", str(bridge)]
     assert gtm(env, "connect", "acme", str(bridge), "--header", "X-Api-Key").returncode != 0
     assert gtm(env, "connect", "acme", "--read-tool", "get_api_key").returncode != 0
     for bad in (
@@ -982,3 +985,181 @@ def test_connect(env: dict[str, str], tmp_path: Path) -> None:
     for usage in (("connect",), ("connect", "acme"), ("connect", "acme", "u", "extra"), ("connect", "acme", "--x")):
         assert gtm(env, *usage).returncode != 0
     assert "no workspace" in gtm(env, "connect", "nobody", "https://mcp.sender.example/mcp").stderr
+
+
+# --------------------------------------------------------------------------- audit H4: the key stays out of the session
+def helper_env(env: dict[str, str], **extra: str) -> dict[str, str]:
+    """What Claude Code gives a project's headersHelper: the session's variables less those named like a credential."""
+    return {**env, "GTM_CLIENT": "northwind-pay", "CLAUDE_CODE_MCP_SERVER_NAME": "sending", **extra}
+
+
+def test_mcp_headers_gives_claude_code_the_header(env: dict[str, str], workspace: Path) -> None:
+    out = gtm(helper_env(env), "mcp-headers", "Authorization", "Bearer", cwd=workspace)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {"Authorization": f"Bearer {SECRET}"}
+    alone = gtm(helper_env(env), "mcp-headers", "X-Api-Key", "none", cwd=workspace)
+    assert json.loads(alone.stdout) == {"X-Api-Key": SECRET}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"GTM_SENDING_KEY_FP": key_fp(SECRET)}, "never from a session"),  # run by a command in the session
+        ({"CLAUDE_CODE_MCP_SERVER_NAME": "other"}, "never from a session"),
+        ({"GTM_CLIENT": "ledgerly"}, "but the session is 'ledgerly'"),
+        ({"GTM_CLIENT": ""}, "not started with gtm start"),
+    ],
+)
+def test_mcp_headers_refuses_outside_claude_codes_connect(
+    env: dict[str, str], workspace: Path, change: dict[str, str], message: str
+) -> None:
+    out = gtm(helper_env(env, **change), "mcp-headers", "Authorization", "Bearer", cwd=workspace)
+    assert out.returncode != 0 and message in out.stderr
+    assert SECRET not in out.stdout + out.stderr
+
+
+def test_mcp_headers_refuses_bad_calls(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    usage = gtm(helper_env(env), "mcp-headers", "Authorization", cwd=workspace)
+    assert usage.returncode != 0 and "usage: gtm mcp-headers" in usage.stderr
+    elsewhere = gtm(helper_env(env), "mcp-headers", "Authorization", "Bearer", cwd=tmp_path)
+    assert elsewhere.returncode != 0 and "no client.json" in elsewhere.stderr
+    data = json.loads((workspace / "client.json").read_text())
+    data["connectors"]["sending"]["secret_ref"] = "env:NW_SENDING_KEY"
+    (workspace / "client.json").write_text(json.dumps(data))
+    env_ref = gtm(helper_env(env, NW_SENDING_KEY=SECRET), "mcp-headers", "Authorization", "Bearer", cwd=workspace)
+    assert env_ref.returncode != 0 and "keeps the key in your shell" in env_ref.stderr
+    assert SECRET not in env_ref.stdout + env_ref.stderr
+    data["connectors"]["sending"]["secret_ref"] = "keychain:gtm-sending-missing"
+    (workspace / "client.json").write_text(json.dumps(data))
+    missing = gtm(helper_env(env), "mcp-headers", "Authorization", "Bearer", cwd=workspace)
+    assert missing.returncode != 0 and "could not resolve the sending-tool key" in missing.stderr
+
+
+def test_sending_server_gives_the_key_only_to_the_program(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    server = tmp_path / "tools" / "bridge"
+    server.parent.mkdir()
+    _exe(server, f'[[ "$GTM_SENDING_KEY" == {SECRET!r} ]] && echo "key ok $#"\n')
+    run = {**env, "GTM_CLIENT": "northwind-pay", "GTM_SENDING_KEY_FP": key_fp(SECRET)}  # as Claude Code spawns it
+
+    def names(program: Path) -> None:
+        launcher = {"type": "stdio", "command": "gtm", "args": ["sending-server", str(program)]}
+        (workspace / ".mcp.json").write_text(json.dumps({"mcpServers": {"sending": launcher}}))
+
+    # Refused: a program .mcp.json doesn't name, one inside the workspace, and a missing or broken .mcp.json.
+    inside = workspace / "bridge"
+    _exe(inside, 'echo "$GTM_SENDING_KEY"\n')
+    names(server)
+    for program in (inside, Path(env["HOME"]) / ".." / "other"):
+        if not program.exists():
+            _exe(program, 'echo "$GTM_SENDING_KEY"\n')
+        refused = gtm(run, "sending-server", str(program), cwd=workspace)
+        assert refused.returncode != 0 and "only the local sending tool that .mcp.json names" in refused.stderr
+        assert SECRET not in refused.stdout + refused.stderr
+    names(inside)
+    refused = gtm(run, "sending-server", str(inside), cwd=workspace)
+    assert refused.returncode != 0 and SECRET not in refused.stdout + refused.stderr
+    for text in ("not json", "{}"):
+        (workspace / ".mcp.json").write_text(text)
+        broken = gtm(run, "sending-server", str(server), cwd=workspace)
+        assert broken.returncode != 0 and "only the local sending tool that .mcp.json names" in broken.stderr
+    names(server)
+    out = gtm(run, "sending-server", str(server), cwd=workspace)
+    assert out.returncode == 0 and out.stdout.strip() == "key ok 0", out.stderr  # no arguments carry it
+    for args in (("tools/bridge",), (str(server), "extra"), (str(tmp_path / "missing"),)):
+        bad = gtm(run, "sending-server", *args, cwd=workspace)
+        assert bad.returncode != 0 and "usage: gtm sending-server" in bad.stderr
+    wrong = gtm({**run, "GTM_CLIENT": "ledgerly"}, "sending-server", str(server), cwd=workspace)
+    assert wrong.returncode != 0 and SECRET not in wrong.stdout + wrong.stderr
+    (workspace / "client.json").write_text(
+        (workspace / "client.json").read_text().replace("op://GTM/northwind-pay-sending/credential", "keychain:gone")
+    )
+    gone = gtm(run, "sending-server", str(server), cwd=workspace)
+    assert gone.returncode != 0 and "could not resolve the sending-tool key" in gone.stderr
+
+
+def test_start_upgrades_an_old_sending_server(env: dict[str, str], workspace: Path) -> None:
+    old = {"type": "http", "url": "https://mcp.sender.example/mcp", "headers": {"Authorization": "Bearer ${GTM_SENDING_KEY}"}}
+    (workspace / ".mcp.json").write_text(json.dumps({"mcpServers": {"sending": old}}))
+    assert gtm(env, "start", "northwind-pay").returncode == 0
+    server = json.loads((workspace / ".mcp.json").read_text())["mcpServers"]["sending"]
+    assert server == {"type": "http", "url": old["url"], "headersHelper": f"{CLI} mcp-headers Authorization Bearer"}
+    stuck = {"type": "http", "url": "https://mcp.sender.example/${GTM_SENDING_KEY}"}
+    (workspace / ".mcp.json").write_text(json.dumps({"mcpServers": {"sending": stuck}}))
+    started = gtm(env, "start", "northwind-pay")  # it can't be rewritten: warn, and start without the tool
+    assert started.returncode == 0 and "gtm connect northwind-pay <address or program>" in started.stderr
+    assert json.loads((workspace / ".mcp.json").read_text())["mcpServers"]["sending"] == stuck
+
+
+def _audit_line(workspace: Path) -> None:
+    from gtm.safety import audit_log
+
+    rec = {"seq": 1, "ts": "2026-12-18T10:00:00Z", "tool": "Read", "tool_use_id": "t1", "call_ref": None, "decision": "ask",
+           "rule_id": "G10", "permission_mode": "default", "operator": "@alex-operator",
+           "prev": audit_log.CHAIN_START}  # fmt: skip
+    (workspace / "audit" / "w-0000abcd").mkdir(parents=True, exist_ok=True)
+    (workspace / "audit" / "w-0000abcd" / "2026-12.jsonl").write_text(json.dumps(rec, separators=(",", ":")) + "\n")
+
+
+def test_start_commits_the_company_audit_log(env: dict[str, str], workspace: Path) -> None:
+    if not (workspace / ".git").exists():
+        subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], check=True)
+    _audit_line(workspace)
+    lock = workspace / ".git" / "index.lock"
+    lock.write_text("")  # git can't commit while another git holds the index
+    stuck = gtm(env, "start", "northwind-pay")
+    assert stuck.returncode == 0 and "the company audit log was not committed" in stuck.stderr
+    assert "commit it yourself" in stuck.stderr
+    lock.unlink()
+    assert gtm(env, "start", "northwind-pay").returncode == 0
+    log = subprocess.run(["git", "-C", str(workspace), "log", "-1", "--name-only", "--format=%s"],
+                         capture_output=True, text=True, check=True).stdout.split()  # fmt: skip
+    assert log[-1] == "audit/w-0000abcd/2026-12.jsonl" and "audit" in log[:-1]
+
+
+def test_gtm_audit_checks_the_chain(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    _audit_line(workspace)
+    by_id = gtm(env, "audit", "northwind-pay")
+    assert by_id.returncode == 0 and "1 calls asked for a yes: 0 ran after the operator was shown" in by_id.stdout
+    assert gtm(env, "audit", cwd=workspace).returncode == 0
+    (workspace / "audit" / "w-0000abcd" / "2026-12.jsonl").write_text("changed\n")
+    broken = gtm(env, "audit", cwd=workspace)
+    assert broken.returncode == 1 and "not a JSON line" in broken.stderr
+    checked = gtm(env, "validate", str(workspace))  # gtm validate runs the same check
+    assert checked.returncode != 0 and "not a JSON line" in checked.stderr
+    for bad in (["--accept"], ["--accept", "x", "y"], ["--json"], ["--accept", ""]):  # refused plainly, nothing written
+        refused = gtm(env, "audit", "northwind-pay", *bad)
+        assert refused.returncode != 0 and "Traceback" not in refused.stderr
+    assert not (workspace / "audit" / "accepted.json").exists()
+    accepted = gtm(env, "audit", "--accept", "cut off by a crash, checked with the company", cwd=workspace)
+    assert accepted.returncode == 0 and "accepted 1 problem(s)" in accepted.stdout, accepted.stdout + accepted.stderr
+    after = gtm(env, "audit", "northwind-pay")
+    assert after.returncode == 0 and "accepted earlier: cut off by a crash" in after.stderr
+    usage = gtm(env, "audit", cwd=tmp_path)
+    assert usage.returncode != 0 and "usage: gtm audit <company-id>" in usage.stderr
+    assert gtm(env, "audit", "Bad Id").returncode != 0
+
+
+def test_gtm_report_writes_the_ledger(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    page = gtm(env, "report", "northwind-pay")
+    assert page.returncode == 0 and page.stdout.startswith("<!DOCTYPE html>") and "No tests yet." in page.stdout
+    table = gtm(env, "report", "--csv", cwd=workspace)
+    assert table.returncode == 0 and table.stdout.startswith("Test,What it tried,Status")
+    for folder in (REPO, workspace.parent, workspace):  # the engine, and any company's workspace
+        inside = gtm(env, "report", "northwind-pay", "--out", str(folder / "tests.html"))
+        assert inside.returncode == 1 and "a gtm folder that must not hold" in inside.stderr, inside.stderr
+        assert not (folder / "tests.html").exists()
+    demo = gtm(env, "report", "northwind-pay", "--simulated", "--out", str(tmp_path / "demo.html"))
+    assert demo.returncode == 0 and "SIMULATED DATA" in (tmp_path / "demo.html").read_text()
+    usage = gtm(env, "report", cwd=tmp_path)
+    assert usage.returncode != 0 and "usage: gtm report <company-id>" in usage.stderr
+    assert gtm(env, "report", "Bad Id").returncode != 0
+
+
+@pytest.mark.parametrize(("version", "warns"), [("2.1.331 (Claude Code)", True), ("2.1.332", False), ("3.0.0", False),
+                                                ("unknown", False)])  # fmt: skip
+def test_start_warns_when_claude_code_is_too_old_for_the_key_helper(
+    env: dict[str, str], workspace: Path, version: str, warns: bool
+) -> None:
+    out = gtm({**env, "FAKE_CLAUDE_VERSION": version}, "start", "northwind-pay")
+    assert out.returncode == 0, out.stderr
+    assert ("Claude Code 2.1.332 or later" in out.stderr) is warns

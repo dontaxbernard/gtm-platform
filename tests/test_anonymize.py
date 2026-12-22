@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 
 import pytest
-from conftest import client_fixture
+from conftest import client_fixture, examples
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from gtm.safety import anonymize as an
 
@@ -202,3 +205,55 @@ def test_redact_swallows_legal_suffixes() -> None:
     assert an.redact("Acme Health, Inc. ships weekly", terms) == "{{company}} ships weekly"
     assert an.redact("Acme Health Inc ships", terms) == "{{company}} ships"
     assert an.redact("Acme Corporate deal", terms) == "{{company}} Corporate deal"
+
+
+@pytest.mark.parametrize("text", ["N0rthwind Pay", "Nοrthwind Pay", "NОRTHWIND PAY", "Ｎｏｒｔｈｗｉｎｄ Pay", "n0rthw1nd-pay"])
+def test_look_alike_spellings_are_found_and_redacted(text: str) -> None:
+    # Audit 2026-12-17: a zero for an o, or a Greek or Cyrillic letter, used to slip past the name check.
+    found = an.find_identifiers(f"we saw {text} lift", ["Northwind Pay"])
+    assert [f.match for f in found] == [text]
+    assert an.redact(f"we saw {text} lift", ["Northwind Pay"]) == "we saw {{company}} lift"
+
+
+def _old_spans(text: str, term: str) -> set[tuple[int, int]]:
+    """The name matcher before the 2026-12-17 audit, copied as it was, to prove the new one finds no less."""
+    parts = [re.escape(p) for p in re.split(r"[\s_-]+", term) if p]
+    body = r"[\s_-]*".join(parts)
+    old = re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])", re.IGNORECASE)
+    return {(m.start(), m.end()) for m in old.finditer(text)}
+
+
+_NAME_CHARS = st.sampled_from([*"NorthwindSlAE ", "-", "_"])
+_TEXT_CHARS = st.sampled_from([*"NorthwindSolAE01543$|!@ ,.-_\nIіοＮ", "\u200b", "\u0307"])
+
+
+@settings(max_examples=examples(300))
+@given(term=st.text(_NAME_CHARS, min_size=3, max_size=10), text=st.text(_TEXT_CHARS, max_size=40))
+def test_the_look_alike_matcher_finds_everything_the_old_one_found(term: str, text: str) -> None:
+    new = {(s, e) for s, e, _ in an._identifier_spans(text, [term])}
+    assert _old_spans(text, term) <= new
+
+
+@pytest.mark.parametrize("text", ["|Northwind|Acme|", "$Northwind", "@Northwind", "| N0rthwind |", "(Northwind)"])
+def test_separators_next_to_a_name_still_count_as_boundaries(text: str) -> None:
+    # Council 2026-12-17: folding "|" and "$" into letters had let markdown tables past the name check.
+    assert len(an.find_identifiers(text, ["Northwind"])) == 1
+    assert "Northwind" not in an.redact(text, ["Northwind"]).replace("N0rthwind", "")
+
+
+@pytest.mark.parametrize("text", ["North\u200bwind", "North\u00adwind", "No\u0307rthwind", "N\ufefforthwind"])
+def test_invisible_and_combining_characters_inside_a_name_are_found(text: str) -> None:
+    assert [f.match for f in an.find_identifiers(f"see {text} now", ["Northwind"])] == [text]
+
+
+def test_numbers_and_plain_words_are_not_read_as_short_names() -> None:
+    text = "we sent 501 emails, 305 replied, 4170 total; all of us hail the wall"
+    assert an.find_identifiers(text, ["Sol", "Eos", "Alto", "Ali", "Hall"]) == []
+    assert an.redact("Version 501 of Sol, Inc.", ["Sol"]) == "Version 501 of {{company}}"
+    # A name made only of digits is still matched by its digits.
+    assert [f.match for f in an.find_identifiers("call 1800 today", ["1800"])] == ["1800"]
+
+
+def test_a_capital_i_may_stand_for_l_but_a_small_i_may_not() -> None:
+    assert [f.match for f in an.find_identifiers("PayPaI and Hail", ["PayPal", "Hall"])] == ["PayPaI"]
+    assert an.find_identifiers("Northwinds and North wind", ["Northwind"]) == []

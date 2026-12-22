@@ -102,6 +102,7 @@ def test_the_daily_cap_admits_launches_only_while_the_total_fits(plans: list[int
                 "pattern_keys": ["subject_line.question"],
                 "audience": f"list-{i}",  # separate lists, so only the cap can refuse a launch
                 "daily_sends": sends,
+                "planned_per_arm": 1000,
                 "now": NOW,
             }
             if sends > cap:

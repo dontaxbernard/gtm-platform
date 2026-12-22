@@ -18,7 +18,7 @@ Check it's working: open Claude Code in a company workspace with `gtm start <com
 
 ## Daily workflow
 
-1. **Open the company**: `gtm start acme`. Claude Code opens in Acme's workspace with Acme's key loaded for this session only. Before it opens, it checks that the company is active, the plugin is new enough and the workspace's index is current. If any check fails, it refuses and prints the command that fixes it. For example, a stale index prints the `build_index.py` command to run. It also tells you about uncommitted work and a brain copy that's behind.
+1. **Open the company**: `gtm start acme`. Claude Code opens in Acme's workspace. Acme's key stays in your keychain: the sending tool's connection fetches it when Claude Code connects it, so the session never holds it. A workspace connected before 18 Dec 2026 is switched to this on its first start, and only `.mcp.json` is committed (your other changes are left as they are). Before it opens, it checks that the company is active, the plugin is new enough and the workspace's index is current. If any check fails, it refuses and prints the command that fixes it. For example, a stale index prints the `build_index.py` command to run. It also tells you about uncommitted work and a brain copy that's behind.
 2. **Read the session start.** Claude shows:
    - running experiments and how far along they are;
    - the shared-brain lessons that match this company's channel, segment and offer;
@@ -41,6 +41,10 @@ What Claude **can't** do, by design:
 If you hit one of these, Claude explains which rule stopped it.
 
 `gtm status [company-id]` shows the same summary in your terminal without opening Claude Code.
+
+`gtm report <company-id> --out ~/Desktop/<company-id>-tests.html` writes one page with every test the company ran, then `open ~/Desktop/<company-id>-tests.html` shows it: what each test tried, when, each version's counts and rate, the result and why, the lift and its 95% range, the chance it beats the control against the bar it needed, how sure the engine is of the direction, guardrails, the engine's own warnings, what was done about it (rolled out, or recorded as what not to repeat), pipeline if recorded, and whether the numbers were read from the sending tool or entered by hand. A result appears only once a test has concluded. It is what to put on screen for a manager. `--csv` gives the same rows for a spreadsheet. For a demo on made-up numbers, add `--simulated`: every result is then labelled Simulated. It reads only what the engine recorded and changes nothing. The file holds the company's results: send it to them and delete your copy (`gtm offboard` can't find it, and a folder that syncs to a cloud drive copies it there).
+
+Every tool call in a company workspace is logged in its `audit/` folder, the company's own record (`gtm start` commits it; push it with the rest of your work). `gtm audit <company-id>` checks it and counts the calls that asked for your yes and what happened to each: see [runbooks/audit-log.md](runbooks/audit-log.md).
 
 ## Running an experiment
 
