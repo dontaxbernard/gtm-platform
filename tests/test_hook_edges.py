@@ -461,11 +461,15 @@ def test_lessons_picked_for_a_company() -> None:
     assert [x["id"] for x in session_start.matching_lessons(index, client, 8)] == ["L-email"]
 
 
-def test_open_experiment_lines(client_ws: Path) -> None:
-    lines, overdue = session_start.experiment_lines(
-        [{"id": "D1", "status": "planned"}, {"id": "D2", "status": "running", "started": "2026-12-01"}], {}
-    )
-    assert lines[0] == "- D1: planned (not locked)" and lines[1].endswith("no snapshot attached") and overdue == []
+def test_open_experiment_lines(client_ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decisions = [{"id": "D1", "status": "planned"}, {"id": "D2", "status": "running", "started": "2026-12-01"}]
+    # Set clock: a running experiment is overdue after day 21, three times the 7-day default minimum.
+    monkeypatch.setenv("GTM_FAKE_NOW", "2026-12-22T23:59:59Z")
+    lines, overdue = session_start.experiment_lines(decisions, {})
+    assert lines == ["- D1: planned (not locked)", "- D2: day 21 of 7, no snapshot attached"] and overdue == []
+    monkeypatch.setenv("GTM_FAKE_NOW", "2026-12-23T00:00:00Z")
+    lines, overdue = session_start.experiment_lines(decisions, {})
+    assert lines[1] == "- D2: day 22 of 7, no snapshot attached" and overdue == ["D2"]
 
 
 def test_context_that_wont_fit_is_cut_with_a_mark() -> None:
