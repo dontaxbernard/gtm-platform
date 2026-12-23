@@ -183,3 +183,66 @@ def test_milestones_none_when_there_is_nothing_to_estimate() -> None:
     assert m is not None and m["alarms_armed"]["days"] == 0
     assert m["normal_result"]["delivered_per_arm"] == 600 and m["normal_result"]["days"] == 24
     assert m["normal_result"]["required_p_beat"] == 0.8 and m["normal_result"]["waits_on"] == "sends"
+
+
+def _planned(n: int, **prereg_over: Any) -> dict[str, Any]:
+    d = decision()
+    d["prereg"].update(planned_per_arm=n, **prereg_over)
+    return d
+
+
+def test_detectable_sizes_the_test_from_the_planned_audience() -> None:
+    # Council 2026-12-17: it used to report the medium bar's 500 per arm, whatever the plan would send.
+    out = prereg.detectable(_planned(500), 0.02, "assumed: no concluded test yet")
+    assert out is not None and out["min_detectable_lift"] == "+117% (2.0% to 4.3%)"
+    assert out["best_confidence"] == "medium" and out["expected_positive_replies_per_arm"] == 10.0
+    assert "8 times in 10" in out["meaning"] and "lock_refuses" not in out
+    big = prereg.detectable(_planned(1000), 0.02, "x")
+    assert big is not None and big["best_confidence"] == "high" and big["min_detectable_lift"] == "+94% (2.0% to 3.9%)"
+    low = prereg.detectable(_planned(400, min_delivered_per_arm=300), 0.05, "x")
+    assert low is not None and low["best_confidence"] == "low" and "low confidence" in low["meaning"]
+
+
+def test_the_230_contact_pilot_is_flagged_on_both_counts() -> None:
+    out = prereg.detectable(_planned(115), 0.02, "assumed: no concluded test yet")
+    assert out is not None and out["best_confidence"] == "insufficient"
+    assert out["min_detectable_lift"] == "none: 115 per arm is too few for the test to be called at all"
+    assert out["expected_positive_replies_per_arm"] == 2.3 and "meaning" not in out
+    under_min, too_few = out["lock_refuses"]
+    assert "under the plan's own minimum of 500" in under_min
+    assert "about 2.3 positive_replies, under the 5 per arm" in too_few
+
+
+def test_size_problems() -> None:
+    assert prereg.size_problems(decision(type="strategy"), 0.02, "x") == []
+    assert prereg.size_problems(decision(), 0.02, "x") == [
+        "the plan states no planned_per_arm (how many contacts each arm will be sent to)"
+    ]
+    assert prereg.size_problems(_planned(600), 0.02, "x") == []
+    assert prereg.size_problems(_planned(600), None, "none") == []  # no rate: only the minimum is checked
+    phone = _planned(600, primary_metric="phone_meeting_rate")
+    assert prereg.size_problems(phone, 0.0001, "x") == []  # counted in connects: no per-email estimate
+    zero = prereg.size_problems(_planned(600), 0.0, "this company's 1 concluded test(s)")
+    assert zero == [
+        "at a 0.0% rate (this company's 1 concluded test(s)), each arm can expect about 0.0 positive_replies, under"
+        " the 5 per arm any confidence needs, so the result would be 'insufficient'"
+    ]
+
+
+def test_detectable_explains_when_it_has_no_estimate() -> None:
+    d = _planned(600)
+    assert prereg.detectable(d, None, "none") == {
+        "none": "no estimate: no concluded test and no assumed rate for positive_reply_rate"
+    }
+    assert prereg.detectable(decision(), 0.02, "x") == {
+        "none": "no estimate: the plan states no planned_per_arm; lock needs it"
+    }
+    d["prereg"]["primary_metric"] = "linkedin_positive_reply_rate"
+    assert prereg.detectable(d, 0.02, "x") == {
+        "none": "no estimate: this test counts connection_requests_accepted, not delivered emails"
+    }
+    assert prereg.detectable(decision(type="strategy"), 0.02, "x") is None
+    zero = prereg.detectable(_planned(600), 0.0, "x")
+    assert zero is not None and zero["min_detectable_lift"] == "none: no lift from a 0.0% rate can reach the bar"
+
+

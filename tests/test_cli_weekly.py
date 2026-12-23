@@ -45,7 +45,7 @@ def test_review_release_loop_and_undo(env: dict[str, str], tmp_path: Path) -> No
         commit(root)
     unfinished = gtm(env, "review", "--keep")
     rec = recorded(env)
-    assert rec["mode"] == "review" and rec["key_sha"] is None and rec["args"] == ["/gtm:friday-review"]
+    assert rec["mode"] == "review" and rec["key_fp"] is None and rec["key_in_env"] is False and rec["args"] == ["/gtm:friday-review"]
     assert rec["cwd"] == str(session) and sorted(p.name for p in (session / "clients").iterdir()) == [
         "gtm-client-acme",
         "gtm-client-globex",

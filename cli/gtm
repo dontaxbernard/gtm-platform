@@ -17,6 +17,9 @@
 set -euo pipefail
 
 GTM_ROOT="$(cd "$(dirname "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")/.." && pwd)"
+# A customer install carries its own Python and pinned packages (cli/install-customer.sh). Everything below, and the
+# Claude Code session and hooks gtm starts, uses them first.
+[[ ! -x "$GTM_ROOT/.venv/bin/python3" ]] || export PATH="$GTM_ROOT/.venv/bin:$PATH"
 VERSION="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$GTM_ROOT/.claude-plugin/plugin.json")"
 GTM_HOME="${GTM_HOME:-$HOME/gtm}"
 REVIEW_DIR="${GTM_REVIEW_DIR:-$GTM_HOME/gtm-review}"
@@ -41,13 +44,14 @@ Usage: gtm <command> [args]
                           API key (stored in your keychain) and the tool's MCP address, creates and
                           connects its workspace, registers it with lesson sharing off, and optionally
                           creates its private GitHub repo
-  start <company-id>      Open Claude Code in that company's workspace with its key loaded for this
-                          session only (runs pre-flight checks first)
+  start <company-id>      Open Claude Code in that company's workspace (runs pre-flight checks first).
+                          The key stays out of the session: the sending tool fetches it when it connects
   key <company-id>        Add or replace the company's sending-tool key (--remove deletes it)
   connect <company-id> [<mcp-url>|<local-command-path>]
-                          Connect the company's sending tool: writes the workspace's .mcp.json with the
-                          key sent in a header (default "Authorization: Bearer <key>"), or for a
-                          local server, in its environment as GTM_SENDING_KEY; with
+                          Connect the company's sending tool: writes the workspace's .mcp.json so the
+                          key is fetched from your keychain when the tool connects and sent in a header
+                          (default "Authorization: Bearer <key>"), or for a local server, put in that
+                          program's environment as GTM_SENDING_KEY; never in the session's. With
                           --read-tool/--metrics-tool, names the tools that only read and the
                           campaign-report tools whose numbers are imported
   offboard <company-id>   Leaving a company: withdraws its lessons from your shared brain, deletes its
@@ -69,6 +73,10 @@ Usage: gtm <command> [args]
                           valid, risky or invalid and the row numbers to fix. Advice only: it saves
                           nothing, never prints an address, and blocks nothing
   status [company-id]     Active company, open experiments, shared-brain version gap, lesson warnings
+  report [company-id]     One ledger of the company's tests (HTML, or --csv), for a manager to read;
+                          --out FILE writes it (never inside gtm's folders); --simulated labels demo data
+  audit [company-id]      Check the company's audit log (audit/ in its repo) and count what each asked call did
+                          (--accept REASON records why the problems found now are expected)
   validate [dir]          validate.py + build_index.py --check + scan_leaks.py (+ tests in gtm-platform)
   setup                   Create your personal home and shared brain (onboard runs it when needed)
   version                 Print the platform version
@@ -256,7 +264,7 @@ ask_username() {  # ask_username <what Enter does>: on a terminal only, asks onc
   # shortcut: checks the characters and length only (GitHub also refuses a double hyphen); gh would confirm it exists.
   [[ -t 0 ]] || return 0
   local name dropped
-  name="$(ask "gtm could not find your GitHub username. Type it once to save it (no @, for example octocat), or press Enter $1:" "" "nothing was saved")" || exit 1
+  name="$(ask "gtm could not find your GitHub username. Type it once to save it (no @, for example octocat; no GitHub account? a short name such as jane-smith works), or press Enter $1:" "" "nothing was saved")" || exit 1
   # The rest of a paste made at the question would otherwise be typed into whatever starts next (Claude Code).
   dropped="$(drop_pasted_ahead)" || die "could not clear the rest of what was pasted, so gtm stopped here; nothing was saved"
   [[ "$dropped" == 0 ]] || warn "ignored $(plural_lines "$dropped") after your answer: not used, not run. Run them again after this finishes."
@@ -356,25 +364,95 @@ preflight() {  # $1 = workspace
   fi
 }
 
-launch_claude() {  # launch_claude <workspace> [prompt]: resolve the key, then exec Claude Code there
-  local dir="$1" id ref key operator
+sending_key() {  # sending_key <workspace>: prints the company's sending-tool key, for capture only
+  local dir="$1" id ref
   id="$(client_field "$dir/client.json" id)"
   ref="$(client_field "$dir/client.json" connectors.sending.secret_ref)"
   [[ -n "$ref" ]] || die "client.json has no connectors.sending.secret_ref"
+  # An env: reference means the key is in the shell that starts Claude Code, so every command the assistant
+  # runs would inherit it (audit H4).
+  [[ "$ref" != env:* ]] || die "secret_ref $ref keeps the key in your shell, where the session could read it; save it to your keychain with: gtm key $id"
+  resolve_secret "$ref"
+}
+
+key_fingerprint() {  # length:sha256 of the key on stdin: lets the guard spot the key without holding it
+  python3 -c 'import hashlib, sys; k = sys.stdin.buffer.read(); print(f"{len(k)}:{hashlib.sha256(k).hexdigest()}")'
+}
+
+mcp_workspace() {  # mcp_workspace: the company workspace Claude Code runs a sending-server command from
+  [[ -f client.json ]] || die "run by Claude Code from a company workspace (no client.json in $PWD)"
+  local id; id="$(client_field client.json id)"
+  [[ -n "${GTM_CLIENT:-}" && "$GTM_CLIENT" == "$id" ]] || die "this workspace is '$id' but the session is '${GTM_CLIENT:-not started with gtm start}'"
+}
+
+cmd_mcp_headers() {  # gtm mcp-headers <header> <scheme>: Claude Code's headersHelper for the sending server
+  [[ $# -eq 2 ]] || die "usage: gtm mcp-headers <header> <scheme|none> (run by Claude Code, not by hand)"
+  # Claude Code runs a project's headersHelper with every variable named like a credential removed, so the
+  # fingerprint `gtm start` gives the session is missing there; a command the session runs still has it.
+  [[ "${CLAUDE_CODE_MCP_SERVER_NAME:-}" == sending && -z "${GTM_SENDING_KEY_FP:-}" ]] \
+    || die "gtm mcp-headers is run by Claude Code when it connects the sending tool (Claude Code 2.1.332 or later), never from a session"
+  mcp_workspace
+  local key; key="$(sending_key "$PWD")" || die "could not resolve the sending-tool key"
+  [[ -n "$key" ]] || die "the sending-tool key is empty"
+  printf '%s' "$key" | python3 -c 'import json, sys
+header, scheme = sys.argv[1], sys.argv[2]
+key = sys.stdin.read()
+print(json.dumps({header: key if scheme == "none" else f"{scheme} {key}"}))' "$1" "$2"
+}
+
+cmd_sending_server() {  # gtm sending-server <command>: start a local sending tool with its key in its environment only
+  [[ $# -eq 1 && "$1" == /* && -x "$1" ]] || die "usage: gtm sending-server <absolute path of the local MCP server> (run by Claude Code, not by hand)"
+  mcp_workspace
+  # Only the program this workspace's .mcp.json names (a control file the guard protects), and never one inside
+  # the workspace or the engine, which a session can write.
+  python3 - "$1" "$PWD" "$GTM_ROOT" <<'PY' || die "gtm sending-server starts only the local sending tool that .mcp.json names, outside the workspace and the engine; connect it again with: gtm connect ${GTM_CLIENT} <program>"
+import json, os, sys
+program, workspace, engine = sys.argv[1], *(os.path.realpath(p) for p in sys.argv[2:])
+try:
+    server = json.load(open(".mcp.json", encoding="utf-8"))["mcpServers"]["sending"]
+except Exception:
+    sys.exit(1)
+real = os.path.realpath(program)
+inside = any(os.path.commonpath([real, root]) == root for root in (workspace, engine))
+sys.exit(0 if isinstance(server, dict) and server.get("args") == ["sending-server", program] and not inside else 1)
+PY
+  local key; key="$(sending_key "$PWD")" || die "could not resolve the sending-tool key"
+  [[ -n "$key" ]] || die "the sending-tool key is empty"
+  GTM_SENDING_KEY="$key" exec "$1"
+}
+
+claude_supports_key_helper() {  # true unless `claude --version` names a version older than 2.1.332
+  local v; v="$("$CLAUDE_BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" || true
+  [[ -n "$v" ]] || return 0  # unknown: say nothing rather than guess
+  python3 -c 'import sys; v = tuple(map(int, sys.argv[1].split("."))); sys.exit(0 if v >= (2, 1, 332) else 1)' "$v"
+}
+
+launch_claude() {  # launch_claude <workspace> [prompt]: check the key, then exec Claude Code there without it
+  local dir="$1" id key operator fp
+  id="$(client_field "$dir/client.json" id)"
   preflight "$dir"
-  key="$(resolve_secret "$ref")" || die "could not resolve the sending-tool key for $id"
+  claude_supports_key_helper || warn "the sending tool fetches its key through Claude Code 2.1.332 or later; update Claude Code (claude update), or the sending tool won't connect"
+  key="$(sending_key "$dir")" || die "could not resolve the sending-tool key for $id"
   [[ -n "$key" ]] || die "the sending-tool key for $id is empty (replace it with: gtm key $id)"
+  fp="$(printf '%s' "$key" | key_fingerprint)"
+  key=""
+  # A sending server written before the key left the session is rewritten (only .mcp.json is committed). One that
+  # can't be rewritten just won't connect: the session still starts for work that doesn't use the sending tool.
+  python3 "$SCRIPTS/bootstrap.py" upgrade-mcp "$dir" >/dev/null \
+    || warn "see the message above; if it says to connect again, the sending tool won't connect until you run: gtm connect $id <address or program>"
+  # The company's audit log (audit/) from earlier sessions is committed on its own, so it travels with the next push.
+  python3 "$SCRIPTS/bootstrap.py" commit-audit "$dir" >/dev/null || warn "the company audit log was not committed: see the message above"
   operator="$(operator_handle)"
   if [[ -z "$operator" ]]; then operator="$(ask_username "to skip")" || exit 1; fi
   info "starting Claude Code for $id as ${operator:-unknown} (plugin $VERSION)"
   [[ -n "$operator" ]] || warn "$(username_help) Until then this session's audit lines say unknown, and new tests and lessons can't be saved without an owner."
   cd "$dir"
-  # One company per session: the key exists only in this process environment.
-  unset GTM_MODE GTM_REF_SALT
+  # One company per session. The key is not in the session at all: the sending server fetches it itself.
+  unset GTM_MODE GTM_REF_SALT GTM_SENDING_KEY
   if [[ $# -ge 2 ]]; then
-    GTM_SENDING_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "$2"
+    GTM_SENDING_KEY_FP="$fp" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN" "$2"
   fi
-  GTM_SENDING_KEY="$key" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN"
+  GTM_SENDING_KEY_FP="$fp" GTM_CLIENT="$id" GTM_OPERATOR="$operator" exec "$CLAUDE_BIN"
 }
 
 workspace_for() {  # workspace_for <id>: validated workspace path
@@ -561,6 +639,7 @@ cmd_onboard() {
       fi
     fi
   else
+    info "the company has no GitHub? gtm offboard writes a copy of its tests, notes and history (not lead lists, spreadsheets, keys, exports or settings); until then this workspace is the only one, so back up this computer"
     info "to back the workspace up on the company's GitHub: gh repo create <company-org>/gtm-client-$id --private --source $dir --push"
   fi
 
@@ -596,7 +675,7 @@ cmd_connect() {
     python3 "$SCRIPTS/bootstrap.py" connect "$dir" --url "$url" --header "$header" --scheme "$scheme" >/dev/null \
       || die "could not connect the sending tool for $id"
     if [[ "$url" == /* ]]; then
-      info "connected the local sending tool for $id (it gets the key as GTM_SENDING_KEY in its environment, never as an argument)"
+      info "connected the local sending tool for $id (gtm starts it with the key as GTM_SENDING_KEY in its own environment, never in the session's)"
     else
       info "connected the sending tool for $id ($header: $([[ "$scheme" == none ]] || printf '%s ' "$scheme")<key>)"
     fi
@@ -639,6 +718,7 @@ cmd_key() {
   keychain_store "$item" key
   unset key
   info "saved the sending-tool key for $id ($item)"
+  info "a Claude Code session already open for $id still checks for the old key: close it and run gtm start $id"
 }
 
 cmd_sync() {
@@ -683,7 +763,7 @@ cmd_offboard() {
     breakdown="$downloads/$id-data-breakdown-$(date -u +%Y-%m-%d).md"
     # Never overwrite an earlier one (a rerun after NOT COMPLETE): number the new file instead.
     local n=2 base="${breakdown%.md}"
-    while [[ -e "$breakdown" ]]; do breakdown="$base-$n.md"; n=$((n + 1)); done
+    while [[ -e "$breakdown" || -e "${breakdown%.md}-workspace.zip" ]]; do breakdown="$base-$n.md"; n=$((n + 1)); done
   fi
   valid_id "$id"
   [[ -f "$REVIEW_DIR/registry/clients.json" ]] || die "no registry at $REVIEW_DIR (set GTM_REVIEW_DIR)"
@@ -706,6 +786,8 @@ cmd_offboard() {
 
   {
     printf '\nOffboarding %s (%s) will:\n' "$name" "$id"
+    printf '  - first write a breakdown of the company'"'"'s data: %s (gtm keeps no other copy)\n' "$breakdown"
+    [[ ! -d "$dir" ]] || printf '  - write the company a copy of its workspace next to that breakdown (same name, ending in -workspace.zip)\n'
     printf '  - withdraw every lesson and piece of evidence it contributed to your shared brain\n'
     printf '  - delete any unfinished or unaccepted weekly review (redo it with gtm review --fresh)\n'
     case "$secret_ref" in
@@ -713,15 +795,14 @@ cmd_offboard() {
       "") ;;
       *) printf '  - ask you to delete its key at %s (the receipt says NOT COMPLETE until you run it again with --key-deleted)\n' "$secret_ref" ;;
     esac
-    [[ ! -d "$dir" ]] || printf '  - delete your local copy of its workspace (%s)\n' "$dir"
-    printf '  - first write a breakdown of the company'"'"'s data for you to send them: %s (delete it once sent; gtm keeps no copy)\n' "$breakdown"
+    [[ ! -d "$dir" ]] || printf '  - then delete your local copy of its workspace (%s)\n' "$dir"
     printf '  - mark it inactive in your registry (its names stay blocked from the shared brain)\n'
     printf '  - delete Claude Code'"'"'s history of that workspace (transcripts, file backups, typed prompts, settings entry)\n'
-    printf 'The company keeps its own workspace repository.\n\n'
+    printf 'The company keeps its own workspace repository, if it has one.\n\n'
   } >&2
   if [[ -n "$warnings" ]]; then
     while IFS= read -r w; do warn "$w"; done <<<"$warnings"
-    printf 'Push anything the company should keep before continuing.\n\n' >&2
+    printf 'If the company has its own repository, push to it before continuing.\n\n' >&2
   fi
   if [[ -z "$yes" ]]; then
     local typed; typed="$(ask "Type the company id ($id) to confirm:" "")"
@@ -731,7 +812,7 @@ cmd_offboard() {
   # The breakdown comes first, before the key or anything else is deleted (and a bad path stops here).
   python3 "$SCRIPTS/offboard_company.py" breakdown --review "$REVIEW_DIR" --client-id "$id" --workspace "$dir" \
     --breakdown "$breakdown" --plugin-data "$PLUGIN_DATA" --review-session "$GTM_HOME/review-session" \
-    --gtm-home "$GTM_HOME" >/dev/null || die "could not write the data breakdown; nothing was deleted"
+    --gtm-home "$GTM_HOME" >/dev/null || die "could not write the company's data breakdown and copy; nothing was deleted"
 
   local key_status="not-applicable"
   case "$secret_ref" in
@@ -905,6 +986,29 @@ cmd_status() {
   python3 "$GTM_ROOT/hooks/session_start.py" --status --project-dir "$dir"
 }
 
+# gtm report [company-id] [--csv] [--out FILE] [--simulated]: one ledger of the company's tests, for a manager to read
+cmd_report() {
+  local dir
+  if [[ $# -ge 1 && "$1" != --* ]]; then valid_id "$1"; dir="$(client_dir "$1")"; shift;
+  elif [[ -f "$PWD/client.json" ]]; then dir="$PWD";
+  else die "usage: gtm report <company-id> [--csv] [--out FILE] [--simulated] (or run it inside a company workspace)"; fi
+  [[ -d "$dir" ]] || die "no workspace at $dir"
+  python3 "$SCRIPTS/report.py" "$dir" "$@"  # it refuses gtm's folders itself
+}
+
+# gtm audit [company-id] [--accept REASON]: check the company's own audit log and count its asks
+cmd_audit() {
+  local dir
+  if [[ $# -ge 1 && "$1" != --* ]]; then valid_id "$1"; dir="$(client_dir "$1")"; shift;
+  elif [[ -f "$PWD/client.json" ]]; then dir="$PWD";
+  else die "usage: gtm audit <company-id> [--accept REASON] (or run it inside a company workspace)"; fi
+  [[ -d "$dir" ]] || die "no workspace at $dir"
+  if [[ $# -gt 0 ]]; then
+    [[ $# -eq 2 && "$1" == "--accept" ]] || die "usage: gtm audit <company-id> [--accept REASON]"
+  fi
+  python3 "$SCRIPTS/audit_log.py" "$dir" "$@"
+}
+
 cmd_validate() {
   local dir="${1:-$PWD}" rc=0
   [[ -d "$dir" ]] || die "no directory $dir"
@@ -917,13 +1021,14 @@ cmd_validate() {
     registry=(--registry "$REVIEW_DIR/registry/clients.json")
   fi
   info "validate.py";        python3 "$SCRIPTS/validate.py" "$dir" ${registry[@]+"${registry[@]}"} || rc=1
+  if [[ -f "$dir/client.json" ]]; then info "audit_log.py"; python3 "$SCRIPTS/audit_log.py" "$dir" || rc=1; fi
   if [[ -f "$dir/index.json" ]]; then
     info "build_index.py --check"; python3 "$SCRIPTS/build_index.py" --root "$dir" --check || rc=1
   fi
   if [[ -d "$scan_root" ]]; then
     info "scan_leaks.py";    python3 "$SCRIPTS/scan_leaks.py" --root "$scan_root" ${registry[@]+"${registry[@]}"} || rc=1
   fi
-  if [[ "$dir" == "$GTM_ROOT" ]]; then
+  if [[ "$dir" == "$GTM_ROOT" && -d "$dir/tests" ]]; then
     info "pytest";           (cd "$GTM_ROOT" && python3 -m pytest -q) || rc=1
   fi
   [[ $rc -eq 0 ]] && info "all checks passed" || info "some checks failed"
@@ -935,6 +1040,8 @@ case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
   key) shift; cmd_key "$@" ;;
   connect) shift; cmd_connect "$@" ;;
+  mcp-headers) shift; cmd_mcp_headers "$@" ;;
+  sending-server) shift; cmd_sending_server "$@" ;;
   offboard) shift; cmd_offboard "$@" ;;
   sync) shift; cmd_sync "$@" ;;
   review) shift; cmd_review "$@" ;;
@@ -944,6 +1051,8 @@ case "${1:-help}" in
   schedule) shift; cmd_schedule "$@" ;;
   leads) shift; cmd_leads "$@" ;;
   status) shift; cmd_status "$@" ;;
+  report) shift; cmd_report "$@" ;;
+  audit) shift; cmd_audit "$@" ;;
   validate) shift; cmd_validate "$@" ;;
   setup) shift; [[ $# -eq 0 ]] || die "usage: gtm setup"; cmd_setup ;;
   --version|version) echo "gtm ${VERSION}" ;;

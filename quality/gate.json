@@ -28,6 +28,18 @@
       "sections": ["Where your data lives", "How results stay honest", "When I leave"]
     },
     {
+      "path": "docs/CUSTOMER_GUIDE.md",
+      "sections": [
+        "What it does, and what it doesn't",
+        "Before the install",
+        "Your sending tool",
+        "Install",
+        "Your data",
+        "Updates",
+        "If you stop using it"
+      ]
+    },
+    {
       "path": "docs/SECURITY.md",
       "sections": ["Threat model", "Data handling", "Company offboarding", "Reporting a vulnerability", "Guard rules"]
     },

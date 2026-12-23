@@ -1,6 +1,6 @@
 # Admin guide
 
-The one-time setup behind the engine: its repositories, GitHub settings, secrets and optional company-wide enforcement. You are the operator and the admin, so this guide is short. The spec's agency setup (a GitHub App, teams, a central runner) isn't needed under D16 ([IMPLEMENTATION_NOTES.md](IMPLEMENTATION_NOTES.md)). Each section below says what replaced it.
+The one-time setup behind the engine: its repositories, GitHub settings, secrets and optional company-wide enforcement. You are the operator and the admin, so this guide is short. The spec's agency setup (a GitHub App, teams, a central runner) isn't needed under D16 (see the implementation notes in the engine's repository). Each section below says what replaced it.
 
 ## Create the four repository types
 
@@ -85,4 +85,4 @@ Vault "GTM"
   ├── gtm-sending-globex    field: credential
   └── gtm-ref-salt          field: password      (copy of the keychain salt)
 ```
-`gtm start` reads the reference with `op read` when it opens the session. Vault (`vault:<path>#<field>`) and environment variables (`env:VAR`) work the same way. Keep one key per company, with the least access the work needs: read-only for campaigns and metrics unless you'll change campaigns from Claude Code. Rotation: [runbooks/key-leak.md](runbooks/key-leak.md).
+`gtm start` reads the reference with `op read` to check it, and the sending tool's connection reads it again when Claude Code connects it, so the key is never in the session. Vault (`vault:<path>#<field>`) works the same way. Claude Code removes variables named like a credential from that connection's environment, so sign the `op` CLI in through the 1Password app (not a service-account token in the environment) and keep Vault's token in its token file (not `VAULT_TOKEN`). An environment variable (`env:VAR`) is refused for the sending key, because it would leave the key in the session's shell. Keep one key per company, with the least access the work needs: read-only for campaigns and metrics unless you'll change campaigns from Claude Code. Rotation: [runbooks/key-leak.md](runbooks/key-leak.md).
