@@ -1,8 +1,9 @@
 name: branch rules
 
-# Ruleset drift (docs/ENTERPRISE_RULES.md, rule C12): main's live rules must require the checks the standards
-# depend on (gtm/safety/ruleset.py). It reads them with the run's own read-only token. No schedule: an unattended
-# run may not use the GitHub token (gtm/safety/workflows.py), so drift shows at the next pull request.
+# Ruleset drift (docs/ENTERPRISE_RULES.md, rule C12): fails when main's live rules lose a check listed in
+# SAVED_CHECKS (gtm/safety/ruleset.py), and warns, still green, about the ones not required yet. It reads them with
+# the run's own read-only token. No schedule: an unattended run may not use the GitHub token
+# (gtm/safety/workflows.py), so drift shows at the next pull request.
 
 on:
   pull_request:
@@ -39,5 +40,5 @@ jobs:
             echo "::error title=branch rules::GitHub would not show main's rules ($(head -c 200 "$RUNNER_TEMP/err.txt")). If this repository is private on GitHub Free, rulesets aren't available there: make it public or move to a paid plan, then re-run this check (docs/CI_CD.md)."
             exit 1
           fi
-      - name: Main requires every check the standards depend on
+      - name: Main still requires the checks in SAVED_CHECKS (warns about any not required yet)
         run: python scripts/check_ruleset.py "$RUNNER_TEMP/rules.json"
