@@ -45,7 +45,7 @@
         ],
         "guardrails_ok": true,
         "guardrail_breaches": [],
-        "p_best": 0.0021
+        "p_best": 0.0025
       },
       "B": {
         "role": "treatment",
@@ -60,12 +60,12 @@
         ],
         "guardrails_ok": true,
         "guardrail_breaches": [],
-        "p_best": 0.9979
+        "p_best": 0.9975
       }
     },
     "treatments": {
       "B": {
-        "p_beat": 0.9979,
+        "p_beat": 0.9975,
         "relative": 1.5,
         "absolute": 0.015,
         "ci95_relative": [
@@ -85,7 +85,7 @@
         3.8
       ]
     },
-    "p_beat_control": 0.9979,
+    "p_beat_control": 0.9975,
     "required_p_beat": 0.9,
     "guardrails_ok": true,
     "guardrails_not_measured": [
@@ -95,7 +95,7 @@
     "outcome": "win",
     "validation_level": "leading",
     "method": {
-      "engine": "gtm.stats/1",
+      "engine": "gtm.stats/2",
       "prior": "beta(1,1)",
       "draws": 40000,
       "seed": 20261121

@@ -44,7 +44,7 @@
         "unsubscribe_rate": 0.0,
         "guardrails_ok": true,
         "guardrail_breaches": [],
-        "p_best": 0.4986
+        "p_best": 0.5
       },
       "B": {
         "role": "treatment",
@@ -56,12 +56,12 @@
         "unsubscribe_rate": 0.0,
         "guardrails_ok": true,
         "guardrail_breaches": [],
-        "p_best": 0.5014
+        "p_best": 0.5
       }
     },
     "treatments": {
       "B": {
-        "p_beat": 0.5014,
+        "p_beat": 0.5,
         "relative": 0.0,
         "absolute": 0.0,
         "ci95_relative": [
@@ -81,14 +81,14 @@
         1.3346
       ]
     },
-    "p_beat_control": 0.5014,
+    "p_beat_control": 0.5,
     "required_p_beat": 0.9,
     "guardrails_ok": true,
     "confidence": "insufficient",
     "outcome": "inconclusive",
     "validation_level": "leading",
     "method": {
-      "engine": "gtm.stats/1",
+      "engine": "gtm.stats/2",
       "prior": "beta(1,1)",
       "draws": 40000,
       "seed": 20261121

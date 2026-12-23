@@ -88,6 +88,11 @@
             "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
             "description": "Set when an offboarded company is onboarded again: its tests locked before this moment are never read."
           },
+          "offboarding_started_on": {
+            "type": "string",
+            "format": "date",
+            "description": "Set by `gtm offboard` just before it removes anything, so a rerun after a stop says an earlier run already removed some of it."
+          },
           "sending_key_removed_on": {
             "type": "string",
             "format": "date",

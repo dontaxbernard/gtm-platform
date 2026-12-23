@@ -1,0 +1,29 @@
+# What a customer's package leaves out (`git archive`, which CI's "Package plugin" step runs): the engine's own
+# tests, review records and build notes. tests/test_customer_package.py checks the package still works and links.
+/.claude export-ignore
+/.gitattributes export-ignore
+/.githooks export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/CHANGELOG.md export-ignore
+/CODEOWNERS export-ignore
+/README.md export-ignore
+/docs/ARCHITECTURE.md export-ignore
+/docs/BUILD_REPORT.md export-ignore
+/docs/BUILD_TOOLS.md export-ignore
+/docs/CI_CD.md export-ignore
+/docs/ENTERPRISE_RULES.md export-ignore
+/docs/IMPLEMENTATION_NOTES.md export-ignore
+/docs/agents export-ignore
+/docs/reviews export-ignore
+/gtm/quality export-ignore
+/quality export-ignore
+/requirements*.in export-ignore
+/requirements.txt export-ignore
+/requirements-security.txt export-ignore
+/requirements-semgrep.txt export-ignore
+/scripts/check_pr_description.py export-ignore
+/scripts/check_ruleset.py export-ignore
+/scripts/paste_check.sh export-ignore
+/scripts/quality_gate.py export-ignore
+/tests export-ignore

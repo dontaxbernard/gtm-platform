@@ -32,7 +32,7 @@ A breach is a rate clearly over its limit: if the true rate were exactly the lim
 
 ## Inference and confidence
 
-- Beta(1,1) prior; probability that a treatment beats control from 40,000 fixed-seed draws; 95% interval on relative lift from the same draws.
+- Beta(1,1) prior; probability that a treatment beats control computed exactly (closed form); with two arms each arm's chance of being best is that same number. With three or more arms the chance of being best, and the 95% interval on relative lift, come from 40,000 fixed-seed draws.
 - Multivariate: each treatment needs p_beat ≥ 1 − (1 − bar)/k for k treatments (Bonferroni); the report also gives each arm's probability of being best.
 - Tiers (defaults): `high` p ≥ 0.95 and ≥ 1,000 delivered per arm; `medium` p ≥ 0.90 and ≥ 500; `low` p ≥ 0.80 and ≥ 300; otherwise `insufficient`. Also `insufficient` if any arm has fewer than 5 positive events.
 - Outcome: `win` if p_beat ≥ the medium bar and guardrails pass; `loss` if p_beat ≤ 1 − the medium bar or a guardrail fails; otherwise `inconclusive`.
