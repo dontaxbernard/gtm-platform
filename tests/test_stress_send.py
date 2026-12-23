@@ -132,7 +132,7 @@ def launch(repo: entries.ClientRepo, *, daily: int = 40, min_delivered: int = 30
         slug="pilot-ab",
         hypothesis="A soft 'worth a look' ask gets more replies than a meeting ask from gov-IT buyers.",
         arms=ARMS,
-        daily_sends=daily,
+        daily_sends=daily, planned_per_arm=1000,
         min_delivered_per_arm=min_delivered,
         min_days=min_days,
         pattern_keys=["cta.soft_interest"],

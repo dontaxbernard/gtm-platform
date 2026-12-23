@@ -4,7 +4,7 @@
   "input": {
     "counts": {
       "A": {
-        "contacted": 1000,
+        "contacted": 1010,
         "delivered": 1000,
         "positive_replies": 10,
         "bounces": 10,
@@ -12,7 +12,7 @@
         "unsubscribes": 0
       },
       "B": {
-        "contacted": 1000,
+        "contacted": 1090,
         "delivered": 1000,
         "positive_replies": 25,
         "bounces": 90,
@@ -39,31 +39,31 @@
         "delivered": 1000,
         "positive_replies": 10,
         "positive_reply_rate": 0.01,
-        "bounce_rate": 0.01,
+        "bounce_rate": 0.0099,
         "spam_complaint_rate": 0.0,
         "unsubscribe_rate": 0.0,
         "guardrails_ok": true,
         "guardrail_breaches": [],
-        "p_best": 0.0058
+        "p_best": 0.0053
       },
       "B": {
         "role": "treatment",
         "delivered": 1000,
         "positive_replies": 25,
         "positive_reply_rate": 0.025,
-        "bounce_rate": 0.09,
+        "bounce_rate": 0.0826,
         "spam_complaint_rate": 0.0,
         "unsubscribe_rate": 0.0,
         "guardrails_ok": false,
         "guardrail_breaches": [
           "bounce_rate"
         ],
-        "p_best": 0.9942
+        "p_best": 0.9947
       }
     },
     "treatments": {
       "B": {
-        "p_beat": 0.9942,
+        "p_beat": 0.9947,
         "relative": 1.5,
         "absolute": 0.015,
         "ci95_relative": [
@@ -83,14 +83,14 @@
         4.1173
       ]
     },
-    "p_beat_control": 0.9942,
+    "p_beat_control": 0.9947,
     "required_p_beat": 0.9,
     "guardrails_ok": false,
     "confidence": "high",
     "outcome": "loss",
     "validation_level": "leading",
     "method": {
-      "engine": "gtm.stats/1",
+      "engine": "gtm.stats/2",
       "prior": "beta(1,1)",
       "draws": 40000,
       "seed": 20261121

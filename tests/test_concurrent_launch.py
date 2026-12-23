@@ -21,7 +21,7 @@ HYPOTHESIS = "Question subjects lift positive replies for technical buyers with 
 
 def _plan(repo: entries.ClientRepo, slug: str, **kw: object) -> str:
     keys = ["subject_line.question", "angle.trigger_event"]
-    path = entries.plan(repo, slug=slug, hypothesis=HYPOTHESIS, arms=ARMS_AB, pattern_keys=keys, now=T0, **kw)  # type: ignore[arg-type]
+    path = entries.plan(repo, slug=slug, hypothesis=HYPOTHESIS, arms=ARMS_AB, pattern_keys=keys, now=T0, planned_per_arm=1000, **kw)  # type: ignore[arg-type]
     return "dec-" + path.stem[:10].replace("-", "") + path.stem[10:]
 
 

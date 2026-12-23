@@ -31,7 +31,7 @@ from autoevals import JSONDiff, ListContains
 
 from gtm.core.config import DEFAULT_CONFIG
 from gtm.core.util import dump_json, write_text
-from gtm.digest import friday_prep
+from gtm.digest import friday_prep, report
 from gtm.experiments import stats
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +54,7 @@ def _digest_verdict(inp: Mapping[str, Any]) -> dict[str, Any]:
 RUNNERS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "stats.analyze": lambda inp: stats.analyze(**inp),
     "digest.verdict": _digest_verdict,
+    "report.row": report.row,
 }
 
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*\Z")

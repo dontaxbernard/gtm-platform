@@ -47,7 +47,7 @@ E. Run the checks below. If any fails, fix it first.
 
 ```
 ruff check . && mypy gtm && mypy --strict hooks/*.py
-pytest --cov=gtm --cov=pull_capture --cov-fail-under=100
+pytest --cov=gtm --cov=hooks --cov-fail-under=100
 python3 scripts/quality_gate.py
 npx --yes @anthropic-ai/claude-code@2.1.332 plugin validate . --strict
 ```

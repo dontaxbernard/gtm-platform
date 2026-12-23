@@ -6,7 +6,7 @@ when_to_use: Use when the operator asks about campaign status or performance, wa
 
 # /gtm:sending-tool
 
-The platform is vendor-neutral. Whatever sending tool a company uses is connected as one MCP server named `sending` in the workspace's `.mcp.json`, authenticated with the company's own key, which `gtm start <company-id>` puts in the session environment as `GTM_SENDING_KEY`. One company per session.
+The platform is vendor-neutral. Whatever sending tool a company uses is connected as one MCP server named `sending` in the workspace's `.mcp.json`, authenticated with the company's own key, which the connection fetches from the keychain when Claude Code connects it. The key is never in the session, and nothing in it should try to read it. One company per session.
 
 ## Before any call
 

@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "gtm",
   "displayName": "GTM Brain",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "GTM Brain Platform: shared and client brains, pre-registered outbound experiments, and the weekly learning loop.",
   "author": {
     "name": "dontaxbernard"

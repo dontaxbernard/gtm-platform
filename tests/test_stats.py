@@ -7,6 +7,7 @@ multi-arm "probability best", numerical integration on a grid.
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import pytest
@@ -85,7 +86,7 @@ CASES = [
 @pytest.mark.parametrize(("na", "sa", "nb", "sb"), CASES)
 def test_p_beat_matches_closed_form(na: int, sa: int, nb: int, sb: int) -> None:
     r = stats.analyze({"A": counts(na, sa), "B": counts(nb, sb)}, AB, "positive_reply_rate")
-    assert r["p_beat_control"] == pytest.approx(exact_p_beat(sa, na, sb, nb), abs=0.01)
+    assert r["p_beat_control"] == pytest.approx(exact_p_beat(sa, na, sb, nb), abs=1e-4)  # exact since gtm.stats/2; 4-place rounding only
 
 
 def test_spec_example_numbers() -> None:
@@ -399,3 +400,50 @@ def test_zero_event_control_is_flagged() -> None:
         "positive_reply_rate",
     )
     assert "warnings" not in plain
+
+
+def test_p_beat_is_exact_where_sampling_noise_flipped_the_call() -> None:
+    # Audit 2026-12-17: 40,000 draws gave 0.9024 here (a "win" at the 0.90 bar); the exact value is 0.8993.
+    r = stats.analyze({"A": {"delivered": 1000, "positive_replies": 52}, "B": {"delivered": 500, "positive_replies": 34}},
+                      AB, "positive_reply_rate")
+    assert r["p_beat_control"] == pytest.approx(0.8993, abs=1e-4)
+    assert r["outcome"] == "inconclusive"
+    assert r["method"]["engine"] == "gtm.stats/2"
+    # With two arms "best" is "beats the other", so the report can't show 90% best on an inconclusive test.
+    assert r["per_arm"]["B"]["p_best"] == r["p_beat_control"]
+    assert r["per_arm"]["A"]["p_best"] == pytest.approx(1 - r["p_beat_control"], abs=1e-4)
+
+
+def test_the_old_engine_is_kept_for_checking_results_concluded_under_it() -> None:
+    data = {"A": {"delivered": 1000, "positive_replies": 52}, "B": {"delivered": 500, "positive_replies": 34}}
+    old = stats.analyze(data, AB, "positive_reply_rate", engine="gtm.stats/1")
+    assert old["method"]["engine"] == "gtm.stats/1"
+    assert old["p_beat_control"] == pytest.approx(0.9024, abs=1e-4)  # the Monte Carlo value the audit saw
+    assert old["outcome"] == "win"
+    with pytest.raises(stats.StatsError, match=r"unknown stats engine 'gtm\.stats/0'"):
+        stats.analyze(data, AB, "positive_reply_rate", engine="gtm.stats/0")
+
+
+def test_three_arms_keep_the_sampled_chance_of_being_best() -> None:
+    three = [{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}, {"id": "C", "role": "treatment"}]
+    data = {k: {"delivered": 500, "positive_replies": v} for k, v in (("A", 10), ("B", 15), ("C", 20))}
+    r = stats.analyze(data, three, "positive_reply_rate")
+    assert sum(arm["p_best"] for arm in r["per_arm"].values()) == pytest.approx(1.0, abs=1e-3)
+
+
+@pytest.mark.parametrize(("sc", "nc", "st", "nt"), [(52, 1000, 34, 500), (0, 0, 0, 0), (3, 200, 115, 920), (40, 90, 2, 7)])
+def test_p_beat_exact_is_symmetric_and_matches_the_reference(sc: int, nc: int, st: int, nt: int) -> None:
+    p = stats.p_beat_exact(sc, nc, st, nt)
+    assert p == pytest.approx(exact_p_beat(sc, nc, st, nt), abs=1e-12)
+    assert p + stats.p_beat_exact(st, nt, sc, nc) == pytest.approx(1.0, abs=1e-12)
+    assert 0.0 <= p <= 1.0
+
+
+def test_detectable_lift_shrinks_with_sample_and_refuses_impossible_inputs() -> None:
+    lifts = [stats.detectable_lift(n, 0.02, 0.90) for n in (300, 500, 1000, 2000)]
+    assert all(a is not None and b is not None and a > b for a, b in itertools.pairwise(lifts))
+    assert lifts[1] == pytest.approx(1.17, abs=0.01)  # 500 per arm at 2% finds about +117%, 8 times in 10
+    assert stats.detectable_lift(0, 0.02, 0.90) is None
+    assert stats.detectable_lift(500, 0.0, 0.90) is None
+    assert stats.detectable_lift(500, 1.0, 0.90) is None
+    assert stats.detectable_lift(1, 0.5, 0.99) is None  # no rate under 100% could show it

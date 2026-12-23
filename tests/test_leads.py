@@ -235,8 +235,8 @@ def test_load_suppression(tmp_path: Path) -> None:
     assert got.addresses == {"gone@good.example", "x@other.example", "bob@company"}
     assert got.domains == {"customer.example"}
     assert got.loaded == (
-        'gtm leads check: do-not-contact list unsub.csv: read column "Email", entries: 3',
-        'gtm leads check: do-not-contact list bounced.csv: read column "email", entries: 1',
+        'gtm leads check: do-not-contact list unsub.csv: read column "Email", entries: 3, rows: 4, cells spanning lines: 0',
+        'gtm leads check: do-not-contact list bounced.csv: read column "email", entries: 1, rows: 1, cells spanning lines: 0',
     )
     assert leads.load_suppression([]) == leads.Suppression()
 
@@ -644,3 +644,50 @@ def test_json_report_carries_the_list_age(tmp_path: Path, capsys: pytest.Capture
     leads.main([str(path), "--offline", "--json", "--verified-on", "2026-11-05"], today=TODAY)
     out = json.loads(capsys.readouterr().out)
     assert (out["list_age"], out["list_age_days"]) == ("fresh", 30)
+
+
+def test_partial_and_multiline_suppression(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Ported from Ralu Onyiuke's branch; council 2026-12-17 turned the folded-list case into a refusal."""
+    contacts, stop = tmp_path / "contacts.csv", tmp_path / "stop.csv"
+    contacts.write_text("email\njo@example.org\n")
+    args = [str(contacts), "--offline", "--suppress", str(stop)]
+    # A plain note, a note spanning lines with no address (passes and is counted), an open quote, text after a quote.
+    for note, expected in [('"old"', 1), ('"old\nnote"', 1), ('"old', 2), ('"old" note', 2)]:
+        stop.write_text(f"email,note\nana@example.org,{note}\njo@example.org,recent\n")
+        assert leads.main(args) == expected
+    stop.write_text('email,note\nana@example.org,"old\nnote"\njo@example.org,recent\n')
+    assert "entries: 2, rows: 2, cells spanning lines: 1" in leads.load_suppression([stop]).loaded[0]
+    capsys.readouterr()
+    # Negative: a stray quote closed further down folds jo@ into ana@'s note; it is refused, never read as absent.
+    stop.write_text('email,note\nana@example.org,"old\njo@example.org,recent\nend"\n')
+    assert leads.main(args) == 2
+    assert "row 2 has a cell spanning several lines with an address after a line break" in capsys.readouterr().err
+    with pytest.raises(leads.LeadsError, match="look for a lone or misplaced"):
+        leads.load_suppression([stop])
+    stop.write_text("email\nana@example.org\njo@example.org\njo@example.org\n")
+    assert leads.main([*args, "--suppress-count", "3"]) == 1  # duplicates count as entries
+    assert leads.main([*args, "--suppress-count", "2"]) == 2
+    assert "--suppress-count says 2 entries, but the file has 3 (3 rows, 0 cells spanning lines)" in capsys.readouterr().err
+    assert leads.main([*args, "--suppress-count", "3", "--suppress-count", "3"]) == 2
+    assert leads.main([*args, "--suppress-count", "0"]) == 2
+    assert "must be 1 or more" in capsys.readouterr().err
+
+
+def test_a_lead_list_with_folded_or_misquoted_rows_stops_the_check(tmp_path: Path) -> None:
+    """Negative: strict CSV and the line-break check apply to the lead list too, so a stray quote can't hide a
+    suppressed contact inside another row's note (council 2026-12-17, reproduced exit 0 before the fix)."""
+    contacts, stop = tmp_path / "contacts.csv", tmp_path / "stop.csv"
+    stop.write_text("email\nbo@example.org\n")
+    for body in (
+        'email,note\nana@example.org,"old\nbo@example.org,x\nend"\ncy@example.org,y\n',  # folded, quote closed
+        'email\n"jo@example.org\nana@example.org\n',  # quote left open to the end
+        'email,note\nana@example.org,"x" y\n',  # text after a closing quote
+    ):
+        contacts.write_text(body)
+        assert leads.main([str(contacts), "--offline", "--suppress", str(stop)]) == 2
+    contacts.write_text('email,note\nana@example.org,"line one\nline two"\n')
+    assert leads.main([str(contacts), "--offline"]) == 0  # a notes cell spanning lines, with no address, is fine
+    assert leads.main([str(contacts), "--offline", "--suppress-count", "1"]) == 2  # a count with no --suppress
+    with pytest.raises(leads.LeadsError, match="header row could not be read as CSV"):
+        (tmp_path / "h.csv").write_text('"email" x\njo@example.org\n')
+        leads.read_cells(tmp_path / "h.csv", None)

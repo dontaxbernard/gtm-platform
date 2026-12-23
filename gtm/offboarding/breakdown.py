@@ -122,10 +122,10 @@ def inventory(
     secret_ref: str | None,
     rerun: bool = False,
 ) -> dict[str, Any]:
-    """What the operator holds about the company, read before anything is deleted. On a rerun (the company
-    was already offboarded) nothing is listed: the first run removed it, so a fresh list would say "none"."""
-    ws = workspace if workspace is not None and workspace.is_dir() and not rerun else None
-    entries, playbooks = ([], []) if rerun else _shared(review / "shared", ref)
+    """What this computer holds about the company, read before anything is deleted. ``rerun`` means an earlier
+    run started removing it, so what is missing here is not reported as never having been there."""
+    ws = workspace if workspace is not None and workspace.is_dir() else None
+    entries, playbooks = _shared(review / "shared", ref)
     return {
         "client_id": client_id,
         "display_name": display_name,
@@ -155,21 +155,21 @@ def _test_line(t: dict[str, Any]) -> str:
 
 def _key_held(secret_ref: str | None) -> str:
     if not secret_ref:
-        return "- I held no sending-tool key for you."
+        return "- No sending-tool key was held for you."
     if secret_ref.startswith("keychain:"):
-        return "- I kept the sending-tool key you gave me in my computer's keychain."
-    return "- I kept the sending-tool key you gave me outside gtm (in a password manager or my shell settings)."
+        return "- Your sending-tool key was in this computer's keychain."
+    return "- Your sending-tool key was kept outside gtm (in a password manager or in shell settings)."
 
 
-# What happened to the key, in the company's words ("my", not the operator's "your").
+# What happened to the key, in words that hold whoever ran the engine, the company itself or someone it hired.
 KEY_DONE = {
-    "removed": "deleted from my keychain",
-    "removed-earlier": "deleted from my keychain when offboarding first ran",
-    "missing": "it was no longer in my keychain, so there was nothing to delete",
-    "left": "not deleted yet: a copy I saved by hand is still there, and I am deleting it",
-    "manual": "not confirmed deleted yet: I kept it outside gtm and am deleting it there",
-    "confirmed": "deleted from where I kept it",
-    "not-applicable": "I held none",
+    "removed": "deleted from this computer's keychain",
+    "removed-earlier": "deleted from this computer's keychain when offboarding first ran",
+    "missing": "it was no longer in this computer's keychain, so there was nothing to delete",
+    "left": "not deleted yet: a copy saved by hand is still in the keychain",
+    "manual": "not confirmed deleted yet: it was kept outside gtm and has to be deleted there",
+    "confirmed": "deleted from where it was kept",
+    "not-applicable": "none was held",
 }
 
 
@@ -178,63 +178,68 @@ def _done(r: dict[str, Any], left: list[str]) -> list[str]:
     lines = []
     if r["identity_findings_in_shared_brain"]:
         lines.append(
-            "- My shared brain: your results were withdrawn, but your company's name or a domain still appears "
-            "in it. I am removing it."
+            "- The shared brain: your results were withdrawn, but your company's name or a domain still appears "
+            "in it and has to be removed by hand."
         )
     else:
         lines.append(
-            "- My shared brain: your results were withdrawn from every lesson and playbook, and a check found your "
+            "- The shared brain: your results were withdrawn from every lesson and playbook, and a check found your "
             "company's name and domains nowhere in it."
         )
     lines.append(
-        "- My local copy of your workspace: " + ("deleted." if r.get("workspace_deleted") else "already gone.")
+        "- The copy of your workspace on this computer: "
+        + ("deleted." if r.get("workspace_deleted") else "already gone.")
     )
     lines.append(f"- Your sending-tool key: {KEY_DONE.get(r['sending_key'], r['sending_key'])}.")
     sessions = int(r.get("claude_sessions_removed") or 0)
     lines.append(
-        "- The history of my AI assistant's sessions in your workspace: "
+        "- The history of the AI assistant's sessions in your workspace: "
         + (f"{sessions} session(s) deleted." if sessions else "none was found.")
     )
     if left:
-        lines.append("- Some of that history may still be on my computer. I am checking it and deleting it by hand.")
+        lines.append("- Some of that history may still be on this computer: it has to be checked and deleted by hand.")
     if r.get("review_session_removed") or r.get("review_branches_deleted"):
-        lines.append("- A weekly review I had prepared while you were in: deleted.")
+        lines.append("- A weekly review prepared while you were in: deleted.")
     return lines
 
 
 def render(inv: dict[str, Any], date: str, receipt: dict[str, Any] | None = None, left: list[str] | None = None,
            complete: bool = False) -> str:
-    """The breakdown, written to the company. Without a receipt it says offboarding hasn't finished."""
+    """The breakdown, written to the company. It says "this computer", never "I": the company may have run the
+    engine itself. Without a receipt it says offboarding hasn't finished."""
     name = inv["display_name"]
-    lines = [f"# Your data: what I held for {name}, and what happened to it", ""]
+    lines = [f"# Your data: what was held for {name}, and what happened to it", "",
+             "\"This computer\" below is the one the GTM engine ran on for you.", ""]
     if inv.get("rerun"):
         lines += [
-            f"Date: {date}. This is an updated copy. Offboarding first ran earlier and already removed what I "
-            "held, so it is listed in the first copy I sent you; this one records the re-check.",
+            f"Date: {date}. This is an updated copy. An earlier offboarding run already removed some or all of what "
+            "was held, and the first copy, made before that run, lists it. This one covers what was left.",
             "",
         ]
     else:
         lines += [f"List made on {date}, before anything was deleted.", ""]
     if receipt is None:
         lines += [
-            "**Offboarding has started but not finished.** If you are reading this copy, it stopped part way; "
-            "I will send you a finished one.",
+            "**Offboarding has started but not finished.** If you are reading this copy, it stopped part way, "
+            "and a finished one should follow.",
             "",
         ]
-    if not inv.get("rerun"):
+    if not inv.get("rerun") or inv["workspace_on_computer"]:
         lines += ["## Tests run for you", ""]
         if not inv["workspace_on_computer"]:
-            lines.append("- My local copy of your workspace was already gone, so there is nothing to list here.")
+            lines.append("- The copy of your workspace on this computer was already gone, "
+                         "so there is nothing to list here.")
         else:
             lines += [_test_line(t) for t in inv["tests"]] or ["- None."]
-            lines += ["", "## Other files in my copy of your workspace (they go with it)", ""]
+            lines += ["", "## Other files in that copy of your workspace (they go with it)", ""]
             lines += [f"- {label}: {n}" for label, n in inv["workspace_parts"].items() if n] or ["- None."]
+        lines.append("")
+    if not inv.get("rerun") or inv["shared_entries"] or inv["shared_playbooks"]:
         lines += [
+            "## Your part of the shared brain",
             "",
-            "## Your part of my shared brain",
-            "",
-            "My shared brain holds general lessons I learn across the companies I work with. Your results were "
-            "filed there under a random code, never your name.",
+            "The shared brain is the engine's folder of general lessons on this computer. Results are filed there "
+            "under a random code, never a company's name.",
             "",
         ]
         for e in inv["shared_entries"]:
@@ -247,25 +252,57 @@ def render(inv: dict[str, Any], date: str, receipt: dict[str, Any] | None = None
             lines.append(f"- Playbook \"{p['title']}\": {fate}")
         if not inv["shared_entries"] and not inv["shared_playbooks"]:
             lines.append("- None: nothing from your company was in it.")
-        lines += ["", "## Your sending-tool key", "", _key_held(inv.get("secret_ref"))]
+        lines.append("")
+    if not inv.get("rerun"):
+        lines += ["## Your sending-tool key", "", _key_held(inv.get("secret_ref"))]
         lines += [
             "",
-            "There is no contact-level data in any of this: no names, email addresses, phone numbers or reply text.",
+            "The engine is built to store counts, not people, and its checks look for email addresses and phone "
+            "numbers. They can't recognize names, so a name typed into a note would still be in your copy.",
         ]
     if receipt is not None:
         lines += ["", "## What offboarding did", "", *_done(receipt, left or [])]
         lines += [
             "",
-            "What I keep: your company's name and domains on my private blocklist, so they can never be written "
-            "into my shared brain, and a record that you were offboarded. My shared brain is kept in git, so its "
-            "past versions still hold your results as they were, under the random code, never your name.",
+            "What stays on this computer: your company's name and domains on a private blocklist, so they can never be "
+            "written into the shared brain, and a record that you were offboarded. The shared brain is kept in git, "
+            "so its past versions still hold your results as they were, under the random code, never your name.",
             "",
             "**Offboarding is complete.**"
             if complete
-            else "**Offboarding is not complete yet**: I still have a step to do, and will send an updated copy.",
+            else "**Offboarding is not complete yet**: a step is left, and an updated copy should follow.",
         ]
-    lines += ["", "Your own repository on your GitHub is yours and was not touched.", ""]
+    lines += ["", "## Your copy", "", *_copy(inv, receipt), ""]
     return "\n".join(lines)
+
+
+# Whether the company's own GitHub repository holds the work, as offboarding found it.
+IN_REPO = {
+    "all": "Your own repository on your GitHub has the same files. It is yours and was not touched.",
+    "part": "Your own repository on your GitHub is yours and was not touched, but it does not have the latest "
+    "changes: this file does.",
+    "none": "This work was not found in a repository of yours, so this file may be your only copy: keep it "
+    "somewhere safe.",
+}
+
+
+def _copy(inv: dict[str, Any], receipt: dict[str, Any] | None) -> list[str]:
+    """Where the company's own copy of the work is. Never says it has one that offboarding didn't write or see."""
+    if not inv.get("copy"):
+        return [
+            "- No copy of your workspace came with this list, because it was no longer on this computer by then. "
+            "If there is an earlier list, the copy came with that one. If you have a repository of your own on "
+            "GitHub, it is yours and was not touched."
+        ]
+    lines = [f"- Your workspace is in `{Path(inv['copy']).name}`, which goes with this list. "
+             + IN_REPO[inv["company_repo"]]]
+    if inv["left_out"]:
+        fate = "They were deleted with the workspace" if receipt is not None else (
+            "Offboarding deletes them with the workspace, so move out any you want before it finishes"
+        )
+        lines.append("- NOT in it, because they are lead lists, keys, exports or local settings: "
+                     + ", ".join(f"`{name}`" for name in inv["left_out"]) + f". {fate}.")
+    return lines
 
 
 def write(path: Path, inv: dict[str, Any], date: str, receipt: dict[str, Any] | None = None,

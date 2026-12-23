@@ -21,7 +21,7 @@ The guard is not in this package: it lives in `hooks/`, where Claude Code loads 
 
 | Module | What it owns |
 |---|---|
-| `experiments/stats.py` | Measurement standard (spec §4). `analyze(counts, arms, primary_metric, config, provenance=, verified_by=)` is the only results engine. Beta(1,1) prior, 40,000 draws, seed `20261121`, own Marsaglia-Tsang sampler on `random.random()` so stored results are identical across Python versions. Metrics per channel in `METRICS` / `CHANNEL_PRIMARY_METRIC`. |
+| `experiments/stats.py` | Measurement standard (spec §4). `analyze(counts, arms, primary_metric, config, provenance=, verified_by=, engine=)` is the only results engine; `engine` (one of `ENGINES`) lets a result stored under `gtm.stats/1` be checked the way it was computed. Beta(1,1) prior, exact `p_beat` (`p_beat_exact`), 40,000 draws for the lift interval and multi-arm chance of being best, seed `20261121`, own Marsaglia-Tsang sampler on `random.random()` so stored results are identical across Python versions. Metrics per channel in `METRICS` / `CHANNEL_PRIMARY_METRIC`. |
 | `experiments/prereg.py` | `prereg_hash`, `lock`, `verify`, `conclude_blockers`, `early_conclusion_error` (peeking; a guardrail breach may conclude early, only as a loss). |
 | `experiments/provenance.py` | Snapshot `seal`/`verify_snapshot`, `load_snapshots`, `resolve_arm_map`, `compute_results`, `verify_results`. |
 | `safety/compliance.py` | Banned keys and taxonomy membership; playbook compliance block (A1). |

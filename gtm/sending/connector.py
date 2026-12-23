@@ -308,14 +308,42 @@ def _client(root: Path) -> dict[str, Any]:
     return client
 
 
+# Verbs that mark a sending-tool call as one that changes something. Such a tool is never a read, whatever
+# client.json declares: relabeling "start_campaign" as a read would have let it run without a prompt (audit H3).
+# Kept equal to hooks/common.py (tests check).
+# shortcut: matched on the name's words only; a write tool with a neutral name ("campaign_state") still needs
+# the operator to leave it off the read list; extend the verbs when a real tool shows up with a new one.
+_WRITE_VERB_WORDS = (
+    "activate add approve archive assign attach block cancel change clone connect copy create deactivate delete "
+    "detach disable disconnect duplicate edit enable enroll execute forward import insert launch mark merge modify "
+    "move patch pause post push put reject remove rename reply resume run save schedule send set start stop "
+    "subscribe trigger unarchive unblock unenroll unsubscribe update upload upsert write"
+)
+WRITE_VERBS = frozenset(_WRITE_VERB_WORDS.split())
+# A name that opens with one of these only reads, whatever follows ("get_send_metrics").
+_READ_VERB_WORDS = "count describe download export fetch find get list lookup query read search show stat view"
+READ_VERBS = frozenset(_READ_VERB_WORDS.split())
+
+
+def named_like_write(tool: str) -> bool:
+    """True if a tool's name has a write verb as one of its words ("start_campaign", "sendEmail", "leads.add"),
+    unless it opens with a read verb and joins no second action ("get_reply_stats" reads; "get_or_create_lead"
+    and "fetch_and_send" don't)."""
+    words = [w for w in re.split(r"[^a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", tool).lower()) if w]
+    if words and words[0] in READ_VERBS and not {"and", "or", "then"} & set(words):
+        return False
+    return any(word in WRITE_VERBS for word in words)
+
+
 def metrics_tools(client: Mapping[str, Any]) -> frozenset[str]:
-    """Declared reads that return campaign reports (`metrics_tools`, each also in `read_tools`)."""
+    """Declared reads that return campaign reports (`metrics_tools`, each also in `read_tools`), never one named
+    like a write."""
     sending = (client.get("connectors") or {}).get("sending") or {}
 
     def names(key: str) -> set[str]:
         return {t.removeprefix("mcp__sending__") for t in sending.get(key) or [] if isinstance(t, str)}
 
-    return frozenset(names("metrics_tools") & names("read_tools"))
+    return frozenset(t for t in names("metrics_tools") & names("read_tools") if not named_like_write(t))
 
 
 def find_capture(root: Path, ref: str) -> Path:
