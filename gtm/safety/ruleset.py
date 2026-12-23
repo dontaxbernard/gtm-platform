@@ -6,9 +6,12 @@ request. Two halves:
 
 1. `REQUIRED_CHECKS` names real checks: each is a job some workflow in `.github/workflows/` produces
    (`tests/test_ruleset.py`, offline, on every pull request).
-2. `main`'s live rules require every one of them, and nothing no workflow produces (a required check that never
-   reports blocks every merge). The "branch rules" CI job (`.github/workflows/branch-rules.yml`) reads them with
-   `gh api repos/<repo>/rules/branches/main` and passes the answer to `scripts/check_ruleset.py`.
+2. `main`'s live rules still require the ones listed in `SAVED_CHECKS` (saved there by the owner), and nothing no
+   workflow produces (a required check that never reports blocks every merge); either problem fails the check. A
+   check in `REQUIRED_CHECKS` the owner has not saved yet is a warning that names it, not a failure (owner, 23 Dec
+   2026: a setting no pull request can change must not turn every pull request red). The "branch rules" CI job
+   (`.github/workflows/branch-rules.yml`) reads the rules with `gh api repos/<repo>/rules/branches/main` and passes
+   the answer to `scripts/check_ruleset.py`.
 
 shortcut: runs on pull requests and pushes to main, not on a schedule (an unattended run may not use the GitHub
 token, rule 2 of gtm/safety/workflows.py), so drift between pull requests shows at the next one; revisit if a
@@ -40,6 +43,13 @@ REQUIRED_CHECKS = (
     "pull request description",
     "branch rules",
 )
+# The ones main's ruleset is known to require: losing one of these is drift, and fails. Save a check in GitHub first,
+# then add it here; the other way round turns every pull request red.
+# shortcut: a check saved in GitHub but not listed here only warns if it is removed again, revisit (list all of
+# REQUIRED_CHECKS here) once the owner has saved them; the check warns when a saved one isn't listed.
+# shortcut: CI runs the pull request's own copy of this file, so a pull request could shorten this list for itself,
+# revisit (run main's copy, as the description check does) if anyone but the owner can merge.
+SAVED_CHECKS = ("security scan",)
 MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
 
 
@@ -112,12 +122,29 @@ def required_by_rules(rules: Any) -> set[str]:
 
 
 def check_ruleset(rules: Any, produced: set[str]) -> list[str]:
+    """What fails the check: a saved check that is gone, or a required one that never reports."""
     required = required_by_rules(rules)
-    problems = [f"main's rules don't require the check '{c}'" for c in REQUIRED_CHECKS if c not in required]
+    problems = [f"main's rules no longer require the check '{c}'" for c in SAVED_CHECKS if c not in required]
     problems += [f"main's rules require '{c}', which no workflow reports on a pull request, so every merge would"
                  " wait on it"
                  for c in sorted(required - produced)]  # fmt: skip
     return problems
+
+
+def warnings(rules: Any) -> list[str]:
+    """What needs the owner but fails nothing: checks main doesn't require, and required ones not in SAVED_CHECKS."""
+    required = required_by_rules(rules)
+    out: list[str] = []
+    missing = [c for c in REQUIRED_CHECKS if c not in required]
+    if missing:
+        out.append(f"main does not require {len(missing)} of {len(REQUIRED_CHECKS)} checks, so GitHub would allow a "
+                   f"merge while one of them is red: {', '.join(missing)}. Look at each check before merging. To "
+                   "require them: GitHub Settings, Rules, Rulesets, the ruleset for main (docs/CI_CD.md)")
+    unlisted = [c for c in REQUIRED_CHECKS if c in required and c not in SAVED_CHECKS]
+    if unlisted:
+        out.append(f"main now requires {', '.join(unlisted)}: add to SAVED_CHECKS in gtm/safety/ruleset.py, or "
+                   "losing one again will only warn")
+    return out
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -133,9 +160,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise RulesetError(f"{args.rules.name}: can't be read as JSON ({type(exc).__name__})") from exc
         problems = check_ruleset(rules, workflow_checks(args.workflows))
+        warned = warnings(rules)
     except RulesetError as exc:
         print(f"branch rules: {exc}", file=sys.stderr)
         return 2
+    for w in warned:
+        # `::warning` puts this on the run's page and the Checks tab; the merge box shows only the green tick.
+        print(f"::warning title=branch rules::{w}")
     for p in problems:
         print(f"branch rules: {p}")
     if problems:
@@ -143,5 +174,9 @@ def main(argv: Sequence[str] | None = None) -> int:
               "checks to pass). On GitHub Free a private repository's rules aren't enforced; this check reports "
               "what GitHub says is enforced.")
         return 1
+    if warned:
+        print(f"branch rules: passed with a warning; main still requires every check in SAVED_CHECKS "
+              f"({', '.join(SAVED_CHECKS)})")
+        return 0
     print(f"branch rules: main requires all {len(REQUIRED_CHECKS)} checks")
     return 0
