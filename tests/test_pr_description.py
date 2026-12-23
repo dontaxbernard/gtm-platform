@@ -183,6 +183,14 @@ def test_no_negative_test_is_fine_for_a_docs_only_change(problems: Check) -> Non
     assert problems(body(**override), docs) == []
 
 
+def test_a_changed_agent_needs_a_negative_test(problems: Check) -> None:
+    """An agent's instructions are code: "none" passes for a document, not for a file in agents/."""
+    diff = "diff --git a/agents/x.md b/agents/x.md\n--- a/agents/x.md\n+++ b/agents/x.md\n@@ -1 +1 @@\n+more words\n"
+    override = {"New logic has at least one negative test": "none", "Shortcuts marked": "none"}
+    [found] = problems(body(**override), diff)
+    assert "negative test" in found
+
+
 def test_every_new_shortcut_must_be_listed_word_for_word(problems: Check) -> None:
     [found] = problems(body(**{"Shortcuts marked": "none"}))
     assert (

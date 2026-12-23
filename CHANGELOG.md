@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added (test skeptic, 23 Dec 2026)
+- `gtm:test-skeptic`, an agent in the plugin whose only job is to find reasons an A/B test would mislead: mismatched lists, two changes at once, uneven sending, replies counted differently, something that moved mid-test, or another explanation. `/gtm:experiment` offers it before lock and before acting on a result, and starts it only on the operator's yes. It answers in one page: blockers, their evidence, and what it wasn't told. It is set to a different model from the session's, can only read files, and is told to leave every calculation and the winner to the engine's code. The statistics did not change.
+- A pull request that changes `agents/` must name a negative test in the same change, as one that changes `skills/` already must.
+
 ### Fixed (a test that expired, 23 Dec 2026)
 - `test_open_experiment_lines` read the real date, so it began failing on 23 Dec 2026 on main and every pull request, with no engine code changed. It now sets its own clock and checks both sides of the overdue line (day 21 is not overdue, day 22 is).
 

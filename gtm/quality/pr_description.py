@@ -45,7 +45,7 @@ SHORTCUT = re.compile(r"(?:#\s*|^\s*)shortcut:\s*(.+)")
 GIT_HEADER = re.compile(r'^diff --git "?a/(.+?)"? "?b/(.+?)"?\Z')
 # Files whose added `shortcut:` text is prose or test data about the marker, not a shortcut taken.
 NOT_CODE = re.compile(r"(?:\.md|^tests/.*)\Z")
-CODE_DIRS = ("gtm/", "hooks/", "scripts/", "cli/", "pull_capture/", "skills/")
+CODE_DIRS = ("gtm/", "hooks/", "scripts/", "cli/", "pull_capture/", "skills/", "agents/")
 # A change under these paths must be described, not waved through with "none" (field prefix, paths, what to say).
 CLAIMS = (
     ("Outbound actions", ("gtm/sending/", "hooks/", "skills/sending-tool/"), "the sending or guard code changed"),
