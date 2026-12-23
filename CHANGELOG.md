@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed (a test that expired, 23 Dec 2026)
+- `test_open_experiment_lines` read the real date, so it began failing on 23 Dec 2026 on main and every pull request, with no engine code changed. It now sets its own clock and checks both sides of the overdue line (day 21 is not overdue, day 22 is).
+
 ### Fixed (ready for customers, 22 Dec 2026)
 - `gtm offboard` writes the company a copy of its workspace, with its history, to a zip file next to the data breakdown, and reads it back before it deletes anything. Before, a company with no GitHub repository lost the only copy of its tests, and its breakdown said its own repository "was not touched" although it had none. The breakdown now says what offboarding found: the same files in the company's repository, a repository missing the latest changes, or none known. Lead lists, spreadsheets, key files, exports and local settings are left out and named, in upper or lower case.
 - What `gtm offboard` prints and writes no longer tells everyone to delete the company's files: a business that ran the engine itself is told to keep them. The breakdown no longer speaks as "I", and no longer promises that no contact data is there.
