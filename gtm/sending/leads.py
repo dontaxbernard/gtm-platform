@@ -65,6 +65,8 @@ NOT_ADDRESS_WORDS = ("status", "valid", "verif", "score", "type", "opt", "date",
 DELIMITERS = ",;\t"
 DNS_TIMEOUT = 5.0
 NOTICE = "gtm leads check: looking up domains through your DNS provider, which can see them; --offline keeps them private"  # noqa: E501
+FIX_QUOTES = 'look for a lone or misplaced " (quote mark), fix the quoting, and run the check again'
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
 PROGRESS_EVERY = 200  # domains between progress lines on stderr
 MAX_SILENT = 5  # unanswered domains in a row before the check stops
 SUSPECT_SHARE = 0.3  # more dead-domain rows than this gets a warning
@@ -180,16 +182,22 @@ def person_key(email: Any) -> str:
     return f"{email.local_part.lower().split('+', 1)[0]}@{email.ascii_domain.lower()}"
 
 
-def load_suppression(paths: Iterable[Path]) -> Suppression:
+def load_suppression(paths: Iterable[Path], expected: Sequence[int] = ()) -> Suppression:
     """Read do-not-contact lists: an email column holding addresses or "@domain" entries. An entry that is neither
     stops the check, since silently skipping it would let that person be emailed. Blank cells are skipped."""
     addresses: set[str] = set()
     domains: set[str] = set()
     loaded: list[str] = []
-    for path in paths:
+    files = list(paths)
+    if expected and len(expected) != len(files):
+        raise LeadsError("give one --suppress-count per --suppress file, in the same order")
+    if any(n < 1 for n in expected):
+        raise LeadsError("--suppress-count must be 1 or more")
+    for i, path in enumerate(files):
         entries = 0
+        counts = Counter[str]()
         try:
-            column, cells = read_cells(path, None)
+            column, cells = read_cells(path, None, counts)
             for row, raw in cells:
                 value = raw.strip()
                 if not value:
@@ -211,6 +219,11 @@ def load_suppression(paths: Iterable[Path]) -> Suppression:
                     # Bounce exports hold malformed addresses; keep them as written so they still match.
                     local, _, domain = value.lower().rpartition("@")
                     addresses.add(f"{local.split('+', 1)[0]}@{domain.rstrip('.')}")
+            if expected and entries != expected[i]:
+                raise LeadsError(
+                    f"--suppress-count says {expected[i]:,} entries, but the file has {entries:,} ({counts['rows']:,}"
+                    f" rows, {counts['multi']:,} cells spanning lines)"
+                )
             if not entries:
                 raise LeadsError(f'column "{column}" holds no entries')
         except (OSError, LeadsError) as exc:
@@ -219,7 +232,7 @@ def load_suppression(paths: Iterable[Path]) -> Suppression:
             why = why.replace("; name it with --column", " (its header must name the email column)")
             raise LeadsError(f"do-not-contact list {path.name}: {why}; nothing was checked") from exc
         loaded.append(f'gtm leads check: do-not-contact list {path.name}: read column "{column}", '
-                      f"entries: {entries:,}")
+                      f"entries: {entries:,}, rows: {counts['rows']:,}, cells spanning lines: {counts['multi']:,}")
     return Suppression(frozenset(addresses), frozenset(domains), tuple(loaded))
 
 
@@ -290,8 +303,11 @@ def pick_column(header: Sequence[str], column: str | None) -> int:
     raise LeadsError("no email column found in the header; name it with --column")
 
 
-def read_cells(path: Path, column: str | None) -> tuple[str, Iterator[tuple[int, str]]]:
-    """Return the column's header and its (spreadsheet row, cell) pairs. Nothing is kept on disk."""
+def read_cells(
+    path: Path, column: str | None, counts: Counter[str] | None = None
+) -> tuple[str, Iterator[tuple[int, str]]]:
+    """Return the column's header and its (spreadsheet row, cell) pairs. Nothing is kept on disk. `counts`, if
+    given, gets the records read ("rows") and the cells spanning lines ("multi")."""
     if path.read_bytes()[:4] == b"PK\x03\x04":
         raise LeadsError("this looks like an Excel or other zipped file; in your spreadsheet, save it as 'CSV UTF-8'")
     try:
@@ -300,21 +316,34 @@ def read_cells(path: Path, column: str | None) -> tuple[str, Iterator[tuple[int,
         raise LeadsError("the file is not UTF-8; in your spreadsheet, save it as 'CSV UTF-8'") from exc
     if not text:
         raise LeadsError("the file is empty")
-    # Only \r and \n end a CSV line; str.splitlines would also split on U+2028 and friends.
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=pick_delimiter(text.partition("\n")[0]))
+    # Only \r and \n end a CSV line; str.splitlines would also split on U+2028 and friends. strict: a quote left
+    # open to the end of the file, or text after a closing quote, is an error rather than being read loosely.
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=pick_delimiter(text.partition("\n")[0]))
     try:
         header = next(reader)
     except csv.Error as exc:
-        raise LeadsError("the header row could not be read as CSV") from exc
+        raise LeadsError(f"the header row could not be read as CSV ({exc}); {FIX_QUOTES}") from exc
     index = pick_column(header, column)
 
     def cells() -> Iterator[tuple[int, str]]:
         try:
             for n, record in enumerate(reader, start=2):
                 if any(field.strip() for field in record):
+                    spans = [v for v in record if "\n" in v or "\r" in v]
+                    # A stray quote closed further down folds the rows between into one valid cell, hiding their
+                    # addresses from this check (and maybe not from the sending tool): an "@" after a line break
+                    # inside a cell is refused. A notes cell spanning lines with no address still passes.
+                    if any("@" in line for v in spans for line in LINE_BREAK.split(v)[1:]):
+                        raise LeadsError(
+                            f"row {n} has a cell spanning several lines with an address after a line break, so a"
+                            f" stray quote has probably folded the rows below it into one cell; {FIX_QUOTES}"
+                        )
+                    if counts is not None:
+                        counts["rows"] += 1
+                        counts["multi"] += len(spans)
                     yield n, record[index] if index < len(record) else ""
         except csv.Error as exc:
-            raise LeadsError(f"row {reader.line_num} could not be read as CSV") from exc
+            raise LeadsError(f"row {reader.line_num} could not be read as CSV ({exc}); {FIX_QUOTES}") from exc
 
     return header[index].strip(), cells()
 
@@ -457,9 +486,18 @@ def main(argv: Sequence[str] | None = None, *, resolver: Any = None, today: date
         metavar="YYYY-MM-DD",
         help="the date the list was pulled or last verified (default: a date in the file name)",
     )
+    ap.add_argument(
+        "--suppress-count",
+        action="append",
+        type=int,
+        default=[],
+        metavar="N",
+        help="how many non-blank cells (duplicates and @company entries included) the email column of the matching"
+        " --suppress file holds; give one per --suppress, in the same order. A different count stops the check",
+    )
     args = ap.parse_args(argv)
     try:
-        suppress = load_suppression(args.suppress)
+        suppress = load_suppression(args.suppress, args.suppress_count)
         for line in suppress.loaded:
             print(line, file=sys.stderr)
         lookup = None

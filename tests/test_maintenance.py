@@ -312,3 +312,13 @@ def test_release_refuses_a_loose_folder_and_an_invalid_brain(home: Path, tmp_pat
     (shared / "lessons" / "les-bad.md").write_text(render_frontmatter({"schema_version": 1, "id": "les-bad"}, "\n"))
     commit(shared, "bad lesson")
     assert release.main(["--shared", str(shared)]) == 1 and "does not validate" in capsys.readouterr().err
+
+
+def test_a_linux_computer_without_cron_is_told_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm.digest import schedule
+
+    monkeypatch.setattr(schedule, "backend", lambda: "cron")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert schedule.remove() == {"backend": "cron", "removed": False}
+    assert schedule.show()["scheduled"] is False
+    assert schedule._run(["crontab", "-"], "x").stderr == "crontab is not installed (on Linux, install cron)"

@@ -1,6 +1,6 @@
 # Runbook: cross-company data leak
 
-Use this runbook when one company's information may have reached somewhere it shouldn't. That means another company's workspace, your shared brain (which every workspace reads), a review workspace that should have excluded the company, or a GitHub copy of any of those. "Information" means names, domains, numbers, copy or prospect data. Treat it as an incident from the moment you suspect it. You owe the affected employer a prompt and honest notice.
+Use this runbook when one company's information may have reached somewhere it shouldn't. That means another company's workspace, your shared brain (which every workspace reads), a review workspace that should have excluded the company, or a GitHub copy of any of those. "Information" means names, domains, numbers, copy or prospect data. Treat it as an incident from the moment you suspect it. You owe the affected company a prompt and honest notice.
 
 **If you only do three things:**
 1. `gtm schedule --remove`, and don't push or release anything.

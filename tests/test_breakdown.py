@@ -40,17 +40,20 @@ def test_the_breakdown_lists_only_the_companys_own_data(home: Path, tmp_path: Pa
     )
     text = out.read_text()
     assert out.stat().st_mode & 0o777 == 0o600  # the company's data: readable by the operator only
-    assert text.startswith("# Your data: what I held for Ledgerly") and "Offboarding is complete." in text
+    assert text.startswith("# Your data: what was held for Ledgerly") and "Offboarding is complete." in text
     assert "Question subjects lift positive replies for technical buyers. Result" in text and "Result: win (medium confidence)" in text
     assert "`garbled`: the file could not be read" in text
     assert "1 of your results; your results removed; the general lesson stays, backed only by other companies' results" in text
     assert "2 of your results; deleted, since only your results backed it" in text
     assert '"Playbook mine": deleted' in text and '"Playbook both": your campaigns removed' in text
-    assert "Playbook theirs" not in text and "in my computer's keychain" in text and "keychain:" not in text
-    assert "Your sending-tool key: deleted from my keychain." in text and "no contact-level data" in text
+    assert "Playbook theirs" not in text and "in this computer's keychain" in text and "keychain:" not in text
+    assert "Your sending-tool key: deleted from this computer's keychain." in text
+    # It may name a lead list left out of the copy, so it must not promise that nobody's details are there.
+    assert "can't recognize names" in text and "no contact-level data" not in text
+    assert not re.search(r"\b(I|my|My|me)\b", text)  # the company may have run the engine itself
     # Only what the receipt recorded: no review session existed, no history was found, nothing is left.
     assert "found your company's name and domains nowhere" in text and "none was found." in text
-    assert "weekly review" not in text and "may still be on my computer" not in text
+    assert "weekly review" not in text and "may still be on this computer" not in text
     assert "List made on 2026-" in text and "None" not in text.replace("None.", "").replace("None:", "")
     # Negative: no other company's code, name or numbers, and not this company's own code either.
     for other in ("northwind-pay", "carewell-clinics"):
@@ -58,7 +61,7 @@ def test_the_breakdown_lists_only_the_companys_own_data(home: Path, tmp_path: Pa
     assert ref("ledgerly") not in text and not re.search(r"\bc-[0-9a-f]{8}\b", text)
     # gtm keeps no copy: the file is only where the operator asked, and the receipt says so.
     assert receipt["breakdown_path"] == out.as_posix()
-    assert f"Data breakdown for the company: {out} (send it to them, then delete it" in offboard.render_receipt(receipt)
+    assert f"Data breakdown for the company: {out} (gtm keeps no other copy)" in offboard.render_receipt(receipt)
     # A damaged brain file is skipped here (offboarding itself refuses to start on one), and an entry
     # without the company's results isn't listed.
     (shared / "lessons" / "broken.md").write_text("not frontmatter\n")
@@ -72,7 +75,7 @@ def test_the_breakdown_lists_only_the_companys_own_data(home: Path, tmp_path: Pa
     )
     assert [p["only_yours"] for p in breakdown._shared(shared, ref("northwind-pay"))[1]] == [True, True, True]
     assert breakdown._shared(shared, "c-00000000") == ([], [])
-    assert not [p for p in home.rglob("*") if p.is_file() and "Your data: what I held" in p.read_text(errors="ignore")]
+    assert not [p for p in home.rglob("*") if p.is_file() and "Your data: what was held" in p.read_text(errors="ignore")]
 
 
 def test_the_breakdown_is_written_before_anything_is_deleted(home: Path, tmp_path: Path,
@@ -98,19 +101,19 @@ def test_a_rerun_with_nothing_left_and_an_incomplete_offboarding(home: Path, tmp
     out = tmp_path / "ledgerly.md"
     offboard.offboard_company(home, "ledgerly", key_status="left", breakdown_path=out, today=TODAY)
     text = out.read_text()
-    assert "My local copy of your workspace was already gone" in text
+    assert "The copy of your workspace on this computer was already gone" in text
     assert "Offboarding is not complete yet" in text and "already gone." in text
-    assert "a copy I saved by hand is still there" in text
+    assert "a copy saved by hand is still in the keychain" in text
     # The rerun after NOT COMPLETE says it is an updated copy, never a fresh "nothing from your company" list.
     again = tmp_path / "ledgerly-2.md"
     offboard.offboard_company(home, "ledgerly", key_status="removed", breakdown_path=again, today=TODAY)
     text = again.read_text()
     assert "This is an updated copy" in text and "Offboarding is complete." in text
     assert "nothing from your company" not in text and "## Tests run for you" not in text
-    assert "## Your part of my shared brain" not in text
+    assert "## Your part of the shared brain" not in text
     inv = breakdown.inventory(review=home, client_id="x", display_name="X", ref="c-00000000", workspace=_ws(home, "acme"),
                               secret_ref=None)
-    assert "I held no sending-tool key" in breakdown.render(inv, "2026-12-04")
+    assert "No sending-tool key was held for you" in breakdown.render(inv, "2026-12-04")
     inv["secret_ref"] = "op://Private/key"
     assert "outside gtm" in breakdown.render(inv, "2026-12-04") and "op://" not in breakdown.render(inv, "2026-12-04")
     ws = _ws(home, "northwind-pay")
@@ -133,8 +136,8 @@ def test_the_breakdown_never_claims_what_offboarding_did_not_do(home: Path, tmp_
     receipt = offboard.offboard_company(home, "ledgerly", workspace=ws, breakdown_path=out, review_session=session,
                                         today=TODAY)
     text = out.read_text()
-    assert "2 session(s) deleted." in text and "may still be on my computer" in text
-    assert "A weekly review I had prepared while you were in: deleted." in text
+    assert "2 session(s) deleted." in text and "may still be on this computer" in text
+    assert "A weekly review prepared while you were in: deleted." in text
     assert "your company's name or a domain still appears" in text and "nowhere in it" not in text
     assert "Offboarding is not complete yet" in text and "Offboarding is complete." not in text
     assert not offboard.complete(receipt)
@@ -178,4 +181,4 @@ def test_the_command_line_writes_it_and_names_it(home: Path, tmp_path: Path,
     assert _ws(home, "ledgerly").exists()
     assert offboard.company_main(["run", *base, "--breakdown", str(out), "--gtm-home", str(tmp_path / "g")]) == 0
     printed = capsys.readouterr().out
-    assert f"breakdown is at {out}" in printed and "then delete it" in printed and out.is_file()
+    assert f"breakdown is at {out}" in printed and "If this is your own business, keep these files" in printed and out.is_file()

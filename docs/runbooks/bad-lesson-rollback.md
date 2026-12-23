@@ -36,4 +36,4 @@ For each company workspace that uses the brain:
 Then check what used it:
 - Running experiments that applied the lesson keep running. Their pre-registration is sealed, and changing them mid-test would spoil the result. Let them conclude, and note the rollback in the decision's notes.
 - Planned experiments that apply it should be re-planned without it before launch.
-- Tell the employer if a rollback changes what they were told to expect.
+- Tell the company if a rollback changes what they were told to expect.

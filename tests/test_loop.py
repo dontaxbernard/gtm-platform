@@ -200,7 +200,7 @@ def test_digest_warns_when_a_lesson_a_live_test_relies_on_is_demoted_or_withdraw
     used = experiment(home, "ledgerly", MEDIUM_WIN, slug="uses-lesson", lessons=(lesson_id,), conclude=False)
     entries.plan(  # a planned test that doesn't use it
         entries.ClientRepo(ws),
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="no-lesson",
         hypothesis="Short subjects lift positive replies for busy buyers.",
         arms=ARMS_AB,

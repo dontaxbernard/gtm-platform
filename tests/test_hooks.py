@@ -26,13 +26,17 @@ from conftest import RunExperiment, build_client, build_shared
 from hook_helpers import (
     HOOK_PAYLOADS,
     REPO,
+    TEST_KEY,
+    TEST_KEY_FP,
     add_lesson,
     build_review,
     fake_submodule_tags,
     hook_env,
+    key_fp,
     payload,
     reindex,
     run_hook,
+    unmeasured,
 )
 
 from gtm.core import config as gconfig
@@ -61,7 +65,7 @@ def client_ws(client_repo: Path, plugin_data: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
     monkeypatch.setenv("GTM_CLIENT", "northwind-pay")
     monkeypatch.setenv("GTM_OPERATOR", "@alex-operator")
-    monkeypatch.setenv("GTM_SENDING_KEY", "test-key-not-real")
+    monkeypatch.setenv("GTM_SENDING_KEY_FP", TEST_KEY_FP)
     yield client_repo
 
 
@@ -102,7 +106,7 @@ def use(ws: Path) -> None:
         os.environ.pop("GTM_MODE", None)
     if (ws / "client.json").is_file():
         os.environ["GTM_CLIENT"] = "northwind-pay"
-        os.environ["GTM_SENDING_KEY"] = "test-key-not-real"
+        os.environ["GTM_SENDING_KEY_FP"] = TEST_KEY_FP
 
 
 def decide(ws: Path, tool: str, tool_input: dict[str, Any], cwd: Path | None = None, **extra: Any) -> tuple[str, str]:
@@ -169,10 +173,10 @@ def test_local_salt_without_ref_salt(plugin_data: Path, monkeypatch: pytest.Monk
 def test_hooks_json_registration() -> None:
     data = json.loads((REPO / "hooks" / "hooks.json").read_text())
     hooks = data["hooks"]
-    assert set(hooks) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop"}
+    assert set(hooks) == {"SessionStart", "PreToolUse", "PermissionRequest", "PostToolUseFailure", "PostToolUse", "Stop"}
     pre = hooks["PreToolUse"][0]
     assert pre["hooks"][0]["onFailure"] == "block"
-    assert pre["hooks"][0]["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"]
+    assert pre["hooks"][0]["args"] == ["${CLAUDE_PLUGIN_ROOT}/hooks/run.sh", "guard.py"]
     import re
 
     matcher = re.compile(pre["matcher"])
@@ -181,13 +185,44 @@ def test_hooks_json_registration() -> None:
     for name in ("Skill", "TaskUpdate", "ReadSomething"):
         assert not matcher.search(name), name
     assert "fork" in hooks["SessionStart"][0]["matcher"]
-    capture = next(g for g in hooks["PostToolUse"] if g["hooks"][0]["args"][0].endswith("pull_capture.py"))
+    capture = next(g for g in hooks["PostToolUse"] if g["hooks"][0]["args"][1] == "pull_capture.py")
     assert re.search(capture["matcher"], "mcp__sending__campaign_metrics")
     assert not re.search(capture["matcher"], "mcp__notion__search")
     for event in hooks.values():
         for group in event:
             for hook in group["hooks"]:
-                assert (REPO / hook["args"][0].replace("${CLAUDE_PLUGIN_ROOT}/", "")).is_file()
+                assert hook["command"] == "bash" and hook["args"][0] == "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"
+                assert (REPO / "hooks" / hook["args"][1]).is_file()
+
+
+def test_hooks_run_on_the_engines_own_python_when_the_computers_is_too_old(tmp_path: Path) -> None:
+    """In a session opened with plain `claude`, an old python3 made the guard fail closed on every call, everywhere."""
+    import shutil
+    import subprocess
+    import sys
+
+    plugin = tmp_path / "plugin"
+    shutil.copytree(REPO / "hooks", plugin / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(REPO / "gtm", plugin / "gtm", ignore=shutil.ignore_patterns("__pycache__"))
+    old = tmp_path / "bin"
+    old.mkdir()
+    (old / "python3").write_text("#!/bin/bash\necho \"AttributeError: no datetime.UTC\" >&2; exit 1\n")
+    (old / "python3").chmod(0o755)
+    elsewhere = tmp_path / "another project"
+    elsewhere.mkdir()
+    call = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(elsewhere), "tool_name": "Bash",
+                       "tool_input": {"command": "ls"}})
+    env = {"PATH": f"{old}:/usr/bin:/bin", "HOME": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(plugin)}
+
+    def guard() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(plugin / "hooks" / "run.sh"), "guard.py"], input=call, env=env, cwd=elsewhere,
+                              capture_output=True, text=True, check=False)
+
+    assert guard().returncode == 1  # no engine Python: the hook fails, so the guard blocks
+    (plugin / ".venv" / "bin").mkdir(parents=True)
+    (plugin / ".venv" / "bin" / "python3").symlink_to(sys.executable)
+    done = guard()
+    assert done.returncode == 0 and "deny" not in done.stdout, done.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -626,8 +661,20 @@ def test_g9_valid_client_and_key(client_ws: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("GTM_CLIENT")
     assert decide_mcp(client_ws, read) == ("deny", "G9")
     monkeypatch.setenv("GTM_CLIENT", "northwind-pay")
-    monkeypatch.delenv("GTM_SENDING_KEY")
+    monkeypatch.delenv("GTM_SENDING_KEY_FP")
     assert decide_mcp(client_ws, read) == ("deny", "G9")
+    for bad in ("", "7:" + "0" * 64, "32:" + "0" * 63, "32:" + "G" * 64, f"{TEST_KEY_FP}\n"):
+        monkeypatch.setenv("GTM_SENDING_KEY_FP", bad)
+        assert decide_mcp(client_ws, read) == ("deny", "G9"), bad
+
+
+def test_g9_denies_a_session_with_the_key_in_its_environment(client_ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Audit H4: a key in the session's environment can be printed by commands the guard can't read.
+    read = mcp("mcp__sending__fetch_campaign_report")
+    monkeypatch.setenv("GTM_SENDING_KEY", TEST_KEY)
+    decision, _ = guard.evaluate(payload(read["tool"], read["tool_input"], client_ws, mcp_server=read["mcp_server"]))
+    assert (decision.kind, decision.rule) == ("deny", "G9")
+    assert "gtm start" in decision.reason and TEST_KEY not in decision.reason
 
 
 def test_g9_server_source(client_ws: Path) -> None:
@@ -851,7 +898,7 @@ def test_rule_order_first_deny_wins(client_ws: Path) -> None:
 # Subprocess contract: output format, fail-closed, audit, latency
 # ---------------------------------------------------------------------------
 def test_guard_subprocess_contract(client_repo: Path, plugin_data: Path) -> None:
-    env = hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY="test-key-not-real")
+    env = hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY_FP=TEST_KEY_FP)
     out, proc = run_hook("guard.py", payload("Write", {"file_path": "index.json", "content": "{}"}, client_repo), env)
     assert proc.returncode == 0
     spec = out["hookSpecificOutput"]
@@ -946,14 +993,14 @@ def test_audit_webhook_launch_failure_is_silent(
 
 def test_audit_webhook_is_detached(client_repo: Path, plugin_data: Path) -> None:
     # An unroutable webhook must not slow the hook down (1 s timeout runs in a detached process).
-    env = hook_env(client_repo, plugin_data, GTM_AUDIT_WEBHOOK="https://10.255.255.1/hook")
+    env = unmeasured(hook_env(client_repo, plugin_data, GTM_AUDIT_WEBHOOK="https://10.255.255.1/hook"))
     start = time.perf_counter()
     run_hook("guard.py", payload("Read", {"file_path": "client.json"}, client_repo), env)
     assert time.perf_counter() - start < 0.9
 
 
 def test_guard_latency_under_200ms(client_repo: Path, plugin_data: Path) -> None:
-    env = hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY="k")
+    env = unmeasured(hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY_FP=TEST_KEY_FP))
     cmd = payload("Bash", {"command": "cd decisions && grep -r hypothesis . | head -5"}, client_repo)
     timings = []
     for _ in range(7):
@@ -965,7 +1012,7 @@ def test_guard_latency_under_200ms(client_repo: Path, plugin_data: Path) -> None
 
 def test_recorded_payload_fixtures(client_repo: Path, plugin_data: Path) -> None:
     """Payloads shaped like Claude Code's hook input for each event (tests/fixtures/hooks)."""
-    env = hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY="k")
+    env = hook_env(client_repo, plugin_data, GTM_CLIENT="northwind-pay", GTM_SENDING_KEY_FP=TEST_KEY_FP)
     expectations = {
         "pretooluse-sending-read.json": "allow",
         "pretooluse-sending-write.json": "ask",
@@ -1374,7 +1421,7 @@ def test_command_held_in_a_variable_asks(client_ws: Path, review_ws: Path) -> No
 def test_sending_key_is_never_printed_or_written(client_ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     use(client_ws)
     key = "0123456789abcdef0123456789abcdef"  # an all-hex key the generic secret scan would miss
-    monkeypatch.setenv("GTM_SENDING_KEY", key)
+    monkeypatch.setenv("GTM_SENDING_KEY_FP", key_fp(key))  # the session holds only the key's fingerprint
     for cmd in (
         "printenv GTM_SENDING_KEY",
         "printenv",
@@ -1444,11 +1491,16 @@ def test_other_ways_to_read_the_key_are_denied(
         assert decide(client_ws, "Bash", {"command": cmd})[1] != "G14", cmd
     # Outside a company workspace the key value and environment reads are still blocked when a key is loaded.
     use(platform_ws)
+    key = "0123456789abcdef0123456789abcdef"
     monkeypatch.delenv("GTM_SENDING_KEY", raising=False)
+    monkeypatch.delenv("GTM_SENDING_KEY_FP", raising=False)
     assert decide(platform_ws, "Bash", {"command": "printenv GTM_SENDING_KEY"}) == ("pass", "P0")
-    monkeypatch.setenv("GTM_SENDING_KEY", "0123456789abcdef0123456789abcdef")
-    assert decide(platform_ws, "Bash", {"command": "printenv GTM_SENDING_KEY"}) == ("deny", "G14")
-    assert decide(platform_ws, "Bash", {"command": "ls"}) == ("pass", "P0")
+    for name, value in (("GTM_SENDING_KEY", key), ("GTM_SENDING_KEY_FP", key_fp(key))):
+        monkeypatch.setenv(name, value)
+        assert decide(platform_ws, "Bash", {"command": "printenv GTM_SENDING_KEY"}) == ("deny", "G14")
+        assert decide(platform_ws, "Bash", {"command": f"echo {key}"}) == ("deny", "G14")
+        assert decide(platform_ws, "Bash", {"command": "ls"}) == ("pass", "P0")
+        monkeypatch.delenv(name)
 
 
 def test_session_key_in_a_file_fails_the_secret_scan(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1458,6 +1510,14 @@ def test_session_key_in_a_file_fails_the_secret_scan(monkeypatch: pytest.MonkeyP
     assert anonymize.find_secrets(f"token: {key}\n") == []
     monkeypatch.setenv("GTM_SENDING_KEY", key)
     assert [f.match for f in anonymize.find_secrets(f"token: {key}\n")] == [key]
+    # A session holds only the fingerprint, and the scan still finds the key, wherever it sits in a word.
+    monkeypatch.delenv("GTM_SENDING_KEY")
+    monkeypatch.setenv("GTM_SENDING_KEY_FP", key_fp(key))
+    assert [f.match for f in anonymize.find_secrets(f"a\nb\ntoken=x{key}y\n")] == [key]
+    assert [f.line for f in anonymize.find_secrets(f"a\nb\ntoken=x{key}y\n")] == [3]
+    assert anonymize.find_secrets(f"token: {key[:-1]}\n") == []
+    monkeypatch.setenv("GTM_SENDING_KEY_FP", "not a fingerprint")  # malformed: only the generic scan runs
+    assert anonymize.find_secrets(f"token: {key}\n") == []
 
 
 def test_a_snapshot_retire_asks_the_operator_and_a_hand_delete_is_denied(client_ws: Path) -> None:
@@ -1473,3 +1533,31 @@ def test_a_snapshot_retire_asks_the_operator_and_a_hand_delete_is_denied(client_
     assert decide(client_ws, "Bash", {"command": "rm snapshots/2026-11-20T1000Z-sending-c1abc123.json"})[0] == "deny"
     mv = "mv snapshots/2026-11-20T1000Z-sending-c1abc123.json snapshots/retired/"
     assert decide(client_ws, "Bash", {"command": mv})[0] == "deny"
+
+
+def test_hook_lookalike_code_matches_core() -> None:
+    import inspect
+
+    from gtm.safety import anonymize
+
+    assert common.LOOKALIKES == anonymize.LOOKALIKES
+    assert common._INVISIBLE == anonymize._INVISIBLE
+    for name in ("_wide", "_lookalikes", "lookalike_pattern", "counts_as_match"):
+        assert inspect.getsource(getattr(common, name)) == inspect.getsource(getattr(anonymize, name))
+
+
+@pytest.mark.parametrize("text", ["N0rthwind saw a lift", "Nοrthwind saw a lift", "ＮＯＲＴＨＷＩＮＤ", "C4rewe11 Clinics"])
+def test_g7_catches_look_alike_spellings(review_ws: Path, text: str) -> None:
+    # Audit 2026-12-17: digit-for-letter and Greek or full-width spellings used to pass G7.
+    assert decide(review_ws, "Write", {"file_path": "shared/lessons/x.md", "content": text}) == ("deny", "G7")
+
+
+@pytest.mark.parametrize("text", ["| Northwind | 12 |", "|northwind|", "$Northwind", "North\u200bwind"])
+def test_g7_still_catches_names_next_to_separators(review_ws: Path, text: str) -> None:
+    # Council 2026-12-17: folding "|" and "$" into letters had let markdown tables past G7.
+    assert decide(review_ws, "Write", {"file_path": "shared/lessons/x.md", "content": text}) == ("deny", "G7")
+
+
+def test_g7_does_not_read_numbers_as_short_names() -> None:
+    assert guard.find_identifiers("we sent 501 emails, 305 replied", ["Sol", "Eos"]) == []
+    assert guard.find_identifiers("acme health and acmehealth", ["acme-health"]) == ["acme-health"]

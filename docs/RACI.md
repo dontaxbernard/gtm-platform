@@ -1,6 +1,6 @@
 # RACI
 
-Who does what. The engine has one operator (D16), so most rows are the operator's. What matters is who is **consulted** and who is **informed**: the employer, and Claude.
+Who does what. The engine has one operator (D16), so most rows are the operator's. What matters is who is **consulted** and who is **informed**: the company, and Claude.
 
 - **R**: does the work.
 - **A**: accountable, and signs off.
@@ -12,13 +12,13 @@ Who does what. The engine has one operator (D16), so most rows are the operator'
 | Role | Who | Notes |
 |---|---|---|
 | **Operator** | the GTM engineer using the engine (you) | Owns the platform, the home and the shared brain. Runs every command, approves every prompt. |
-| **Employer** | the company you work at: your manager, and its security or data contact | Owns its workspace repository and its sending-tool account. Decides whether anonymized lessons may be shared. |
+| **Company** | the customer or employer you run it for: your contact there, and its security or data contact | Owns its workspace and its sending-tool account. Decides whether anonymized lessons may be shared. |
 | **Claude** | Claude Code, in a company session or in review mode | Drafts, computes and explains. It can't send, publish or change settings without the operator's yes, and the guard enforces that. |
 | **Automated jobs** | `gtm loop` on a schedule | Only the learning loop and the Friday digest (owner decision, 2026-11-25). Every run can be undone. |
 
 ## Matrix
 
-| Activity | Operator | Employer | Claude | Automated jobs |
+| Activity | Operator | Company | Claude | Automated jobs |
 |---|---|---|---|---|
 | Install and update the platform | A, R | | | |
 | Onboard a company (`gtm onboard`) | A, R | C (data handling, sharing opt-in, key scope) | | |
@@ -35,7 +35,7 @@ Who does what. The engine has one operator (D16), so most rows are the operator'
 | Update a workspace to a new release (`gtm sync`) | A, R | | | |
 | Roll back a bad lesson | A, R | I (if a workspace applied it) | C (finds affected experiments) | |
 | Respond to a key leak | A, R | **C, I** (revokes on their side) | | |
-| Respond to a cross-company leak | A, R | **I** (each affected employer, promptly) | | |
+| Respond to a cross-company leak | A, R | **I** (each affected company, promptly) | | |
 | Connector outage fallback | A, R | I (if numbers will be late) | R (records manual numbers) | |
 | Offboard a company (`gtm offboard`) | A, R | I (receives the receipt, revokes the key and access) | | |
 | Managed settings on a company laptop | C | A, R (company IT) | | |

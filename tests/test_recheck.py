@@ -602,6 +602,28 @@ def test_validation_rejects_a_recheck_whose_later_pull_is_gone(
     assert "provenance: the re-check's later pull 'snap-20200101T0000Z-sending-gone' not found" in msgs
 
 
+def test_a_result_concluded_under_the_monte_carlo_engine_still_verifies(
+    run_experiment: RunExperiment, repo: entries.ClientRepo
+) -> None:
+    # Council 2026-12-17: moving to the exact p_beat (gtm.stats/2) must not turn every older result red.
+    dec_id, _ = run_experiment()
+    path, d, body = repo.decision(dec_id)
+    snaps = provenance.load_snapshots(repo.root)
+    d["results"], _, _ = provenance.compute_results(d, snaps, repo.config, "gtm.stats/1")
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    assert provenance.recorded_engine(d) == "gtm.stats/1"
+    assert validate_repo(repo.root) == []
+    # rejudge still shows what the current engine says, here the same call with slightly different numbers.
+    [row] = entries.rejudge(repo)
+    assert row["id"] == dec_id and row["was"] == row["now"]
+    d["results"]["p_beat_control"] = 0.5  # a hand edit under the old label is still caught
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    [msg] = [e.message for e in validate_repo(repo.root)]
+    assert "results do not match a recomputation" in msg
+
+
 @pytest.mark.parametrize(
     ("missing", "message"),
     [("spam_complaints", "spam_complaints went down"),  # the watched count: the existing drop check refuses it
