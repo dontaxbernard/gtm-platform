@@ -100,6 +100,7 @@ def _plan(repo: entries.ClientRepo, slug: str, daily: int | None, audience: str)
         pattern_keys=["subject_line.question"],
         audience=audience,
         daily_sends=daily,
+        planned_per_arm=1000,
         now=T0,
     )
     return read_frontmatter(path)[0]["id"]

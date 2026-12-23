@@ -30,7 +30,7 @@ Words used on this page:
 
 **What the gate guarantees, plainly:** it catches an unplanned change to the outputs it lists. It does not prove those outputs are right, it does not grade writing, and it does not use AI. Every check must score exactly 1.0, so today the autoevals scorers work as exact-match checks.
 
-**What it checks today:** three made-up A/B tests run through the stats engine (a clear winner, no difference, and a guardrail loss), the required sections of five documents, and the Real/Simulated labels in the README's results table.
+**What it checks today:** made-up A/B tests run through the stats engine (a clear winner, no difference, a guardrail loss and an unmeasured guardrail), the Friday digest's verdicts, one row of the test ledger (`gtm report`), the required sections of six documents, and the Real/Simulated labels in the README's results table.
 
 **What it does not check yet:** the Friday digest, learning-loop updates, lead-list reports, experiment write-ups and email copy. Those are covered by tests and the reviewer, not by the gate. Adding the Friday digest is the next step.
 
@@ -75,15 +75,15 @@ Then push again; the gate re-runs by itself.
 
 ## D. Company data and privacy
 
-Detail: [SECURITY.md](SECURITY.md) and, for employers, [YOUR_DATA.md](YOUR_DATA.md).
+Detail: [SECURITY.md](SECURITY.md) and, for companies, [YOUR_DATA.md](YOUR_DATA.md) and [CUSTOMER_GUIDE.md](CUSTOMER_GUIDE.md).
 
 | # | Rule | Checked by |
 |---|---|---|
 | D1 | No prospect-level data in any repository: no names, email addresses, phone numbers or reply text. | Guard rule G6 and the validator for emails and phone numbers; reviewer for names and reply text |
-| D2 | Each company's data lives in that company's own repository. The engine and the shared brain hold no company data. | Repository layout; `gtm validate` |
+| D2 | Each company's data lives in that company's own workspace, and in its own GitHub repository if it has one. The engine and the shared brain hold no company data. | Repository layout; `gtm validate` |
 | D3 | The shared brain holds only anonymized lessons, identified by a salted code, never a company's name. | Guard rule G7; the leak scan in `gtm validate` |
 | D4 | Results are stored as counts per version, taken from the sending tool's own report. Raw downloads stay outside every repository and are deleted once imported. | Engine (`gtm/sending/`) |
-| D5 | Sharing a company's anonymized lessons needs that company's yes. | RACI ([RACI.md](RACI.md)): the employer is accountable |
+| D5 | Sharing a company's anonymized lessons needs that company's yes. | RACI ([RACI.md](RACI.md)): the company is accountable |
 | D6 | No email-vendor names anywhere in the code, docs or history. Use the words campaign, arm, sequence and company. | CI (`GTM_BANNED_DIGESTS` name check) |
 
 ## S. Sending and sign-off
@@ -145,7 +145,8 @@ Detail: [runbooks/client-offboarding.md](runbooks/client-offboarding.md).
 |---|---|---|
 | O1 | Leaving a company leaves zero company data behind. `gtm offboard <company-id>` withdraws its lessons from the shared brain and deletes its key, workspace, downloads and Claude Code history. | Tests (`tests/test_offboard.py`) |
 | O2 | The offboarding receipt is truthful: anything it couldn't remove is listed. | Tests |
-| O3 | Offboarding is run once for real on a test company before the engine is used at a new employer. | Owner |
+| O3 | Offboarding is run once for real on a test company before the engine is used at a new company. | Owner |
+| O4 | A company never loses its records when we leave: a copy of its workspace is written and read back before anything is deleted, and any lead list, spreadsheet, key file, export or settings file left out of it is named first. | Tests (`tests/test_handover.py`) |
 
 ## R. When something goes wrong
 

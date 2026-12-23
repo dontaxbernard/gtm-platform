@@ -300,3 +300,22 @@ def test_retire_cli(client_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: 
                                      "--no-index"])  # fmt: skip
     assert snapshots.main() == 0
     assert not other.exists()
+
+
+@pytest.mark.parametrize(
+    ("arm", "message"),
+    [
+        ({"arm_ref": "a", "contacted": 100, "delivered": 100, "bounces": 500}, "bounces plus delivered exceed contacted"),
+        ({"arm_ref": "a", "contacted": 308, "delivered": 293, "bounces": 149}, "bounces plus delivered exceed contacted"),
+        ({"arm_ref": "a", "contacted": 10, "bounces": 11}, "a: bounces exceed contacted"),
+    ],
+)
+def test_bounces_and_deliveries_cannot_exceed_sends(arm: dict, message: str) -> None:
+    # Audit 2026-12-17: these impossible counts used to be stored (a 500% bounce rate).
+    with pytest.raises(snapshots.SnapshotError, match=message):
+        norm({"campaign_ref": "c1", "arms": [arm]})
+
+
+def test_bounces_plus_deliveries_equal_to_sends_are_kept() -> None:
+    snap = norm({"campaign_ref": "c1", "arms": [{"arm_ref": "a", "contacted": 100, "delivered": 97, "bounces": 3}]})
+    assert snap["arms"][0]["bounces"] == 3

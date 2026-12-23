@@ -103,6 +103,7 @@ def test_holdout_is_accepted_only_between_0_and_50_percent(pct: float) -> None:
             "pattern_keys": ["subject_line.question"],
             "holdout_pct": pct,
             "daily_sends": 100,
+            "planned_per_arm": 1000,
             "now": datetime(2026, 11, 26, tzinfo=UTC),
         }
         if not 0 < pct <= 50:

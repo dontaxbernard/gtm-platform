@@ -103,6 +103,10 @@ def normalize_arm(raw: Mapping[str, Any]) -> dict[str, Any]:
                 )
     if "contacted" in arm and "delivered" in arm and arm["delivered"] > arm["contacted"]:
         raise SnapshotError(f"arm {arm['arm_ref']}: delivered exceeds contacted")
+    if "contacted" in arm and "bounces" in arm and arm["bounces"] + arm.get("delivered", 0) > arm["contacted"]:
+        # A send either bounces or is delivered, so together they can't exceed what was sent (audit 2026-12-17).
+        what = "bounces plus delivered exceed" if "delivered" in arm else "bounces exceed"
+        raise SnapshotError(f"arm {arm['arm_ref']}: {what} contacted")
     for num in ("positive_replies", "replies", "spam_complaints", "unsubscribes", "meetings"):
         if num in arm and "delivered" in arm and arm[num] > arm["delivered"]:
             raise SnapshotError(f"arm {arm['arm_ref']}: {num} exceeds delivered")

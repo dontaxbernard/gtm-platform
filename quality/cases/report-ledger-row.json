@@ -1,0 +1,117 @@
+{
+  "about": "Made-up numbers. One concluded test as the manager's ledger shows it (gtm report): the gate keeps every cell's wording and rounding fixed.",
+  "runs": "report.row",
+  "input": {
+    "kind": "decision",
+    "path": "decisions/2026-12-01-question-subjects.md",
+    "id": "dec-20261201-question-subjects-a1b2",
+    "type": "ab_test",
+    "status": "concluded",
+    "started": "2026-12-01",
+    "ended": "2026-12-15",
+    "prereg": {
+      "hypothesis": "Question subjects lift positive replies for technical buyers.",
+      "primary_metric": "positive_reply_rate",
+      "arms": [
+        {
+          "id": "A",
+          "role": "control"
+        },
+        {
+          "id": "B",
+          "role": "treatment"
+        }
+      ]
+    },
+    "provenance": "manual",
+    "verified_by": "@sam-reviewer",
+    "results": {
+      "per_arm": {
+        "A": {
+          "role": "control",
+          "delivered": 1200,
+          "positive_replies": 12,
+          "positive_reply_rate": 0.01,
+          "bounce_rate": 0.0,
+          "spam_complaint_rate": 0.0,
+          "unsubscribe_rate": 0.0,
+          "guardrails_ok": true,
+          "guardrail_breaches": [],
+          "p_best": 0.0025
+        },
+        "B": {
+          "role": "treatment",
+          "delivered": 1200,
+          "positive_replies": 30,
+          "positive_reply_rate": 0.025,
+          "bounce_rate": 0.0,
+          "spam_complaint_rate": 0.0,
+          "unsubscribe_rate": 0.0,
+          "guardrails_ok": true,
+          "guardrail_breaches": [],
+          "p_best": 0.9975
+        }
+      },
+      "treatments": {
+        "B": {
+          "p_beat": 0.9975,
+          "relative": 1.5,
+          "absolute": 0.015,
+          "ci95_relative": [
+            0.3048,
+            3.8
+          ],
+          "guardrails_ok": true
+        }
+      },
+      "lift": {
+        "metric": "positive_reply_rate",
+        "arm": "B",
+        "relative": 1.5,
+        "absolute": 0.015,
+        "ci95_relative": [
+          0.3048,
+          3.8
+        ]
+      },
+      "p_beat_control": 0.9975,
+      "required_p_beat": 0.9,
+      "guardrails_ok": true,
+      "confidence": "high",
+      "outcome": "win",
+      "validation_level": "leading",
+      "method": {
+        "engine": "gtm.stats/2",
+        "prior": "beta(1,1)",
+        "draws": 40000,
+        "seed": 20261121
+      }
+    },
+    "crm_outcomes": {
+      "opportunities": 2,
+      "pipeline_usd": 48000
+    }
+  },
+  "expected": {
+    "id": "dec-20261201-question-subjects-a1b2",
+    "hypothesis": "Question subjects lift positive replies for technical buyers.",
+    "status": "concluded",
+    "type": "ab test",
+    "metric": "positive reply rate (an early signal, not meetings or revenue)",
+    "started": "2026-12-01",
+    "ended": "2026-12-15",
+    "counts": "A: 12 positive replies of 1,200 (1.0%); B: 30 positive replies of 1,200 (2.5%)",
+    "outcome": "win",
+    "compared": "B vs A",
+    "lift": "+150.0%",
+    "lift_range": "+30.5% to +380.0%",
+    "p_beat": "99.8%",
+    "needed": "90.0%",
+    "confidence": "high",
+    "guardrails": "ok",
+    "notes": "",
+    "follow_up": "",
+    "pipeline": "$48,000",
+    "data": "Real: entered by hand, verified by @sam-reviewer"
+  }
+}
