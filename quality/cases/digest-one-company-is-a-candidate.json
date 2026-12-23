@@ -1,0 +1,43 @@
+{
+  "about": "Made-up result. One company's win stays a candidate: a lesson needs two companies.",
+  "runs": "digest.verdict",
+  "input": {
+    "evidence": [
+      {
+        "client_ref": "c-1a2b3c4d",
+        "decision_id": "dec-1",
+        "channel": "email",
+        "pattern_keys": [
+          "subject_line.question"
+        ],
+        "outcome": "win",
+        "relative_lift": 0.6,
+        "ci95_relative": [
+          0.15,
+          1.2
+        ],
+        "delivered_per_arm": 1150,
+        "confidence": "medium",
+        "provenance": "api",
+        "verified": false,
+        "validation_level": "leading",
+        "guardrails_ok": true,
+        "guardrails_not_measured": [],
+        "vertical": "fintech",
+        "segment": {}
+      }
+    ],
+    "contradictions": [],
+    "polarity": "positive",
+    "pattern_keys": [
+      "subject_line.question"
+    ]
+  },
+  "expected": {
+    "verdict": "candidate",
+    "reason": "single_client",
+    "built_from": [
+      "dec-1"
+    ]
+  }
+}

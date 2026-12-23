@@ -234,6 +234,7 @@ def plan(
     holdout_pct: float | None = None,
     randomization: Mapping[str, str] | None = None,
     daily_sends: int | None = None,
+    planned_per_arm: int | None = None,
     now: datetime | None = None,
 ) -> Path:
     """Pre-register a decision (status: planned)."""
@@ -258,7 +259,12 @@ def plan(
                 f"--daily-sends must be more than 0 and at most the daily cap of {cap} (client.json limits)"
             )
         p["daily_sends"] = int(daily_sends)
+    if planned_per_arm is not None and not is_exp:
+        raise EntryError("--planned-per-arm is only for experiments")
+    if is_exp and (planned_per_arm is None or planned_per_arm <= 0):
+        raise EntryError("--planned-per-arm is required for an experiment: how many contacts each arm will be sent to")
     if is_exp:
+        p["planned_per_arm"] = int(planned_per_arm or 0)
         p["primary_metric"] = primary_metric or stats.primary_metric_for_channel(channel)
         p["secondary_metrics"] = list(secondary_metrics)
         p["arms"] = [dict(a) for a in arms]
@@ -326,11 +332,16 @@ def plan(
 
 
 @_one_at_a_time
-def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dict[str, Any]:
-    """Lock the pre-registration at launch (status: running)."""
+def lock(
+    repo: ClientRepo, decision_id: str, now: datetime | None = None, accept_small_sample: str | None = None
+) -> dict[str, Any]:
+    """Lock the pre-registration at launch (status: running). Refuses an experiment whose planned audience is
+    too small to answer it (`prereg.size_problems`) unless `accept_small_sample` gives the operator's reason,
+    which is sealed into the plan with the problems it accepts."""
     path, d, body = repo.decision(decision_id)
     if d.get("status") == "planned":
         _check_daily_cap(repo, decision_id, d)
+        d = _accept_size(repo, d, accept_small_sample)
     if prereg.is_experiment(d) and d.get("status") == "planned":
         clash = sorted(
             other_id
@@ -353,6 +364,52 @@ def lock(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> dic
     repo.save_decision(path, _ordered_decision(locked), body)
     repo.reindex()
     return locked
+
+
+def _accept_size(repo: ClientRepo, d: dict[str, Any], reason: str | None) -> dict[str, Any]:
+    prereg_ = d.get("prereg") or {}
+    metric = str(prereg_.get("primary_metric") or "")
+    found = baseline_rate(repo, metric) if metric in stats.METRICS else (None, "none")
+    problems = prereg.size_problems(d, *found, repo.config)
+    if reason is not None and not reason.strip():
+        raise EntryError("--accept-small-sample needs a reason")
+    if not problems:
+        if reason is not None:
+            raise EntryError("--accept-small-sample was given, but the planned audience is large enough")
+        return d
+    if reason is None:
+        raise EntryError(
+            "the planned audience is too small to answer this test: " + "; ".join(problems)
+            + ". Send to more people per arm (re-plan with a larger --planned-per-arm), or launch it anyway with"
+            " --accept-small-sample REASON, which is sealed into the plan"
+        )
+    return {**d, "prereg": {**prereg_, "small_sample_accepted": {"reason": reason.strip(), "problems": problems}}}
+
+
+def _detectable(repo: ClientRepo, d: Mapping[str, Any]) -> dict[str, Any] | None:
+    metric = str((d.get("prereg") or {}).get("primary_metric") or "")
+    if metric not in stats.METRICS:
+        return None
+    return prereg.detectable(d, *baseline_rate(repo, metric), repo.config)
+
+
+def baseline_rate(repo: ClientRepo, metric_name: str) -> tuple[float | None, str]:
+    """The company's own rate for a metric, pooled over the controls of its concluded tests that measured it,
+    else the assumed one. A company whose controls had none of the metric gets 0, not the assumed rate."""
+    metric = stats.metric_for(metric_name)
+    events = sent = tests = 0
+    for _, d, _ in repo.decisions().values():
+        r = d.get("results") or {}
+        if d.get("status") != "concluded" or (r.get("lift") or {}).get("metric") != metric_name:
+            continue
+        controls = [a for a in (r.get("per_arm") or {}).values() if a.get("role") == "control"]
+        tests += bool(controls)
+        events += sum(int(a.get(metric.numerator) or 0) for a in controls)
+        sent += sum(int(a.get(metric.denominator) or 0) for a in controls)
+    if sent:
+        return events / sent, f"this company's {tests} concluded test(s): {events} {metric.numerator} in {sent} sent"
+    assumed = stats.ASSUMED_BASELINES.get(metric_name)
+    return assumed, "assumed: no concluded test yet" if assumed is not None else "none"
 
 
 def _check_daily_cap(repo: ClientRepo, decision_id: str, d: Mapping[str, Any]) -> None:
@@ -766,6 +823,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="most emails this campaign sends per day; required for experiments, checked against the "
         "company's daily cap (client.json limits.daily_send_cap)",
     )
+    p.add_argument(
+        "--planned-per-arm",
+        type=int,
+        help="contacts each arm will be sent to (the list size divided by the arms); required for experiments. "
+        "Lock refuses a plan too small to answer the test",
+    )
     p.add_argument("--holdout-pct", type=float, help="percent of the audience held back and sent nothing (max 50)")
     p.add_argument("--randomization-unit", choices=("contact", "account"))
     p.add_argument("--randomization-method", choices=("sending_tool", "hash", "manual"))
@@ -777,6 +840,13 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         q = sub.add_parser(name, help=helptext)
         q.add_argument("id")
+        if name == "lock":
+            q.add_argument(
+                "--accept-small-sample",
+                metavar="REASON",
+                help="launch a plan whose audience is too small to answer the test; the reason and the problems"
+                " it accepts are sealed into the plan",
+            )
 
     q = sub.add_parser("attach-snapshot", help="map arms to snapshot arms")
     q.add_argument("id")
@@ -849,6 +919,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 audience=args.audience,
                 holdout_pct=args.holdout_pct,
                 daily_sends=args.daily_sends,
+                planned_per_arm=args.planned_per_arm,
                 randomization={
                     k: v
                     for k, v in (
@@ -862,10 +933,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             planned = read_frontmatter(path)[0]
             out = {"path": path.relative_to(repo.root).as_posix(), "id": planned["id"]}
+            if found := _detectable(repo, planned):
+                out["detectable"] = found
             if warnings := lesson_warnings(repo, planned):
                 out["warnings"] = warnings
         elif args.cmd == "lock":
-            locked = lock(repo, args.id, now)
+            locked = lock(repo, args.id, now, args.accept_small_sample)
             out = {"id": args.id, "status": locked["status"]}
             try:
                 earliest = prereg.milestones(locked, repo.config)
@@ -873,6 +946,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 earliest = {"none": f"no estimate ({exc!r}); the plan is sealed"}
             if earliest:
                 out["earliest"] = earliest
+            if found := _detectable(repo, locked):
+                out["detectable"] = found
             if warnings := lesson_warnings(repo, locked, launched=True):
                 out["warnings"] = warnings
         elif args.cmd == "attach-snapshot":

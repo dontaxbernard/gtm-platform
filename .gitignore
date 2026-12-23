@@ -31,3 +31,6 @@ gtm-platform-*.tar.gz*
 .idea/
 .vscode/
 .hypothesis/
+
+# Claude Code agents you turned on in your own clone (docs/agents/ holds the shared copies)
+/.claude/agents/

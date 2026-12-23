@@ -48,6 +48,18 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]*$"
     },
+    "not_measured": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "bounces",
+          "spam_complaints",
+          "unsubscribes"
+        ]
+      }
+    },
     "arms": {
       "type": "array",
       "minItems": 1,

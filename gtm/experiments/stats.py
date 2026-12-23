@@ -1,8 +1,9 @@
 """Measurement standard (spec §4).
 
-Bayesian Beta-Binomial inference with a Beta(1,1) prior. Posterior
-probabilities and intervals come from Monte Carlo with a fixed seed and 40,000
-draws per arm, so the same snapshot always yields the same numbers.
+Bayesian Beta-Binomial inference with a Beta(1,1) prior. The chance each treatment beats the control
+(`p_beat`, the number every win, loss and confidence tier is judged on) is computed exactly. The chance
+each arm is best and the lift interval come from Monte Carlo with a fixed seed and 40,000 draws per arm,
+so the same snapshot always yields the same numbers.
 
 The sampler is implemented here on top of `random.Random.random()` (whose
 output for a given seed is stable across Python versions) instead of
@@ -15,13 +16,17 @@ import math
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from statistics import NormalDist
 from typing import Any
 
 from gtm.core.config import DEFAULT_CONFIG
 
 SEED = 20261121
 DRAWS = 40_000
-ENGINE = "gtm.stats/1"  # stored in every result; a fixed label, not the module path
+ENGINE = "gtm.stats/2"  # stored in every result; a fixed label, not the module path. /2: exact p_beat
+# Every engine a stored result may name. A result is re-checked with the engine it names, so one concluded
+# before an upgrade still verifies; `new_entry.py rejudge` shows what the current engine would say.
+ENGINES = ("gtm.stats/1", ENGINE)
 ROUND = 4
 
 CONFIDENCE_ORDER = ("insufficient", "low", "medium", "high")
@@ -135,6 +140,30 @@ def posterior_draws(
     return [sampler.beta(1 + s, 1 + (t - s), draws) for s, t in zip(successes, trials, strict=True)]
 
 
+def p_beat_exact(control_successes: int, control_trials: int, successes: int, trials: int) -> float:
+    """P(treatment rate > control rate) under Beta(1,1) priors, exactly (Evan Miller's closed form).
+
+    Monte Carlo with 40,000 draws is off by up to ~0.004, enough to call a 0.8993 a win at a 0.90 bar
+    (audit 2026-12-17). The sum has `successes + 1` terms, each in log space so large counts don't overflow.
+    """
+    if successes > control_successes:  # sum over the arm with fewer successes: P(T > C) = 1 - P(C > T)
+        return 1.0 - p_beat_exact(successes, trials, control_successes, control_trials)
+    a_c, b_c = 1 + control_successes, 1 + control_trials - control_successes
+    a_t, b_t = 1 + successes, 1 + trials - successes
+
+    def lbeta(x: float, y: float) -> float:
+        return math.lgamma(x) + math.lgamma(y) - math.lgamma(x + y)
+
+    # shortcut: one term per success on the arm with fewer, about 1 s per million (1.9 s measured for 2 million)
+    # per treatment each time results are computed. Cold-email arms have hundreds of successes, not millions;
+    # switch to a normal approximation if a real snapshot ever passes 100,000 on both arms.
+    base = -lbeta(a_c, b_c)
+    total = math.fsum(
+        math.exp(base + lbeta(a_c + i, b_c + b_t) - math.log(b_t + i) - lbeta(1 + i, b_t)) for i in range(a_t)
+    )
+    return min(1.0, max(0.0, total))
+
+
 def _quantile(sorted_vals: Sequence[float], q: float) -> float:
     if not sorted_vals:
         raise StatsError("no values")
@@ -182,10 +211,19 @@ def exposure(counts: Mapping[str, Any], metric: Metric) -> int:
     return _int(counts, metric.denominator)
 
 
+def not_measured(counts: Mapping[str, Any]) -> list[str]:
+    """Guardrails whose event count the arm doesn't carry: not measured, never read as 0 events (rule H2)."""
+    return [name for name, num_key, _, _ in GUARDRAILS if num_key not in counts]
+
+
 def _guardrail_counts(counts: Mapping[str, Any]) -> dict[str, tuple[int, int]]:
-    """Rate name -> (events, out of)."""
+    """Rate name -> (events, out of), for the measured guardrails only. Every guardrail rate, watch and breach
+    goes through here, so an unmeasured one can never pass as a measured 0."""
     out: dict[str, tuple[int, int]] = {}
+    skip = not_measured(counts)
     for name, num_key, den_key, _ in GUARDRAILS:
+        if name in skip:
+            continue
         den = _int(counts, den_key)
         if den_key == "contacted" and den == 0:
             den = _int(counts, "delivered") + _int(counts, "bounces")
@@ -259,6 +297,25 @@ def adjusted_bar(bar: float, k: int) -> float:
     return 1.0 - (1.0 - bar) / max(k, 1)
 
 
+# Rates assumed when a company has no concluded test to learn its own from (shown as "assumed").
+# shortcut: two typical cold-email rates, not a benchmark; the company's own past controls replace them.
+ASSUMED_BASELINES = {"positive_reply_rate": 0.02, "reply_rate": 0.05}
+
+
+def detectable_lift(per_arm: int, baseline: float, bar: float, power: float = 0.8) -> float | None:
+    """Smallest relative lift that a test with `per_arm` in each arm calls a win (p_beat >= `bar`) with chance
+    `power`, by the normal approximation. None when no lift could reach it (the rate would pass 100%)."""
+    if per_arm <= 0 or not 0.0 < baseline < 1.0:
+        return None
+    z = NormalDist().inv_cdf(bar) + NormalDist().inv_cdf(power)
+    q = baseline
+    for _ in range(60):  # fixed point of q = p + z * se(p, q); it rises monotonically and settles fast
+        q = baseline + z * math.sqrt((baseline * (1 - baseline) + q * (1 - q)) / per_arm)
+        if q >= 1.0:
+            return None
+    return q / baseline - 1.0
+
+
 # --------------------------------------------------------------------------- #
 # Analysis
 # --------------------------------------------------------------------------- #
@@ -273,13 +330,18 @@ def analyze(
     provenance: str = "api",
     verified_by: str | None = None,
     guardrail_counts: Mapping[str, Mapping[str, Any]] | None = None,
+    engine: str = ENGINE,
 ) -> dict[str, Any]:
     """Compute the full `results` block for a decision.
 
     `counts` maps arm id -> snapshot arm counts. `arms` is the pre-registered
     list of `{id, role}` with exactly one control. `guardrail_counts` replaces an
-    arm's counts for its guardrails only (a re-check fixes their sample).
+    arm's counts for its guardrails only (a re-check fixes their sample). `engine` is one of `ENGINES`:
+    gtm.stats/1 took `p_beat` from the Monte Carlo draws, gtm.stats/2 computes it exactly and, with two
+    arms, gives each arm's chance of being best from that same number.
     """
+    if engine not in ENGINES:
+        raise StatsError(f"unknown stats engine {engine!r} (known: {', '.join(ENGINES)})")
     cfg = dict(DEFAULT_CONFIG)
     if config:
         cfg.update(config)
@@ -340,7 +402,12 @@ def analyze(
             metric.numerator: succ[idx[arm]],
             primary_metric: _r(rate(arm) * metric.scale),
         }
-        entry.update({name: _r(v) for name, v in guardrail_rates(c).items()})
+        # A count the arm doesn't carry was not measured: its rate is None, never a measured 0 (rule H2).
+        unmeasured = not_measured(c)
+        rates = guardrail_rates(c)
+        entry.update({name: _r(rates[name]) if name in rates else None for name, _, _, _ in GUARDRAILS})
+        if unmeasured:
+            entry["guardrails_not_measured"] = unmeasured
         entry["guardrails_ok"] = not breaches
         entry["guardrail_breaches"] = breaches
         watch = guardrail_watch(c, th)
@@ -353,7 +420,12 @@ def analyze(
     t_results: dict[str, Any] = {}
     for arm in treatments:
         tr = by_arm[arm]
-        p_beat = sum(1 for x, y in zip(tr, ctrl, strict=True) if x > y) / DRAWS
+        if engine == "gtm.stats/1":
+            p_beat = sum(1 for x, y in zip(tr, ctrl, strict=True) if x > y) / DRAWS
+        else:
+            p_beat = p_beat_exact(succ[idx[control]], trials[idx[control]], succ[idx[arm]], trials[idx[arm]])
+            if len(arm_ids) == 2:  # with two arms "best" is "beats the other": one number, not two estimates
+                per_arm[arm]["p_best"], per_arm[control]["p_best"] = _r(p_beat), _r(1.0 - p_beat)
         rel = sorted(x / y - 1.0 for x, y in zip(tr, ctrl, strict=True) if y > 0)
         rc, rt = rate(control), rate(arm)
         t_results[arm] = {
@@ -371,9 +443,11 @@ def analyze(
     p = float(t_results[chosen]["p_beat"])
     guardrails_ok = bool(passing)
 
-    # Confidence tier
-    min_exposure = min(trials)
-    min_events = min(succ)
+    # Confidence tier, from the two arms being compared: the control and the judged treatment. Another
+    # treatment's sample says nothing about this comparison, so it must not lower (or raise) its confidence.
+    compared = (idx[control], idx[chosen])
+    min_exposure = min(trials[i] for i in compared)
+    min_events = min(succ[i] for i in compared)
     certainty = max(p, 1.0 - p)
     confidence = "insufficient"
     if min_events >= int(th["min_positive_events_per_arm"]):
@@ -393,8 +467,11 @@ def analyze(
         outcome = "loss"
     else:
         outcome = "inconclusive"
+    # A win whose safety is unproven (a guardrail on watch, or one not measured at all) is reported, but stays below
+    # the promotion floor: not measured is less known than on watch.
     watched = outcome == "win" and bool(per_arm[chosen].get("guardrail_watch"))
-    if watched:  # a win whose safety is unproven is reported, but stays below the promotion floor
+    blind = outcome == "win" and bool(per_arm[chosen].get("guardrails_not_measured"))
+    if watched or blind:
         confidence = cap_confidence(confidence, "low")
 
     chosen_res = t_results[chosen]
@@ -409,8 +486,19 @@ def analyze(
                 f"arm {arm}: {name} is over its limit, but on too few events to tell from chance, so it does not"
                 " count as a breach yet; watch it in the sending tool"
             )
+    unmeasured_any = [name for name, _, _, _ in GUARDRAILS if any(name in a.get("guardrails_not_measured", ())
+                                                                  for a in per_arm.values())]
+    if unmeasured_any:
+        warnings.append(
+            f"not measured: {', '.join(n.replace('_', ' ') for n in unmeasured_any)}. The pull has no count for"
+            f" {'it' if len(unmeasured_any) == 1 else 'them'}, so guardrails_ok covers only the measured guardrails;"
+            " watch that rate in the sending tool"
+        )
     if watched:
         warnings.append(f"arm {chosen} won, but a guardrail is on watch, so confidence is capped at low and the"
+                        " result can't be promoted to a lesson")
+    if blind:
+        warnings.append(f"arm {chosen} won, but a guardrail was not measured, so confidence is capped at low and the"
                         " result can't be promoted to a lesson")
     extra: dict[str, Any] = {"warnings": warnings} if warnings else {}
     return {
@@ -426,10 +514,11 @@ def analyze(
         "p_beat_control": chosen_res["p_beat"],
         "required_p_beat": _r(medium_bar),
         "guardrails_ok": guardrails_ok,
+        **({"guardrails_not_measured": unmeasured_any} if unmeasured_any else {}),
         "confidence": confidence,
         "outcome": outcome,
         "validation_level": metric.validation_level,
-        "method": {"engine": ENGINE, "prior": "beta(1,1)", "draws": DRAWS, "seed": SEED},
+        "method": {"engine": engine, "prior": "beta(1,1)", "draws": DRAWS, "seed": SEED},
         **extra,
     }
 

@@ -7,6 +7,7 @@ multi-arm "probability best", numerical integration on a grid.
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import pytest
@@ -60,7 +61,9 @@ def grid_p_best(arms: list[tuple[int, int]], n: int = 4000) -> list[float]:
 
 
 def counts(delivered: int, positive: int, **extra: int) -> dict[str, int]:
-    return {"contacted": delivered, "delivered": delivered, "positive_replies": positive, **extra}
+    """A measured arm: no bounces, complaints or unsubscribes unless given (a missing count is not measured)."""
+    guardrails = {"bounces": 0, "spam_complaints": 0, "unsubscribes": 0}
+    return {"contacted": delivered, "delivered": delivered, "positive_replies": positive, **guardrails, **extra}
 
 
 # (control delivered, control positives, treatment delivered, treatment positives)
@@ -83,14 +86,16 @@ CASES = [
 @pytest.mark.parametrize(("na", "sa", "nb", "sb"), CASES)
 def test_p_beat_matches_closed_form(na: int, sa: int, nb: int, sb: int) -> None:
     r = stats.analyze({"A": counts(na, sa), "B": counts(nb, sb)}, AB, "positive_reply_rate")
-    assert r["p_beat_control"] == pytest.approx(exact_p_beat(sa, na, sb, nb), abs=0.01)
+    assert r["p_beat_control"] == pytest.approx(exact_p_beat(sa, na, sb, nb), abs=1e-4)  # exact since gtm.stats/2; 4-place rounding only
 
 
 def test_spec_example_numbers() -> None:
     r = stats.analyze(
         {
-            "A": {"contacted": 1200, "delivered": 1170, "positive_replies": 14, "bounces": 30, "unsubscribes": 6},
-            "B": {"contacted": 1180, "delivered": 1150, "positive_replies": 23, "bounces": 30, "unsubscribes": 5},
+            "A": {"contacted": 1200, "delivered": 1170, "positive_replies": 14, "bounces": 30, "unsubscribes": 6,
+                  "spam_complaints": 0},
+            "B": {"contacted": 1180, "delivered": 1150, "positive_replies": 23, "bounces": 30, "unsubscribes": 5,
+                  "spam_complaints": 0},
         },
         AB,
         "positive_reply_rate",
@@ -159,6 +164,24 @@ def test_zero_event_arm_is_insufficient() -> None:
 def test_confidence_tiers(delivered: int, pos_a: int, pos_b: int, expected: str) -> None:
     r = stats.analyze({"A": counts(delivered, pos_a), "B": counts(delivered, pos_b)}, AB, "positive_reply_rate")
     assert r["confidence"] == expected
+
+
+def test_confidence_counts_only_the_compared_arms() -> None:
+    # Donta's site screenshot, 10 Dec 2026: C is judged against A; B's zero replies and C's 600 delivered.
+    arms = [*AB, {"id": "C", "role": "treatment"}]
+    c = {"A": counts(3000, 30), "B": counts(1210, 0), "C": counts(600, 15)}
+    r = stats.analyze(c, arms, "positive_reply_rate")
+    assert r["lift"]["arm"] == "C"
+    assert r["outcome"] == "win"
+    assert r["confidence"] == "medium"  # B's 0 replies no longer drag it to insufficient; C's 600 caps it below high
+
+
+def test_a_compared_arm_below_the_event_floor_is_still_insufficient() -> None:
+    arms = [*AB, {"id": "C", "role": "treatment"}]
+    c = {"A": counts(1500, 4), "B": counts(1500, 3), "C": counts(1500, 30)}
+    r = stats.analyze(c, arms, "positive_reply_rate")
+    assert r["lift"]["arm"] == "C"
+    assert r["confidence"] == "insufficient"  # the control has 4 positive replies, under the floor of 5
 
 
 def test_clear_loss_has_directional_confidence() -> None:
@@ -283,7 +306,8 @@ def test_guardrail_failing_treatment_is_skipped_in_multivariate() -> None:
 def test_bounce_rate_falls_back_when_contacted_missing() -> None:
     rates = stats.guardrail_rates({"delivered": 970, "bounces": 30})
     assert rates["bounce_rate"] == pytest.approx(0.03)
-    assert stats.guardrail_rates({})["bounce_rate"] == 0.0
+    assert stats.guardrail_rates({"bounces": 0})["bounce_rate"] == 0.0
+    assert stats.guardrail_rates({}) == {}  # nothing measured: no rate at all, never 0%
 
 
 def test_custom_thresholds_from_config() -> None:
@@ -376,3 +400,50 @@ def test_zero_event_control_is_flagged() -> None:
         "positive_reply_rate",
     )
     assert "warnings" not in plain
+
+
+def test_p_beat_is_exact_where_sampling_noise_flipped_the_call() -> None:
+    # Audit 2026-12-17: 40,000 draws gave 0.9024 here (a "win" at the 0.90 bar); the exact value is 0.8993.
+    r = stats.analyze({"A": {"delivered": 1000, "positive_replies": 52}, "B": {"delivered": 500, "positive_replies": 34}},
+                      AB, "positive_reply_rate")
+    assert r["p_beat_control"] == pytest.approx(0.8993, abs=1e-4)
+    assert r["outcome"] == "inconclusive"
+    assert r["method"]["engine"] == "gtm.stats/2"
+    # With two arms "best" is "beats the other", so the report can't show 90% best on an inconclusive test.
+    assert r["per_arm"]["B"]["p_best"] == r["p_beat_control"]
+    assert r["per_arm"]["A"]["p_best"] == pytest.approx(1 - r["p_beat_control"], abs=1e-4)
+
+
+def test_the_old_engine_is_kept_for_checking_results_concluded_under_it() -> None:
+    data = {"A": {"delivered": 1000, "positive_replies": 52}, "B": {"delivered": 500, "positive_replies": 34}}
+    old = stats.analyze(data, AB, "positive_reply_rate", engine="gtm.stats/1")
+    assert old["method"]["engine"] == "gtm.stats/1"
+    assert old["p_beat_control"] == pytest.approx(0.9024, abs=1e-4)  # the Monte Carlo value the audit saw
+    assert old["outcome"] == "win"
+    with pytest.raises(stats.StatsError, match=r"unknown stats engine 'gtm\.stats/0'"):
+        stats.analyze(data, AB, "positive_reply_rate", engine="gtm.stats/0")
+
+
+def test_three_arms_keep_the_sampled_chance_of_being_best() -> None:
+    three = [{"id": "A", "role": "control"}, {"id": "B", "role": "treatment"}, {"id": "C", "role": "treatment"}]
+    data = {k: {"delivered": 500, "positive_replies": v} for k, v in (("A", 10), ("B", 15), ("C", 20))}
+    r = stats.analyze(data, three, "positive_reply_rate")
+    assert sum(arm["p_best"] for arm in r["per_arm"].values()) == pytest.approx(1.0, abs=1e-3)
+
+
+@pytest.mark.parametrize(("sc", "nc", "st", "nt"), [(52, 1000, 34, 500), (0, 0, 0, 0), (3, 200, 115, 920), (40, 90, 2, 7)])
+def test_p_beat_exact_is_symmetric_and_matches_the_reference(sc: int, nc: int, st: int, nt: int) -> None:
+    p = stats.p_beat_exact(sc, nc, st, nt)
+    assert p == pytest.approx(exact_p_beat(sc, nc, st, nt), abs=1e-12)
+    assert p + stats.p_beat_exact(st, nt, sc, nc) == pytest.approx(1.0, abs=1e-12)
+    assert 0.0 <= p <= 1.0
+
+
+def test_detectable_lift_shrinks_with_sample_and_refuses_impossible_inputs() -> None:
+    lifts = [stats.detectable_lift(n, 0.02, 0.90) for n in (300, 500, 1000, 2000)]
+    assert all(a is not None and b is not None and a > b for a, b in itertools.pairwise(lifts))
+    assert lifts[1] == pytest.approx(1.17, abs=0.01)  # 500 per arm at 2% finds about +117%, 8 times in 10
+    assert stats.detectable_lift(0, 0.02, 0.90) is None
+    assert stats.detectable_lift(500, 0.0, 0.90) is None
+    assert stats.detectable_lift(500, 1.0, 0.90) is None
+    assert stats.detectable_lift(1, 0.5, 0.99) is None  # no rate under 100% could show it

@@ -33,6 +33,8 @@ EXPERIMENT_ONLY_FIELDS = (
     "holdout_pct",
     "randomization",
     "guardrail_min_delivered",
+    "planned_per_arm",
+    "small_sample_accepted",
 )
 
 
@@ -235,6 +237,88 @@ def milestones(decision: Mapping[str, Any], config: Mapping[str, Any] | None = N
     }
 
 
+def _thresholds(config: Mapping[str, Any] | None) -> dict[str, Any]:
+    th: dict[str, Any] = dict(DEFAULT_CONFIG["thresholds"])
+    th.update((config or {}).get("thresholds", {}))
+    return th
+
+
+def size_problems(
+    decision: Mapping[str, Any], baseline: float | None, source: str, config: Mapping[str, Any] | None = None
+) -> list[str]:
+    """Why the planned audience is too small to answer the test; `entries.lock` refuses while any remain unless
+    the operator accepts them by name. Empty for a non-experiment. `baseline` is the expected rate of the
+    primary metric per delivered email (None when there is no estimate) and `source` says where it came from."""
+    prereg: Mapping[str, Any] = decision.get("prereg") or {}
+    if not is_experiment(decision):
+        return []
+    planned = int(prereg.get("planned_per_arm") or 0)
+    if not planned:
+        return ["the plan states no planned_per_arm (how many contacts each arm will be sent to)"]
+    problems = []
+    need = int(prereg.get("min_delivered_per_arm") or 0)
+    if planned < need:
+        problems.append(
+            f"{planned} contacts per arm is under the plan's own minimum of {need} delivered per arm, "
+            "so the test could never be called"
+        )
+    metric = stats.metric_for(str(prereg.get("primary_metric")))
+    events = int(_thresholds(config)["min_positive_events_per_arm"])
+    if metric.denominator == "delivered" and baseline is not None and planned * baseline < events:
+        problems.append(
+            f"at a {baseline:.1%} rate ({source}), each arm can expect about {planned * baseline:.1f}"
+            f" {metric.numerator}, under the {events} per arm any confidence needs, so the result would be"
+            " 'insufficient'"
+        )
+    return problems
+
+
+def detectable(
+    decision: Mapping[str, Any], baseline: float | None, source: str, config: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """What the planned audience can find (display only; `size_problems` is what lock enforces). None for a
+    non-experiment. The minimum detectable lift is the smallest real lift the test would call a win 8 times
+    in 10 (80% power, normal approximation) at the highest confidence tier the planned size can reach."""
+    prereg: Mapping[str, Any] = decision.get("prereg") or {}
+    arms = prereg.get("arms") or []
+    if not (is_experiment(decision) and arms):
+        return None
+    metric = stats.metric_for(str(prereg.get("primary_metric")))
+    planned = int(prereg.get("planned_per_arm") or 0)
+    if not planned:
+        return {"none": "no estimate: the plan states no planned_per_arm; lock needs it"}
+    if metric.denominator != "delivered":
+        return {"none": f"no estimate: this test counts {metric.denominator}, not delivered emails"}
+    if baseline is None:
+        return {"none": f"no estimate: no concluded test and no assumed rate for {metric.name}"}
+    th = _thresholds(config)
+    callable_ = planned >= int(prereg.get("min_delivered_per_arm") or 0)
+    tiers = [t for t in ("high", "medium", "low") if callable_ and planned >= int(th[t]["min_delivered_per_arm"])]
+    out: dict[str, Any] = {
+        "planned_per_arm": planned,
+        "baseline_rate": round(baseline, 4),
+        "baseline_from": source,
+        f"expected_{metric.numerator}_per_arm": round(planned * baseline, 1),
+        "best_confidence": tiers[0] if tiers else "insufficient",
+    }
+    bar = stats.adjusted_bar(float(th[tiers[0]]["p_beat"]), len(arms) - 1) if tiers else 1.0
+    lift = stats.detectable_lift(planned, baseline, bar) if tiers else None
+    if not tiers:
+        out["min_detectable_lift"] = f"none: {planned} per arm is too few for the test to be called at all"
+    elif lift is None:
+        out["min_detectable_lift"] = f"none: no lift from a {baseline:.1%} rate can reach the bar"
+    else:
+        out["min_detectable_lift"] = f"+{round(lift * 100)}% ({baseline:.1%} to {baseline * (1 + lift):.1%})"
+        out["meaning"] = (
+            f"a real lift this big is called a win at {tiers[0]} confidence (chance to beat the control at least"
+            f" {round(bar, 4)}) 8 times in 10; smaller real lifts usually end inconclusive. It counts every planned"
+            " contact as delivered, so bounces make it larger"
+        )
+    if problems := size_problems(decision, baseline, source, config):
+        out["lock_refuses"] = problems
+    return out
+
+
 def overlaps(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """True if two experiments could reach the same contacts: their segments overlap and they do not
     name two different audiences (the operator vouches that differently named lists share no contacts).
@@ -344,7 +428,7 @@ def _breach_counts(arm: Mapping[str, Any], th: Mapping[str, Any], floor: int) ->
     rates = stats.guardrail_rates(arm)
     limits = {name: float(th[key]) for name, _, _, key in stats.GUARDRAILS}
     return any(
-        int(arm.get(counter) or 0) >= least and rates[name] >= times * limits[name]
+        int(arm.get(counter) or 0) >= least and rates.get(name, 0.0) >= times * limits[name]
         for name, (counter, least, times) in EXTREME_BREACHES.items()
     )
 

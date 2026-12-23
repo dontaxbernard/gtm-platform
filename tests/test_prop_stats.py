@@ -202,8 +202,8 @@ def test_p_beat_matches_the_exact_answer(n_c: int, n_t: int, r_c: float, r_t: fl
         ARMS,
         "positive_reply_rate",
     )
-    # 40,000 draws: Monte Carlo error is at most 0.0025 (one standard error), so 0.01 is four.
-    assert res["p_beat_control"] == pytest.approx(exact_p_beat(s_t, n_t, s_c, n_c), abs=0.01)
+    # Exact since gtm.stats/2: only the 4-place rounding separates the two.
+    assert res["p_beat_control"] == pytest.approx(exact_p_beat(s_t, n_t, s_c, n_c), abs=1e-4)
 
 
 @given(st.integers(1, 500), st.integers(1, 500), st.floats(0, 1), st.floats(0, 1))

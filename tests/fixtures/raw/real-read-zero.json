@@ -1,0 +1,25 @@
+{
+  "data": {
+    "campaign_id": 4715750,
+    "sequences": [
+      {
+        "seq_number": 1,
+        "type": "EMAIL",
+        "variants": [
+          {
+            "id": 8655275,
+            "is_baseline": true,
+            "created_at": "2026-11-29T10:26:50Z",
+            "stats": {"sent_count": 0, "reply_count": 0, "bounce_count": 0, "sender_bounce_count": 0, "unsubscribed_count": 0, "positive_reply_count": 0}
+          },
+          {
+            "id": 8655276,
+            "is_baseline": false,
+            "created_at": "2026-11-29T10:26:50Z",
+            "stats": {"sent_count": 0, "reply_count": 0, "bounce_count": 0, "sender_bounce_count": 0, "unsubscribed_count": 0, "positive_reply_count": 0}
+          }
+        ]
+      }
+    ]
+  }
+}

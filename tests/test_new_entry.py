@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import ARMS_AB, T0, RunExperiment, add_snapshot, arm_counts, ts
@@ -45,7 +46,7 @@ def test_full_lifecycle_produces_a_valid_repo(repo: entries.ClientRepo, run_expe
 def test_plan_defaults(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="Question Subjects!",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -107,7 +108,7 @@ def test_plan_rejections(repo: entries.ClientRepo, kwargs: dict, msg: str) -> No
     }
     base.update(kwargs)
     with pytest.raises(entries.EntryError, match=msg):
-        entries.plan(repo, daily_sends=10, **base)
+        entries.plan(repo, daily_sends=10, planned_per_arm=1000, **base)
 
 
 def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,7 +116,7 @@ def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatc
     with pytest.raises(entries.EntryError, match="owner"):
         entries.plan(
             repo,
-            daily_sends=10,
+            daily_sends=10, planned_per_arm=1000,
             slug="x-test",
             hypothesis="Question subjects lift replies.",
             arms=ARMS_AB,
@@ -127,7 +128,7 @@ def test_owner_required(repo: entries.ClientRepo, monkeypatch: pytest.MonkeyPatc
 def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="tiny",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -139,7 +140,7 @@ def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
         entries.lock(repo, read_frontmatter(path)[0]["id"], T0)
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="short",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -154,7 +155,7 @@ def test_lock_rejects_designs_below_the_floor(repo: entries.ClientRepo) -> None:
 def test_lock_twice_fails(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="subjects",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -266,7 +267,7 @@ def test_now_needs_the_test_clock(monkeypatch: pytest.MonkeyPatch, client_repo: 
 def test_conclude_requires_complete_arm_map(repo: entries.ClientRepo) -> None:
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="subjects",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -381,7 +382,7 @@ def test_log_anti_pattern(run_experiment: RunExperiment, repo: entries.ClientRep
 def test_abandon(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="never-run",
         hypothesis="Question subjects lift replies.",
         arms=ARMS_AB,
@@ -418,6 +419,16 @@ def _cli(root: Path, *args: str) -> tuple[int, dict]:
     return code, (json.loads(buf.getvalue()) if code == 0 else {})
 
 
+def _cli_err(root: Path, *args: str) -> tuple[int, str]:
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(io.StringIO()):
+        code = entries.main(["--root", str(root), *args])
+    return code, buf.getvalue()
+
+
 def test_lesson_warnings_read_the_workspace_brain(client_repo: Path) -> None:
     from hook_helpers import add_lesson
 
@@ -450,7 +461,7 @@ def test_lesson_warnings_read_the_workspace_brain(client_repo: Path) -> None:
 
 def test_cli_plan_and_lock_warn_about_a_lesson_not_in_the_brain(client_repo: Path) -> None:
     plan = (
-        "plan", "--daily-sends", "200", "--slug", "uses-gone", "--hypothesis", "Question subjects lift positive replies.",
+        "plan", "--daily-sends", "200", "--planned-per-arm", "1000", "--slug", "uses-gone", "--hypothesis", "Question subjects lift positive replies.",
         "--arm", "A:control:Statement subject", "--arm", "B:treatment:Question subject",
         "--pattern-key", "subject_line.question", "--lesson", "les-20261099-gone-zz99",
     )  # fmt: skip
@@ -470,7 +481,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
     code, out = _cli(
         client_repo,
         "--now", "2026-11-04T17:00:00Z",
-        "plan", "--daily-sends", "200", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
+        "plan", "--daily-sends", "200", "--planned-per-arm", "500", "--slug", "question-subjects", "--hypothesis", "Question subjects lift positive replies.",
         "--arm", "A:control:Statement subject", "--arm", "B:treatment:Question subject",
         "--segment", "vertical=fintech", "--pattern-key", "subject_line.question",
         "--secondary-metric", "meetings_per_1k", "--lesson", "les-20261010-trigger-event-angle-q7d1",
@@ -498,6 +509,16 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
             },
             "note": out["earliest"]["note"],
         },
+        # 500 per arm at an assumed 2%: about 10 positive replies per arm, and only a +117% lift is found 8 in 10.
+        "detectable": {
+            "planned_per_arm": 500,
+            "baseline_rate": 0.02,
+            "baseline_from": "assumed: no concluded test yet",
+            "expected_positive_replies_per_arm": 10.0,
+            "best_confidence": "medium",
+            "min_detectable_lift": "+117% (2.0% to 4.3%)",
+            "meaning": out["detectable"]["meaning"],
+        },
     }
     assert out["earliest"]["note"].startswith("earliest dates, not forecasts")
     snap = add_snapshot(client_repo, {"a": arm_counts(1170, 14), "b": arm_counts(1150, 23)}, ts(8))
@@ -509,7 +530,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
         "status": "concluded",
         "outcome": "win",
         "confidence": "medium",
-        "p_beat_control": 0.9374,
+        "p_beat_control": 0.9369,  # exact (Monte Carlo gave 0.9374 before gtm.stats/2)
         "sample": {
             "unit": "delivered",
             "required_per_arm": 500,
@@ -532,7 +553,7 @@ def test_cli_end_to_end(client_repo: Path, capsys: pytest.CaptureFixture[str]) -
 
 def test_cli_other_commands(client_repo: Path) -> None:
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--planned-per-arm", "1000", "--slug", "loss-test", "--hypothesis", "Pain framing lifts replies.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "angle.pain_cost",
     )  # fmt: skip
     dec_id = out["id"]
@@ -547,7 +568,7 @@ def test_cli_other_commands(client_repo: Path) -> None:
     )  # fmt: skip
     assert code == 0 and out["path"].startswith("anti-patterns/")
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--planned-per-arm", "1000", "--slug", "drop-me", "--hypothesis", "Short subjects lift replies.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.statement",
     )  # fmt: skip
     assert _cli(client_repo, "abandon", out["id"], "--reason", "Out of scope.")[1]["status"] == "abandoned"
@@ -596,7 +617,7 @@ def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo)
     # An experiment without a seal is never sealed after the fact.
     exp = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug="late-seal",
         hypothesis="Trigger angles lift replies.",
         arms=ARMS_AB,
@@ -613,7 +634,7 @@ def test_unlocked_running_non_experiment_can_be_sealed(repo: entries.ClientRepo)
 def _plan_exp(repo: entries.ClientRepo, slug: str, **kwargs: object) -> str:
     path = entries.plan(
         repo,
-        daily_sends=10,
+        daily_sends=10, planned_per_arm=1000,
         slug=slug,
         hypothesis="Question subjects lift positive replies for technical buyers with an audit trigger.",
         arms=ARMS_AB,
@@ -669,7 +690,7 @@ def test_holdout_and_randomization_are_locked_into_the_design(repo: entries.Clie
 def test_cli_plan_takes_holdout_and_randomization(client_repo: Path) -> None:
     code, out = _cli(
         client_repo,
-        "plan", "--daily-sends", "200", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
+        "plan", "--daily-sends", "200", "--planned-per-arm", "1000", "--slug", "split", "--hypothesis", "Question subjects lift replies for technical buyers.",
         "--arm", "A:control", "--arm", "B:treatment", "--pattern-key", "subject_line.question",
         "--audience", "q4-list", "--holdout-pct", "5",
         "--randomization-unit", "contact", "--randomization-method", "sending_tool",
@@ -737,7 +758,7 @@ def test_cli_lock_display_never_fails_a_sealed_plan(client_repo: Path, monkeypat
     """A plan at the 300 floor: lock and conclude name the same two numbers (300 to call it, 500 for a
     normal result). And if the date display breaks, lock still reports the plan as sealed."""
     code, out = _cli(
-        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--slug", "floor-test",
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--planned-per-arm", "1000", "--slug", "floor-test",
         "--hypothesis", "Short subjects lift replies.", "--arm", "A:control", "--arm", "B:treatment",
         "--pattern-key", "subject_line.statement", "--min-delivered", "300",
     )  # fmt: skip
@@ -764,3 +785,80 @@ def test_an_empty_operator_is_no_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GTM_OPERATOR", "")
     with pytest.raises(EntryError, match="owner is required"):
         _owner(None)
+
+
+def test_lock_refuses_the_230_contact_pilot_unless_the_operator_accepts_it(
+    client_repo: Path, run_experiment: RunExperiment, repo: entries.ClientRepo
+) -> None:
+    """Audit 2026-12-17: a 230-contact pilot (115 per arm) could be locked although it can never answer the test."""
+    plan_args = (
+        "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "20", "--slug", "tiny-pilot",
+        "--hypothesis", "Question subjects lift positive replies.", "--arm", "A:control:x", "--arm", "B:treatment:y",
+        "--primary-metric", "positive_reply_rate", "--min-delivered", "300", "--pattern-key", "subject_line.question",
+    )  # fmt: skip
+    code, err = _cli_err(client_repo, *plan_args)
+    assert code == 1 and "--planned-per-arm is required" in err
+    code, out = _cli(client_repo, *plan_args, "--planned-per-arm", "115")
+    pilot = out["id"]
+    assert code == 0 and out["detectable"]["best_confidence"] == "insufficient"
+    assert out["detectable"]["expected_positive_replies_per_arm"] == 2.3
+    assert len(out["detectable"]["lock_refuses"]) == 2
+    code, err = _cli_err(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", pilot)
+    assert code == 1 and "too small to answer this test" in err and "under the plan's own minimum" in err
+    assert repo.decision(pilot)[1]["status"] == "planned"
+    code, err = _cli_err(client_repo, "lock", pilot, "--accept-small-sample", "  ")
+    assert code == 1 and "needs a reason" in err
+    code, out = _cli(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", pilot, "--accept-small-sample", "smoke test")
+    assert code == 0 and out["status"] == "running"
+    accepted = repo.decision(pilot)[1]["prereg"]["small_sample_accepted"]
+    assert accepted["reason"] == "smoke test" and len(accepted["problems"]) == 2  # sealed with the plan
+    assert prereg.seal_matches(repo.decision(pilot)[1])
+
+
+def test_lock_refuses_an_acceptance_the_plan_does_not_need(client_repo: Path) -> None:
+    code, out = _cli(
+        client_repo, "--now", "2026-11-04T17:00:00Z", "plan", "--daily-sends", "200", "--planned-per-arm", "600",
+        "--slug", "roomy", "--hypothesis", "Question subjects lift positive replies.", "--arm", "A:control:x",
+        "--arm", "B:treatment:y", "--pattern-key", "subject_line.question",
+    )  # fmt: skip
+    assert code == 0 and "lock_refuses" not in out["detectable"]
+    code, err = _cli_err(client_repo, "--now", "2026-11-04T17:00:00Z", "lock", out["id"], "--accept-small-sample", "y")
+    assert code == 1 and "large enough" in err
+
+
+def test_planned_per_arm_is_only_for_experiments_and_must_be_positive(repo: entries.ClientRepo) -> None:
+    kw: dict[str, Any] = {"slug": "s", "hypothesis": "Move to mid-market.", "now": T0}
+    with pytest.raises(entries.EntryError, match="only for experiments"):
+        entries.plan(repo, arms=[], type_="strategy", planned_per_arm=100, **kw)
+    with pytest.raises(entries.EntryError, match="required for an experiment"):
+        entries.plan(repo, arms=ARMS_AB, daily_sends=10, planned_per_arm=0, pattern_keys=["subject_line.question"], **kw)
+
+
+def test_the_company_rate_replaces_the_assumed_one(run_experiment: RunExperiment, repo: entries.ClientRepo) -> None:
+    assert entries.baseline_rate(repo, "positive_reply_rate") == (0.02, "assumed: no concluded test yet")
+    run_experiment(slug="past-test")  # control 14 of 1,170
+    rate, source = entries.baseline_rate(repo, "positive_reply_rate")
+    assert rate == pytest.approx(14 / 1170)
+    assert source == "this company's 1 concluded test(s): 14 positive_replies in 1170 sent"
+    assert entries.baseline_rate(repo, "meetings_per_1k") == (None, "none")
+    assert entries.baseline_rate(repo, "reply_rate") == (0.05, "assumed: no concluded test yet")
+
+
+def test_a_company_whose_controls_got_no_replies_is_not_given_the_assumed_rate(
+    run_experiment: RunExperiment, repo: entries.ClientRepo
+) -> None:
+    # Council 2026-12-17: zero events on past controls used to fall back to "assumed (no concluded test yet)".
+    dec_id, _ = run_experiment(slug="silent")
+    path, d, body = repo.decision(dec_id)
+    d["results"]["per_arm"]["A"]["positive_replies"] = 0
+    write_frontmatter(path, d, body)
+    assert entries.baseline_rate(repo, "positive_reply_rate") == (
+        0.0,
+        "this company's 1 concluded test(s): 0 positive_replies in 1170 sent",
+    )
+
+
+def test_detectable_is_skipped_for_a_strategy_decision(repo: entries.ClientRepo) -> None:
+    path = entries.plan(repo, daily_sends=10, slug="move-upmarket", hypothesis="Shift to 201-400 accounts.", arms=[],
+                        type_="strategy", now=T0)
+    assert entries._detectable(repo, read_frontmatter(path)[0]) is None

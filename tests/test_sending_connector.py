@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -505,6 +506,30 @@ def test_declared_mapping_sums_labels_and_differences() -> None:
     assert sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-91")["campaign_ref"] == "camp-91"
     with pytest.raises(sending.ConnectorError, match="doesn't match the campaign the tool returned"):
         sending.map_metrics(ADAPTER, RAW_OTHER, campaign_ref="camp-other")
+
+
+def test_adapter_guide_example_maps_to_the_numbers_it_states() -> None:
+    """docs/SENDING_ADAPTER.md's worked example must map to exactly the numbers the guide states."""
+    guide = (REPO / "docs" / "SENDING_ADAPTER.md").read_text(encoding="utf-8")
+    blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", guide, re.S)]
+    adapters = [b for b in blocks if b.get("contract") == "sending/1"]
+    raws = [b for b in blocks if "report" in b]
+    assert len(adapters) == 1 and len(raws) == 1, "the guide needs one example adapter and one example tool output"
+    assert sending.map_metrics(adapters[0], raws[0])["arms"][0] == {
+        "arm_ref": "arm-a", "contacted": 500, "bounces": 10, "delivered": 490, "replies": 20,
+        "positive_replies": 9, "unsubscribes": 2,
+    }  # fmt: skip
+    assert "contacted 500, bounces 10, delivered 490, replies 20, positive_replies 9 and unsubscribes 2" in guide
+
+
+def test_soft_bounces_count_toward_the_bounce_stop() -> None:
+    raw = copy(RAW_OTHER)
+    raw["report"]["variants"][0]["bounce"]["soft"] = 400  # a provider deferring a sender it no longer trusts
+    arm = sending.map_metrics(ADAPTER, raw)["arms"][0]
+    assert (arm["bounces"], arm["delivered"]) == (406, 94)
+    raw["report"]["variants"][0]["bounce"]["soft"] = "4 soft"  # a malformed soft count is refused, not dropped
+    with pytest.raises(sending.ConnectorError, match="non-negative count"):
+        sending.map_metrics(ADAPTER, raw)
 
 
 @pytest.mark.parametrize(

@@ -600,3 +600,48 @@ def test_validation_rejects_a_recheck_whose_later_pull_is_gone(
     repo.reindex()
     msgs = [e.message for e in validate_repo(repo.root)]
     assert "provenance: the re-check's later pull 'snap-20200101T0000Z-sending-gone' not found" in msgs
+
+
+def test_a_result_concluded_under_the_monte_carlo_engine_still_verifies(
+    run_experiment: RunExperiment, repo: entries.ClientRepo
+) -> None:
+    # Council 2026-12-17: moving to the exact p_beat (gtm.stats/2) must not turn every older result red.
+    dec_id, _ = run_experiment()
+    path, d, body = repo.decision(dec_id)
+    snaps = provenance.load_snapshots(repo.root)
+    d["results"], _, _ = provenance.compute_results(d, snaps, repo.config, "gtm.stats/1")
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    assert provenance.recorded_engine(d) == "gtm.stats/1"
+    assert validate_repo(repo.root) == []
+    # rejudge still shows what the current engine says, here the same call with slightly different numbers.
+    [row] = entries.rejudge(repo)
+    assert row["id"] == dec_id and row["was"] == row["now"]
+    d["results"]["p_beat_control"] = 0.5  # a hand edit under the old label is still caught
+    write_frontmatter(path, d, body)
+    repo.reindex()
+    [msg] = [e.message for e in validate_repo(repo.root)]
+    assert "results do not match a recomputation" in msg
+
+
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [("spam_complaints", "spam_complaints went down"),  # the watched count: the existing drop check refuses it
+     ("unsubscribes", "has no unsubscribes count, which the first pull had")],
+)  # fmt: skip
+def test_a_later_pull_missing_a_guardrail_count_cannot_clear_a_watch(
+    run_experiment: RunExperiment, repo: entries.ClientRepo, missing: str, message: str
+) -> None:
+    """A later pull that simply doesn't report a count must not read as zero events."""
+    dec_id, _ = _watched_win(run_experiment)
+    reached = _pull(repo, dec_id, 20, 1380)
+    first = provenance.load_snapshots(repo.root)[reached][1]
+    blind = {"arm-a": arm_counts(1500, 16), "arm-b": arm_counts(1500, 60, spam_complaints=1)}
+    for counts in blind.values():
+        del counts[missing]
+    add_snapshot(repo.root, blind, ts(27), campaign_ref=first["campaign_ref"])
+    path = repo.decision(dec_id)[0]
+    before = path.read_bytes()
+    with pytest.raises((entries.EntryError, provenance.ProvenanceError), match=message):
+        entries.recheck(repo, dec_id, ts(28))
+    assert path.read_bytes() == before

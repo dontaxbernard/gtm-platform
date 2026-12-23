@@ -286,7 +286,7 @@ def recheck_errors(
 ) -> list[str]:
     """A re-check must start from a watched win and use the pulls the rule picks, never ones chosen by hand."""
     # Runs only once results verify, and they can't verify unless the first numbers recompute too.
-    target = prereg.recheck_target(provenance.first_results(d, snaps, config))
+    target = prereg.recheck_target(provenance.first_results(d, snaps, config, provenance.recorded_engine(d)))
     if target is None:
         return ["re-checked, but the first result was not a win with a guardrail on watch"]
     try:
@@ -430,6 +430,14 @@ def validate_client(ctx: _Ctx) -> None:
         stray = sorted(set(map(str, conn.get("metrics_tools") or [])) - set(map(str, conn.get("read_tools") or [])))
         if stray:
             ctx.add(root / "client.json", "schema", f"connectors.sending.metrics_tools not in read_tools: {stray}")
+        writes = sorted({str(t) for t in conn.get("read_tools") or [] if sending.named_like_write(str(t))})
+        if writes:
+            ctx.add(
+                root / "client.json",
+                "schema",
+                f"connectors.sending.read_tools names tools that change something, which always ask: {writes}; "
+                "remove them from connectors.sending.read_tools in client.json",
+            )
     adapter: dict[str, Any] | None = None
     if (root / sending.ADAPTER_PATH).is_file():
         try:

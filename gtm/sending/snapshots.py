@@ -57,6 +57,9 @@ NUMERIC_FIELDS = (
 # storing it would make every later real pull look like it went backwards (stress trial 2, problem 7).
 # shortcut: one fixed cap. A count under it that is still far beyond the plan's daily sends is not caught yet.
 MAX_COUNT = 10_000_000
+# The guardrail counts (stats.GUARDRAILS). One an arm doesn't carry was not measured (the sending tool doesn't
+# report it): the snapshot lists it under `not_measured`, so it is never read as zero complaints.
+GUARDRAIL_COUNTS = ("bounces", "spam_complaints", "unsubscribes")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 HANDLE_RE = re.compile(r"^@[A-Za-z0-9][A-Za-z0-9-]*\Z")
 SOURCE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -100,6 +103,10 @@ def normalize_arm(raw: Mapping[str, Any]) -> dict[str, Any]:
                 )
     if "contacted" in arm and "delivered" in arm and arm["delivered"] > arm["contacted"]:
         raise SnapshotError(f"arm {arm['arm_ref']}: delivered exceeds contacted")
+    if "contacted" in arm and "bounces" in arm and arm["bounces"] + arm.get("delivered", 0) > arm["contacted"]:
+        # A send either bounces or is delivered, so together they can't exceed what was sent (audit 2026-12-17).
+        what = "bounces plus delivered exceed" if "delivered" in arm else "bounces exceed"
+        raise SnapshotError(f"arm {arm['arm_ref']}: {what} contacted")
     for num in ("positive_replies", "replies", "spam_complaints", "unsubscribes", "meetings"):
         if num in arm and "delivered" in arm and arm[num] > arm["delivered"]:
             raise SnapshotError(f"arm {arm['arm_ref']}: {num} exceeds delivered")
@@ -174,6 +181,9 @@ def normalize(
         "channel": channel,
         "arms": arms,
     }
+    not_measured = [f for f in GUARDRAIL_COUNTS if any(f not in a for a in arms)]
+    if not_measured:
+        snap["not_measured"] = not_measured
     if captures:
         snap["captures"] = list(captures)
     if adapter_sha256:
