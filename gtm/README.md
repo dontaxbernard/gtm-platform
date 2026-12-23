@@ -31,7 +31,7 @@ The guard is not in this package: it lives in `hooks/`, where Claude Code loads 
 | `safety/validation.py` | `validate_repo(root, denylist)` for client repos, shared brains and review workspaces (registry used as denylist). CLI: `scripts/validate.py`. |
 | `experiments/entries.py` | Decision lifecycle behind `scripts/new_entry.py`: `plan`, `lock`, `attach-snapshot`, `conclude`, `verify`, `abandon`, `promote-winner`, `log-anti-pattern`. |
 | `sending/snapshots.py` | `normalize` (whitelisted aggregates only) and immutable `store`. CLI: `scripts/snapshot.py --source manual --stdin`. |
-| `sending/connector.py` | Contract `sending/1`: `load_adapter`/`check_adapter`/`adapter_sha256` (`connectors/sending.json`), `capture_root`/`find_capture`/`read_capture` (`~/.config/gtm/pulls/<company>/`), `map_metrics`, `import_metrics`, `check_sequence`, `build_playbook`, `import_sequence`. CLI: `scripts/sending_import.py metrics` and `sequence`. |
+| `sending/connector.py` | Contract `sending/1`: `load_adapter`/`check_adapter`/`adapter_sha256` (`connectors/sending.json`, and `sending-linkedin.json` or `sending-phone.json` when a channel has its own), `capture_root`/`find_capture`/`read_capture` (`~/.config/gtm/pulls/<company>/`), `map_metrics`, `import_metrics`, `check_sequence`, `build_playbook`, `import_sequence`. CLI: `scripts/sending_import.py metrics` and `sequence`. |
 | `safety/leaks.py` | `scan` for identifiers, PII and secrets. CLI: `scripts/scan_leaks.py`. |
 | `core/config.py` | `load_config(root)` merges `config/gtm.json` or `shared/config/gtm.json` over `DEFAULT_CONFIG` (spec §5 plus A3 fields). |
 | `experiments/promotion.py` | Promotion bars as pure functions: `scope_problems`, `effect_range`, `effect_ratio`, `weakest_confidence`. |

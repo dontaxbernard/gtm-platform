@@ -388,7 +388,8 @@ def test_computed_fields_long_whitespace_is_fast() -> None:
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "rel",
-    [".claude/settings.json", ".mcp.json", "CODEOWNERS", ".github/workflows/validate.yml", "connectors/sending.json"],
+    [".claude/settings.json", ".mcp.json", "CODEOWNERS", ".github/workflows/validate.yml", "connectors/sending.json",
+     "connectors/sending-linkedin.json", "connectors/Sending-Phone.json", "context/CLAUDE.md"],
 )
 def test_g5_control_files(client_ws: Path, review_ws: Path, rel: str) -> None:
     use(client_ws)
@@ -766,6 +767,14 @@ def test_read_list_cannot_be_widened_without_the_operator(client_ws: Path, revie
         "echo '{}' > client.json",
         "python3 -c 'x' > ./client.json",
         "cp /tmp/a.json connectors/sending.json",
+        "cp /tmp/a.json connectors/sending-linkedin.json",
+        # The folder itself: no mapping is named, but one changes.
+        "cp drafts/sending-linkedin.json connectors/",
+        "cp -t connectors drafts/sending-linkedin.json",
+        "cp --target-directory=connectors drafts/sending-linkedin.json",
+        "cd connectors && cp ../drafts/sending.json .",
+        "mv connectors old",
+        "rm -r Connectors",
     ):
         assert decide(client_ws, "Bash", {"command": cmd})[0] == "deny", cmd
     assert decide_mcp(client_ws, mcp("mcp__sending__read_resource")) == ("ask", "G10")

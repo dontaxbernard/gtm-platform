@@ -408,7 +408,7 @@ def test_p_beat_is_exact_where_sampling_noise_flipped_the_call() -> None:
                       AB, "positive_reply_rate")
     assert r["p_beat_control"] == pytest.approx(0.8993, abs=1e-4)
     assert r["outcome"] == "inconclusive"
-    assert r["method"]["engine"] == "gtm.stats/2"
+    assert r["method"]["engine"] == "gtm.stats/3"
     # With two arms "best" is "beats the other", so the report can't show 90% best on an inconclusive test.
     assert r["per_arm"]["B"]["p_best"] == r["p_beat_control"]
     assert r["per_arm"]["A"]["p_best"] == pytest.approx(1 - r["p_beat_control"], abs=1e-4)

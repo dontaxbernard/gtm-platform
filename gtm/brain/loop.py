@@ -223,12 +223,13 @@ def digest_text(root: Path, review: Path, now: datetime, today: date | None = No
         line = f"- `{d.get('id')}`: day {int(ran)} of at least {min_days:g}"
         if d.get("type") in friday_prep.EXPERIMENTS:
             need = int(pre.get("min_delivered_per_arm", config["thresholds"]["min_delivered_per_arm"]))
+            unit = friday_prep.sample_unit(d)
             try:
                 counts, _ = provenance.resolve_arm_map(d, snaps)
-                low = min(int(c.get("delivered", 0)) for c in counts.values()) if counts else 0
+                low = min(int(c.get(unit, 0)) for c in counts.values()) if counts else 0
             except provenance.ProvenanceError:
                 low = 0
-            line += f"; smallest arm {low} of {need} delivered (as of the last pull)"
+            line += f"; smallest arm {low} of {need} {unit} (as of the last pull)"
             if ran >= min_days and low >= need:
                 line += ". **Ready**: pull final numbers and conclude it"
                 actions.append(f"Conclude `{d.get('id')}`: its planned run and sample size are reached.")

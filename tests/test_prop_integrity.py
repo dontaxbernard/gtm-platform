@@ -50,14 +50,20 @@ def test_canonical_json_ignores_key_order_and_survives_a_file_round_trip(obj: di
 def designs(draw: st.DrawFn) -> dict[str, Any]:
     n_treat = draw(st.integers(1, 3))
     arms = [{"id": "A", "role": "control"}] + [{"id": f"T{i}", "role": "treatment"} for i in range(n_treat)]
+    metrics = {
+        "email": ["positive_reply_rate", "reply_rate", "meetings_per_1k"],
+        "linkedin": ["linkedin_positive_reply_rate"],
+        "phone": ["phone_meeting_rate"],
+    }
+    channel = draw(st.sampled_from(sorted(metrics)))
     return {
         "id": "dec-20261126-x-abcd",
         "type": "ab_test" if n_treat == 1 else "multivariate",
-        "channel": draw(st.sampled_from(["email", "linkedin", "phone"])),
+        "channel": channel,
         "status": "planned",
         "prereg": {
             "hypothesis": draw(words),
-            "primary_metric": draw(st.sampled_from(["positive_reply_rate", "reply_rate", "meetings_per_1k"])),
+            "primary_metric": draw(st.sampled_from(metrics[channel])),
             "arms": arms,
             "min_delivered_per_arm": draw(st.integers(300, 5000)),
             "min_days": draw(st.integers(7, 60)),

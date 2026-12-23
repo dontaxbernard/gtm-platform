@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from gtm.brain import index as gindex
+from gtm.core.config import config_path, load_config
 from gtm.core.schema import validate as schema_validate
 from gtm.core.util import (
     NOW_HELP,
@@ -34,6 +35,7 @@ from gtm.core.util import (
     write_text,
 )
 from gtm.experiments import provenance
+from gtm.experiments.stats import CHANNEL_GUARDRAILS, GUARDRAILS, channel_guardrails, guardrail_over_limit
 from gtm.safety import anonymize
 
 # Channel-agnostic aggregate counters (spec §0.1.7).
@@ -57,9 +59,6 @@ NUMERIC_FIELDS = (
 # storing it would make every later real pull look like it went backwards (stress trial 2, problem 7).
 # shortcut: one fixed cap. A count under it that is still far beyond the plan's daily sends is not caught yet.
 MAX_COUNT = 10_000_000
-# The guardrail counts (stats.GUARDRAILS). One an arm doesn't carry was not measured (the sending tool doesn't
-# report it): the snapshot lists it under `not_measured`, so it is never read as zero complaints.
-GUARDRAIL_COUNTS = ("bounces", "spam_complaints", "unsubscribes")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 HANDLE_RE = re.compile(r"^@[A-Za-z0-9][A-Za-z0-9-]*\Z")
 SOURCE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -91,7 +90,14 @@ def _count(value: Any, field: str) -> int:
     return value
 
 
-def normalize_arm(raw: Mapping[str, Any]) -> dict[str, Any]:
+# By channel: the first can't be more than the second.
+IMPOSSIBLE = {
+    "linkedin": (("positive_replies", "connection_requests_accepted"),),
+    "phone": (("connects", "calls"), ("meetings", "connects")),
+}
+
+
+def normalize_arm(raw: Mapping[str, Any], channel: str = "email") -> dict[str, Any]:
     arm: dict[str, Any] = {"arm_ref": _ref(raw.get("arm_ref"), "arm_ref")}
     for field in NUMERIC_FIELDS:
         if field in raw and raw[field] is not None:
@@ -116,6 +122,10 @@ def normalize_arm(raw: Mapping[str, Any]) -> dict[str, Any]:
         "connection_requests_sent", arm["connection_requests_accepted"]
     ):
         raise SnapshotError(f"arm {arm['arm_ref']}: accepted exceeds sent")
+    # The conclusion refuses these too, but by then the wrong numbers are stored.
+    for num, den in IMPOSSIBLE.get(channel, ()):
+        if num in arm and den in arm and arm[num] > arm[den]:
+            raise SnapshotError(f"arm {arm['arm_ref']}: {num} exceeds {den}")
     return arm
 
 
@@ -162,7 +172,7 @@ def normalize(
     arms_raw = raw.get("arms")
     if not isinstance(arms_raw, list) or not arms_raw:
         raise SnapshotError("input must contain a non-empty 'arms' list")
-    arms = [normalize_arm(a) for a in arms_raw if isinstance(a, Mapping)]
+    arms = [normalize_arm(a, channel) for a in arms_raw if isinstance(a, Mapping)]
     if len(arms) != len(arms_raw):
         raise SnapshotError("every arm must be an object")
     refs = [a["arm_ref"] for a in arms]
@@ -181,7 +191,10 @@ def normalize(
         "channel": channel,
         "arms": arms,
     }
-    not_measured = [f for f in GUARDRAIL_COUNTS if any(f not in a for a in arms)]
+    # A guardrail count of this channel that an arm doesn't carry was not measured (the sending tool doesn't report
+    # it): the snapshot lists it, so it is never read as zero complaints.
+    guardrail_counts = [num for _, num, _, _ in channel_guardrails(channel)]
+    not_measured = [f for f in guardrail_counts if any(f not in a for a in arms)]
     if not_measured:
         snap["not_measured"] = not_measured
     if captures:
@@ -345,6 +358,34 @@ def retire_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def stop_limits(root: Path) -> dict[str, float]:
+    """The limit of every stop, from the config. One that can't be read stops the import, naming the file."""
+    try:
+        found = load_config(root)["thresholds"]
+        limits = {key: found[key] for _, _, _, key in GUARDRAILS}
+        if any(isinstance(v, bool) or not 0.0 <= v <= 1.0 for v in limits.values()):
+            raise ValueError("each stop's limit must be a share from 0 to 1")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise SnapshotError(
+            f"{config_path(root)} can't be used ({exc}), so the safety stops have no limits. Fix it or restore it from"
+            " git, then import again. Nothing was stored"
+        ) from exc
+    return limits
+
+
+def over_limit(snap: Mapping[str, Any], limits: Mapping[str, float]) -> list[str]:
+    """A warning for each version whose stop rate is over its limit, however few the numbers. A small campaign never
+    reaches the sample that lets the stop end a test, so this is where a person hears about it."""
+    rules = channel_guardrails(snap["channel"])
+    return [
+        f"arm {arm['arm_ref']}: {name.replace('_', ' ')} is over its limit ({arm[num]} {num} so far, limit"
+        f" {limits[key]:.1%}). Look at it now: the engine ends a test for this only on enough numbers"
+        for arm in snap["arms"]
+        for name, num, _, key in rules
+        if name in guardrail_over_limit(arm, limits, rules)
+    ]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["retire"]:
@@ -365,7 +406,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     src.add_argument("--stdin", action="store_true", help="read connector JSON from stdin")
     src.add_argument("--file", type=Path, help="read connector JSON from a file")
     ap.add_argument("--campaign-ref")
-    ap.add_argument("--channel", default="email")
+    ap.add_argument("--channel", default="email", choices=sorted(CHANNEL_GUARDRAILS))
     ap.add_argument("--pulled-by", default=None, help="GitHub handle (default: $GTM_OPERATOR)")
     ap.add_argument("--connector-version", default="1.0.0")
     ap.add_argument("--now", help=NOW_HELP)
@@ -390,11 +431,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             pulled_at=override_clock(args.now),
         )
         root = args.root.resolve()
+        warnings = over_limit(snap, stop_limits(root))
         path = store(root, snap)
         if not args.no_index and gindex.repo_kind(root) == "client":
             gindex.write_index(root)
     except (SnapshotError, ValueError, OSError) as exc:
         print(f"snapshot: error: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps({"id": snap["id"], "path": path.relative_to(root).as_posix(), "sha256": snap["sha256"]}))
+    out = {"id": snap["id"], "path": path.relative_to(root).as_posix(), "sha256": snap["sha256"], "warnings": warnings}
+    print(json.dumps(out))
     return 0

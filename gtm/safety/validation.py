@@ -295,9 +295,10 @@ def recheck_errors(
         return [f"re-checked on numbers the rule doesn't allow: {exc}"]
     if d.get("arm_map") != expected or d["recheck"].get("late_snapshot") != late:
         snap = next(iter(expected.values()))["snapshot"]
+        unit = stats.metric_for(str(d["prereg"].get("primary_metric"))).denominator
         return [
             f"a re-check must use {snap} (the first pull with arm {target['arm']} at {target['at_delivered']}"
-            f" delivered) and {late} (the first pull {prereg.RECHECK_SETTLE_DAYS} days after it)"
+            f" {unit}) and {late} (the first pull {prereg.RECHECK_SETTLE_DAYS} days after it)"
         ]
     return []
 
@@ -390,14 +391,16 @@ def _check_client_anti_pattern(ctx: _Ctx, path: Path, a: dict[str, Any], decisio
 
 
 def _check_adapter_versions(
-    ctx: _Ctx, snaps: Sequence[tuple[Path, Mapping[str, Any]]], adapter: Mapping[str, Any] | None
+    ctx: _Ctx, snaps: Sequence[tuple[Path, Mapping[str, Any]]], channel: str, adapter: Mapping[str, Any] | None
 ) -> None:
-    """One adapter version means one mapping: a changed mapping needs a new version (D24)."""
+    """One adapter version means one mapping per channel: a changed mapping needs a new version (D24)."""
     used: dict[str, set[str]] = {}
     for _, snap in snaps:
+        if snap.get("channel") != channel:
+            continue
         if snap.get("source") == sending.SOURCE and isinstance(snap.get("adapter_sha256"), str):
             used.setdefault(str(snap.get("connector_version")), set()).add(snap["adapter_sha256"])
-    path = ctx.root / sending.ADAPTER_PATH
+    path = ctx.root / sending.adapter_path(ctx.root, channel)
     for version, hashes in sorted(used.items()):
         if len(hashes) > 1:
             ctx.add(path, "provenance", f"snapshots read with adapter {version} used {len(hashes)} different mappings")
@@ -438,12 +441,16 @@ def validate_client(ctx: _Ctx) -> None:
                 f"connectors.sending.read_tools names tools that change something, which always ask: {writes}; "
                 "remove them from connectors.sending.read_tools in client.json",
             )
-    adapter: dict[str, Any] | None = None
-    if (root / sending.ADAPTER_PATH).is_file():
+    adapters: dict[str, dict[str, Any]] = {}
+    mapped, unread = sending.channel_adapters(root)
+    for channel, rel in mapped.items():
         try:
-            adapter = sending.load_adapter(root)
+            adapters[channel] = sending.load_adapter(root, channel)
         except sending.ConnectorError as exc:
-            ctx.add(root / sending.ADAPTER_PATH, "schema", str(exc))
+            ctx.add(root / rel, "schema", str(exc))
+    for rel in unread:
+        names = ", ".join(f"sending-{c}.json" for c in stats.CHANNEL_GUARDRAILS if c != "email")
+        ctx.add(root / rel, "schema", f"no channel reads this file: use {names}, or sending.json for email")
 
     snaps = provenance.load_snapshots(root)
     seen_snaps: list[tuple[Path, dict[str, Any]]] = []
@@ -464,7 +471,9 @@ def validate_client(ctx: _Ctx) -> None:
         else:
             ctx.add(snap_path, "id", "file name must be YYYY-MM-DDTHHMMZ-<source>-<ref>.json")
     _check_unique_ids(ctx, seen_snaps)
-    _check_adapter_versions(ctx, seen_snaps, adapter)
+    for channel in sorted({str(s.get("channel")) for _, s in seen_snaps}):
+        read_with = channel if channel in mapped else "email"  # a channel with no file of its own reads email's
+        _check_adapter_versions(ctx, seen_snaps, channel, adapters.get(read_with))
 
     decisions: dict[str, dict[str, Any]] = {}
     loaded: list[tuple[Path, dict[str, Any]]] = []

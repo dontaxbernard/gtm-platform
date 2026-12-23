@@ -239,7 +239,8 @@ def test_detectable_explains_when_it_has_no_estimate() -> None:
     }
     d["prereg"]["primary_metric"] = "linkedin_positive_reply_rate"
     assert prereg.detectable(d, 0.02, "x") == {
-        "none": "no estimate: this test counts connection_requests_accepted, not delivered emails"
+        "none": "no estimate: this test counts connection_requests_accepted, not contacts; plan enough contacts to reach"
+        " 500 per arm"
     }
     assert prereg.detectable(decision(type="strategy"), 0.02, "x") is None
     zero = prereg.detectable(_planned(600), 0.0, "x")

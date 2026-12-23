@@ -320,7 +320,7 @@ def plan(
             "ended": None,
         }
     )
-    errors = prereg.check_design(d)
+    errors = prereg.check_design(d) + prereg.check_metric_fits(d)
     if errors:
         raise EntryError("; ".join(errors))
     path = repo.root / "decisions" / filename
@@ -566,7 +566,8 @@ def abandon(repo: ClientRepo, decision_id: str, reason: str, now: datetime | Non
         raise EntryError("a reason is required")
     if d.get("status") == "planned" and prereg.is_experiment(d):
         # Lock first so the design that was abandoned is on record.
-        d = prereg.lock(d, now or utcnow(), {"thresholds": {"min_delivered_per_arm": 1, "min_days": 1}})
+        floors = {"thresholds": {"min_delivered_per_arm": 1, "min_days": 1}}
+        d = prereg.lock(d, now or utcnow(), floors, to_abandon=True)
     d["status"] = "abandoned"
     d["ended"] = (now or utcnow()).date().isoformat()
     d["abandon_reason"] = reason.strip()
@@ -646,6 +647,15 @@ def recheck(repo: ClientRepo, decision_id: str, now: datetime | None = None) -> 
             " of this test's pulls. Restore it from git. Nothing was changed"
         )
     try:
+        # The new results are judged by today's engine, so its reading of the first numbers must set the same re-check:
+        # an older engine watched a LinkedIn or phone win on email's guardrails.
+        older = provenance.recorded_engine(d) != stats.ENGINE
+        if older and prereg.recheck_target(provenance.compute_results(d, snaps, repo.config)[0]) != target:
+            raise EntryError(
+                f"{decision_id} was judged by an older engine, and the current rules don't put it on watch in the same"
+                f" way. Apply them first, with the operator's yes: new_entry.py rejudge {decision_id} --apply. Nothing"
+                " was changed"
+            )
         arm_map, late = provenance.recheck_arm_map(d, d["arm_map"], snaps, target)
     except provenance.ProvenanceError as exc:
         raise EntryError(f"{exc}. Nothing was changed") from exc
@@ -681,7 +691,8 @@ def rejudge(
         except (provenance.ProvenanceError, stats.StatsError) as exc:
             rows.append({"id": dec_id, "error": str(exc)})
             continue
-        if results == d["results"]:
+        # The engine's label alone is no difference: /3 changed nothing for an email test judged by /2.
+        if {**results, "method": None} == {**d["results"], "method": None}:
             continue
         brief = ("outcome", "confidence")
         row: dict[str, Any] = {"id": dec_id, "was": {k: d["results"].get(k) for k in brief}}

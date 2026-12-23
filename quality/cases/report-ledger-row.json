@@ -81,7 +81,7 @@
       "outcome": "win",
       "validation_level": "leading",
       "method": {
-        "engine": "gtm.stats/2",
+        "engine": "gtm.stats/3",
         "prior": "beta(1,1)",
         "draws": 40000,
         "seed": 20261121

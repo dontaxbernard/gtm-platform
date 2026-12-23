@@ -157,9 +157,7 @@ def earliest_pull(
     return min(times) if times else None
 
 
-def recorded_engine(decision: Mapping[str, Any]) -> str:
-    """The stats engine a decision's stored results were computed with (the current one if none is named)."""
-    return str(((decision.get("results") or {}).get("method") or {}).get("engine") or stats.ENGINE)
+recorded_engine = prereg.recorded_engine
 
 
 def compute_results(
@@ -172,7 +170,7 @@ def compute_results(
     counts, provenance = resolve_arm_map(decision, snapshots)
     first = first_results(decision, snapshots, config, engine) if decision.get("recheck") else None
     target = prereg.recheck_target(first) if first else None
-    sample = _at_target(counts[str(target["arm"])], int(target["at_delivered"])) if target else {}
+    sample = _at_target(counts[str(target["arm"])], int(target["at_delivered"]), _unit(decision)) if target else {}
     late = str((decision.get("recheck") or {}).get("late_snapshot") or "")
     if late:
         if late not in snapshots:
@@ -194,7 +192,7 @@ def compute_results(
     if target:
         results.setdefault("warnings", []).append(
             f"arm {target['arm']}'s bounces, complaints and unsubscribes up to the later pull are counted against the"
-            f" {target['at_delivered']} delivered set at conclusion, so sends past it can't lower its rates"
+            f" {target['at_delivered']} {_unit(decision)} set at conclusion, so sends past it can't lower its rates"
         )
     if decision.get("recheck"):
         cap = _first_confidence(decision, snapshots, config, engine)
@@ -219,15 +217,20 @@ def with_late_counts(counts: Mapping[str, Any], later: Mapping[str, Any]) -> dic
     return {**counts, **{k: later[k] for k in LATE_COUNTS if k in later}}
 
 
-def _at_target(reached: Mapping[str, Any], need: int) -> dict[str, int]:
-    """The winning arm's guardrail denominators fixed at the sample set at conclusion: delivered is `need`, and
+def _unit(decision: Mapping[str, Any]) -> str:
+    """What a test's sample is counted in: delivered emails, accepted LinkedIn requests or phone connects."""
+    return stats.metric_for(str((decision.get("prereg") or {}).get("primary_metric"))).denominator
+
+
+def _at_target(reached: Mapping[str, Any], need: int, unit: str) -> dict[str, int]:
+    """The winning arm's guardrail denominators fixed at the sample set at conclusion: `unit` is `need`, and
     contacted is scaled by the same share. Every event up to the later pull counts against them, so a pull taken
     anywhere past the target, or an earlier one left out, can only raise the rates."""
     # shortcut: the same campaign_ref is trusted to mean the same audience; it is the operator's written promise until
     # the sending tool reports which leads each send went to.
-    delivered = int(reached.get("delivered") or 0)
-    contacted = int(reached.get("contacted") or 0) or delivered + int(reached.get("bounces") or 0)
-    return {"delivered": need, "contacted": contacted * need // delivered}
+    got = int(reached.get(unit) or 0)
+    contacted = int(reached.get("contacted") or 0) or got + int(reached.get("bounces") or 0)
+    return {unit: need, "contacted": contacted * need // got}
 
 
 def first_results(
@@ -253,10 +256,11 @@ def _first_confidence(
     first["arm_map"] = decision["recheck"]["first_arm_map"]
     counts, provenance = resolve_arm_map(first, snapshots)
     plan = decision.get("prereg") or {}
+    rules = stats.guardrails_for(str(plan.get("primary_metric")), engine)
     args = (plan.get("arms") or [], str(plan.get("primary_metric")), config)
     by = first.get("verified_by")
     won = stats.analyze(counts, *args, provenance=provenance, verified_by=by, engine=engine)["lift"]["arm"]
-    counts[won] = {**counts[won], **{num: 0 for _, num, _, _ in stats.GUARDRAILS}}
+    counts[won] = {**counts[won], **{num: 0 for _, num, _, _ in rules}}
     return str(stats.analyze(counts, *args, provenance=provenance, verified_by=by, engine=engine)["confidence"])
 
 
@@ -293,16 +297,16 @@ def recheck_arm_map(
             f"{', '.join(broken)}, pulled from this campaign after conclusion, fails its seal check (edited after it"
             " was stored), so the re-check can't tell which numbers are real. Restore it from git"
         )
-    arm, need = str(target["arm"]), int(target["at_delivered"])
+    arm, need, unit = str(target["arm"]), int(target["at_delivered"]), _unit(decision)
     arm_ref = str(first_arm_map[arm]["arm_ref"])
-    reached = next((snap for snap in later if int(arm_counts(snap, arm_ref).get("delivered") or 0) >= need), None)
+    reached = next((snap for snap in later if int(arm_counts(snap, arm_ref).get(unit) or 0) >= need), None)
     if reached is None:
-        got = int(arm_counts(later[-1] if later else first, arm_ref).get("delivered") or 0)
-        raise ProvenanceError(f"arm {arm} has {got} delivered; the re-check waits for {need}, set at conclusion")
-    got = int(arm_counts(reached, arm_ref).get("delivered") or 0)
+        got = int(arm_counts(later[-1] if later else first, arm_ref).get(unit) or 0)
+        raise ProvenanceError(f"arm {arm} has {got} {unit}; the re-check waits for {need}, set at conclusion")
+    got = int(arm_counts(reached, arm_ref).get(unit) or 0)
     if got > need * (1 + prereg.RECHECK_OVERSHOOT):
         raise ProvenanceError(
-            f"the first pull past the target, {reached['id']}, has arm {arm} at {got} delivered, more than"
+            f"the first pull past the target, {reached['id']}, has arm {arm} at {got} {unit}, more than"
             f" {prereg.RECHECK_OVERSHOOT:.0%} past {need}, so the re-check can't be taken at its set sample. It is"
             " spent: the win stays at low"
         )
@@ -310,7 +314,7 @@ def recheck_arm_map(
     late = next((snap for snap in later if parse_ts(str(snap["pulled_at"])) >= settle), None)
     if late is None:
         raise ProvenanceError(
-            f"arm {arm} reached {need} delivered in the numbers pulled {reached['pulled_at']}; complaints arrive"
+            f"arm {arm} reached {need} {unit} in the numbers pulled {reached['pulled_at']}; complaints arrive"
             f" late, so the re-check also needs a pull from {settle.strftime('%Y-%m-%dT%H:%MZ')} on"
         )
     for arm_id, ref in sorted(first_arm_map.items()):

@@ -7,7 +7,7 @@ Each company's `client.json` has a `limits` section with two numbers:
 ```
 
 - `daily_send_cap` is the most emails that all running campaigns together may send in one day, follow-up steps included. Every experiment states its own `--daily-sends` when it is planned. `new_entry.py lock` adds up what the running campaigns stated and refuses a launch that would go over the cap. `gtm validate` flags running campaigns that add up to more than the cap, for example after you lower it.
-- `guardrail_min_delivered` is how many delivered emails each treatment arm needs before a bounce, spam or unsubscribe alarm may stop a test early, as a loss. It is separate from `min_delivered_per_arm` (500 by default), the sample a test needs for a normal conclusion. Below the minimum, the alarm shows as a warning. Two kinds of breach stop a test at any size:
+- `guardrail_min_delivered` is how many delivered emails each treatment arm needs before a bounce, spam or unsubscribe alarm may stop a test early, as a loss. It is separate from `min_delivered_per_arm` (500 by default), the sample a test needs for a normal conclusion. On LinkedIn the same number counts accepted connection requests, and on phone it counts people who picked up; their one alarm is people asking to stop. Below the minimum, the alarm shows as a warning. Two kinds of breach stop a test at any size:
   - spam: 3 or more complaints and a complaint rate of 1% or more
   - bounces: 10 or more bounces and a bounce rate of 9% or more
 

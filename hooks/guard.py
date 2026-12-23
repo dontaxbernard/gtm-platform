@@ -112,6 +112,8 @@ ENV_DUMP_COMMANDS = {"env", "printenv"}
 ENV_WRAPPERS = {"command", "builtin", "exec", "sudo", "doas", "nohup", "nice", "time", "xargs", "busybox", "stdbuf"}
 # Compared in lower case: macOS disks ignore case, so "Client.json" is client.json (audit H3).
 CONTROL_FILES = frozenset({".mcp.json", "codeowners", "client.json", "connectors/sending.json"})
+# Each other channel's mapping of the sending tool's numbers: connectors/sending-linkedin.json.
+CHANNEL_ADAPTER_RE = re.compile(r"connectors/sending-[^/]*\.json\Z")
 # Folders whose files decide what runs or what is checked: settings, CI, git itself and the pre-commit check.
 AUDIT_DIR_REASON = "audit/ is the company's audit log, written only by the gtm hooks (no one edits it, even with a yes)"
 # `gtm audit --accept` (or audit_log.py) turns problems into warnings: the operator does that in their own terminal.
@@ -580,6 +582,11 @@ def glob_protected(ctx: Ctx, raw: str, base: str) -> str | None:
     return None
 
 
+def _control_file(rel: str) -> bool:
+    """True for a control file, given its path in lower case."""
+    return rel in CONTROL_FILES or rel.rsplit("/", 1)[-1] == "claude.md" or bool(CHANNEL_ADAPTER_RE.match(rel))
+
+
 def bash_protected(ctx: Ctx, rel: str) -> str | None:
     """Return why ``rel`` must not be written by a shell command, or None. Case is ignored (macOS disks)."""
     rel = rel.lower()
@@ -591,8 +598,10 @@ def bash_protected(ctx: Ctx, rel: str) -> str | None:
         return "snapshots/ is written only by scripts/snapshot.py"
     if ctx.mode == common.MODE_CLIENT and top == common.COMPANY_AUDIT_DIR:
         return AUDIT_DIR_REASON
-    if top in CONTROL_DIRS or rel in CONTROL_FILES or name == "claude.md":
+    if top in CONTROL_DIRS or _control_file(rel):
         return f"{top if top in CONTROL_DIRS else rel} is a protected control file"
+    if rel == "connectors":  # copying into it, moving or deleting it changes the mappings without naming one
+        return "connectors/ holds the control files that map the sending tool's numbers; name the one file you mean"
     if ctx.mode == common.MODE_CLIENT and top == "shared":
         return "shared/ is a read-only copy of the shared brain"
     if ctx.mode == common.MODE_REVIEW and top == "clients":
@@ -1069,7 +1078,7 @@ def rule_g5_control(ctx: Ctx) -> Decision | None:
     if rel is None:
         return None
     top = rel.split("/", 1)[0].lower()
-    if top in CONTROL_DIRS or rel.lower() in CONTROL_FILES or rel.rsplit("/", 1)[-1].lower() == "claude.md":
+    if top in CONTROL_DIRS or _control_file(rel.lower()):
         if ctx.mode == common.MODE_REVIEW:
             return Decision(DENY, "G5", f"{rel} is a protected control file and cannot change in review mode.")
         return Decision(
