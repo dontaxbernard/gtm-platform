@@ -179,8 +179,15 @@ def _single(value: Any) -> str | None:
     return None
 
 
-def _min_delivered(results: Mapping[str, Any]) -> int | None:
-    counts = [int(a.get("delivered", 0)) for a in (results.get("per_arm") or {}).values() if isinstance(a, dict)]
+def sample_unit(d: Mapping[str, Any]) -> str:
+    """What a test's sample is counted in: delivered emails, accepted LinkedIn requests or phone connects."""
+    metric = str((d.get("prereg") or {}).get("primary_metric"))
+    return stats.METRICS.get(metric, stats.METRICS["positive_reply_rate"]).denominator
+
+
+def _smallest_arm(d: Mapping[str, Any]) -> int | None:
+    per_arm = ((d.get("results") or {}).get("per_arm") or {}).values()
+    counts = [int(a.get(sample_unit(d), 0)) for a in per_arm if isinstance(a, dict)]
     return min(counts) if counts else None
 
 
@@ -207,7 +214,7 @@ def evidence_for(company: Company, d: Mapping[str, Any]) -> dict[str, Any] | Non
         "outcome": outcome,
         "relative_lift": lift.get("relative"),
         "ci95_relative": lift.get("ci95_relative"),
-        "delivered_per_arm": _min_delivered(results),
+        "delivered_per_arm": _smallest_arm(d),  # on LinkedIn and phone, accepted requests or connects
         "confidence": str(results.get("confidence", "insufficient")),
         "provenance": str(d.get("provenance") or "manual"),
         "verified": bool(d.get("verified_by")),
@@ -748,7 +755,7 @@ def _ops_metrics(companies: Sequence[Company], audit: Path | None, plugin_data: 
     counts = Counter(str(d.get("status")) for d in decisions)
     concluded = [d for d in decisions if d.get("status") == "concluded"]
     wins = sum(1 for d in concluded if (d.get("results") or {}).get("outcome") == "win")
-    sizes = [n for d in concluded if (n := _min_delivered(d.get("results") or {})) is not None]
+    sizes = [n for d in concluded if sample_unit(d) == "delivered" and (n := _smallest_arm(d)) is not None]
     manual = sum(1 for d in concluded if d.get("provenance") == "manual")
     violations = sum(1 for c in companies for d in c.decisions if prereg.verify(d))
     refs = {c.client_ref for c in companies}

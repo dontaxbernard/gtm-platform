@@ -96,6 +96,22 @@ def is_experiment(decision: Mapping[str, Any]) -> bool:
     return decision.get("type") in EXPERIMENT_TYPES
 
 
+def check_metric_fits(decision: Mapping[str, Any]) -> list[str]:
+    """The primary metric must count what the channel counts, or the test would be judged on another channel's sample
+    and guardrails. Checked when a test is planned and locked, never later, so a test already running can finish."""
+    metric = stats.METRICS.get(str((decision.get("prereg") or {}).get("primary_metric")))
+    own = stats.CHANNEL_PRIMARY_METRIC.get(str(decision.get("channel")))
+    if not is_experiment(decision) or metric is None or own is None:
+        return []
+    unit = stats.METRICS[own].denominator
+    if metric.denominator == unit:
+        return []
+    return [
+        f"prereg.primary_metric '{metric.name}' is counted out of {metric.denominator}, but a {decision['channel']}"
+        f" test counts {unit}: use {own}"
+    ]
+
+
 def check_design(decision: Mapping[str, Any]) -> list[str]:
     """Static checks on a prereg block (before or after locking)."""
     errors: list[str] = []
@@ -144,11 +160,14 @@ def lock(
     decision: Mapping[str, Any],
     now: datetime,
     config: Mapping[str, Any] | None = None,
+    *,
+    to_abandon: bool = False,
 ) -> dict[str, Any]:
-    """Return a copy of `decision` with prereg locked and status `running`."""
+    """Return a copy of `decision` with prereg locked and status `running`. `to_abandon` seals a plan that will never
+    run, so one planned on another channel's measure (before that was refused) can still be closed."""
     if decision.get("status") != "planned":
         raise PreregError(f"only planned decisions can be locked (status is {decision.get('status')!r})")
-    errors = check_design(decision)
+    errors = check_design(decision) + ([] if to_abandon else check_metric_fits(decision))
     if errors:
         raise PreregError("; ".join(errors))
     out = copy.deepcopy(dict(decision))
@@ -256,13 +275,15 @@ def size_problems(
     if not planned:
         return ["the plan states no planned_per_arm (how many contacts each arm will be sent to)"]
     problems = []
+    metric = stats.metric_for(str(prereg.get("primary_metric")))
+    # shortcut: on LinkedIn and phone only some contacts accept or pick up, and no rate is assumed, so a plan that
+    # needs nearly all of them to still passes; assume a rate once real tests show what is normal.
     need = int(prereg.get("min_delivered_per_arm") or 0)
     if planned < need:
         problems.append(
-            f"{planned} contacts per arm is under the plan's own minimum of {need} delivered per arm, "
+            f"{planned} contacts per arm is under the plan's own minimum of {need} {metric.denominator} per arm, "
             "so the test could never be called"
         )
-    metric = stats.metric_for(str(prereg.get("primary_metric")))
     events = int(_thresholds(config)["min_positive_events_per_arm"])
     if metric.denominator == "delivered" and baseline is not None and planned * baseline < events:
         problems.append(
@@ -288,7 +309,9 @@ def detectable(
     if not planned:
         return {"none": "no estimate: the plan states no planned_per_arm; lock needs it"}
     if metric.denominator != "delivered":
-        return {"none": f"no estimate: this test counts {metric.denominator}, not delivered emails"}
+        need = prereg.get("min_delivered_per_arm")
+        what = f"no estimate: this test counts {metric.denominator}, not contacts"
+        return {"none": f"{what}; plan enough contacts to reach {need} per arm"}
     if baseline is None:
         return {"none": f"no estimate: no concluded test and no assumed rate for {metric.name}"}
     th = _thresholds(config)
@@ -382,12 +405,17 @@ def conclude_blockers(
     th.update((config or {}).get("thresholds", {}))
     treatments = [str(a.get("id")) for a in prereg.get("arms") or [] if a.get("role") == "treatment"]
     floor = int(prereg.get("guardrail_min_delivered", 0))
+    metric = stats.metric_for(str(prereg.get("primary_metric", "positive_reply_rate")))
+    rules = stats.guardrails_for(metric.name, recorded_engine(decision))
     small = [
         a
         for a in treatments
-        if a in counts and stats.guardrail_over_limit(counts[a], th) and not _breach_counts(counts[a], th, floor)
+        if a in counts and stats.guardrail_over_limit(counts[a], th, rules)
+        and not _breach_counts(counts[a], th, floor, metric, rules)
     ]
-    breach = bool(treatments) and all(arm in counts and _breach_counts(counts[arm], th, floor) for arm in treatments)
+    breach = bool(treatments) and all(
+        arm in counts and _breach_counts(counts[arm], th, floor, metric, rules) for arm in treatments
+    )
     blockers: list[str] = []
     min_days = float(prereg.get("min_days", th["min_days"]))
     ran = days_running(decision, at)
@@ -398,7 +426,6 @@ def conclude_blockers(
             f"the numbers were pulled {days_running(decision, pulled_at):.1f} days after launch, before the "
             f"{min_days:g} pre-registered days had passed; pull them again"
         )
-    metric = stats.metric_for(str(prereg.get("primary_metric", "positive_reply_rate")))
     need = int(prereg.get("min_delivered_per_arm", th["min_delivered_per_arm"]))
     for arm_id, c in counts.items():
         got = stats.exposure(c, metric)
@@ -406,11 +433,11 @@ def conclude_blockers(
             blockers.append(f"arm {arm_id} has {got} {metric.denominator}, needs {need}")
     if blockers and small:
         blockers.extend(
-            f"warning: arm {a} is over a guardrail limit on {int(counts[a].get('delivered') or 0)} delivered,"
+            f"warning: arm {a} is over a guardrail limit on {stats.exposure(counts[a], metric)} {metric.denominator},"
             " but that is not yet a clear breach ("
             + (
-                f"an early stop needs {floor} delivered, the plan's guardrail_min_delivered"
-                if int(counts[a].get("delivered") or 0) < floor
+                f"an early stop needs {floor} {metric.denominator}, the plan's guardrail_min_delivered"
+                if stats.exposure(counts[a], metric) < floor
                 else "too few events: chance at the limit gives this many more than 5% of the time"
             )
             + "). If the rate is real, pause or slow the campaign in the sending tool and abandon the test"
@@ -419,16 +446,30 @@ def conclude_blockers(
     return blockers, breach
 
 
-def _breach_counts(arm: Mapping[str, Any], th: Mapping[str, Any], floor: int) -> bool:
-    """A guardrail breach may stop a test once the arm has `floor` delivered, or at once when extreme."""
-    if not stats.guardrail_breaches(arm, th):
+def recorded_engine(decision: Mapping[str, Any]) -> str:
+    """The stats engine a decision's stored results were computed with (the current one if none is named)."""
+    return str(((decision.get("results") or {}).get("method") or {}).get("engine") or stats.ENGINE)
+
+
+def _breach_counts(
+    arm: Mapping[str, Any],
+    th: Mapping[str, Any],
+    floor: int,
+    metric: stats.Metric = stats.METRICS["positive_reply_rate"],
+    rules: stats.Rules = stats.GUARDRAILS,
+) -> bool:
+    """A guardrail breach may stop a test once the arm has `floor` delivered (accepted requests on LinkedIn, connects on
+    phone), or at once when extreme."""
+    if not stats.guardrail_breaches(arm, th, rules):
         return False
-    if int(arm.get("delivered") or 0) >= floor:
+    if stats.exposure(arm, metric) >= floor:
         return True
-    rates = stats.guardrail_rates(arm)
-    limits = {name: float(th[key]) for name, _, _, key in stats.GUARDRAILS}
+    rates = stats.guardrail_rates(arm, rules)
+    limits = {name: float(th[key]) for name, _, _, key in rules}
     return any(
-        int(arm.get(counter) or 0) >= least and rates.get(name, 0.0) >= times * limits[name]
+        name in limits
+        and int(arm.get(counter) or 0) >= least
+        and rates.get(name, 0.0) >= times * limits[name]
         for name, (counter, least, times) in EXTREME_BREACHES.items()
     )
 
@@ -453,12 +494,14 @@ RECHECK_OVERSHOOT = 0.1
 
 
 def recheck_target(results: Mapping[str, Any]) -> dict[str, Any] | None:
-    """A win with a guardrail on watch gets one re-check, when the winning arm reaches twice its delivered at
-    conclusion. Fixed here, before any new numbers are seen, so the re-check can't wait for a lucky dip."""
+    """A win with a guardrail on watch gets one re-check, when the winning arm reaches twice its delivered
+    (accepted requests on LinkedIn, connects on phone) at conclusion. Fixed here, before any new numbers are seen, so
+    the re-check can't wait for a lucky dip."""
     arm = str((results.get("lift") or {}).get("arm"))
     row = (results.get("per_arm") or {}).get(arm) or {}
     if results.get("outcome") != "win" or not row.get("guardrail_watch"):
         return None
     # shortcut: twice the sample, then "under the limit", is the bar the owner chose on 2026-11-28 (a truly 2x-spammy
     # arm clears about 1 time in 4); revisit it with the recorded re-check results after about 20 of them.
-    return {"arm": arm, "at_delivered": 2 * int(row.get("delivered") or 0)}
+    unit = stats.metric_for(str(results["lift"].get("metric") or "positive_reply_rate")).denominator
+    return {"arm": arm, "at_delivered": 2 * int(row.get(unit) or 0)}

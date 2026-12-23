@@ -646,7 +646,9 @@ def test_same_minute_pull_has_a_clear_error(hook_env: Path) -> None:
         sending.import_metrics(hook_env, [capture(hook_env, RAW_IDENTITY)], **kw)
 
 
-def test_changed_mapping_without_a_version_bump_is_flagged(hook_env: Path) -> None:
+def test_changed_mapping_without_a_version_bump_is_flagged(
+    hook_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_adapter(hook_env, ADAPTER)
     kw: dict[str, Any] = {"pulled_by": "@alex-operator"}
     sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-20T10:00:00Z", **kw)
@@ -656,6 +658,9 @@ def test_changed_mapping_without_a_version_bump_is_flagged(hook_env: Path) -> No
     write_adapter(hook_env, changed)
     issues = [str(i) for i in validate_repo(hook_env)]
     assert any("bump the version" in i for i in issues)
+    with pytest.raises(sending.ConnectorError, match=r"is version 2\.1\.0, which .* Give the file a new version"):
+        sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-21T10:00:00Z", **kw)
+    monkeypatch.setattr(sending, "_check_version", lambda *a: None)  # a workspace from before imports refused it
     sending.import_metrics(hook_env, [capture(hook_env, RAW_OTHER)], now="2026-11-21T10:00:00Z", **kw)
     issues = [str(i) for i in validate_repo(hook_env)]
     assert any("adapter 2.1.0 used 2 different mappings" in i for i in issues)

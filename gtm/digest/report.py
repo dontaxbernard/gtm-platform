@@ -102,6 +102,7 @@ def _counts(per_arm: Mapping[str, Any], metric: stats.Metric | None, where: str)
     parts: list[str] = []
     if metric is None:  # no results (an unknown metric with results was refused already)
         return ""
+    unit = "" if metric.denominator == "delivered" else f" {metric.denominator.replace('_', ' ')}"
     for arm, raw in per_arm.items():
         counts = _map(raw, f"results.per_arm.{arm}", where)
         hits = _num(counts.get(metric.numerator), where)
@@ -110,7 +111,7 @@ def _counts(per_arm: Mapping[str, Any], metric: stats.Metric | None, where: str)
             parts.append(f"{arm}: not recorded")
             continue
         rate = f" ({hits / base * 100:.1f}%)" if base else ""
-        parts.append(f"{arm}: {hits:,.0f} {metric.numerator.replace('_', ' ')} of {base:,.0f}{rate}")
+        parts.append(f"{arm}: {hits:,.0f} {metric.numerator.replace('_', ' ')} of {base:,.0f}{unit}{rate}")
     return "; ".join(parts)
 
 
@@ -241,14 +242,15 @@ th{{background:#f3f3f3;text-align:left}}p{{max-width:60rem}}
 </style></head><body>
 <h1>Tests: {esc(name)}</h1>
 {banner}<p>{esc(summary(rows))}.</p>
-<p>Made {esc(today)} from the email tests recorded for this company. Each test sends two or more versions of a
+<p>Made {esc(today)} from the tests recorded for this company. Each test sends two or more versions of a
 message to similar contacts and compares how many reply. A result is shown only once a test has concluded.
 "Chance it beats the control" is the probability that the version's rate is higher than the control's (the version
-the test started from); a win needs it at or above "Needed for a win", enough contacts, and no guardrail (bounces,
-spam complaints, unsubscribes) over its limit. "How sure of the direction" is the engine's confidence that the
-difference goes the way it reads, up or down. A reply rate is an early signal, not meetings or revenue. Pipeline is
-what the company's CRM recorded for the test's contacts; it doesn't show the test caused it. "Real or simulated"
-says whether the counts were read from the sending tool or entered by hand.</p>
+the test started from); a win needs it at or above "Needed for a win", enough contacts, and no guardrail over its limit
+(bounces, spam complaints and unsubscribes for email; people asking to stop for LinkedIn and phone). "How sure of
+the direction" is the engine's confidence that the difference goes the way it reads, up or down. A reply rate is an
+early signal, not meetings or revenue. Pipeline is what the company's CRM recorded for the test's contacts; it
+doesn't show the test caused it. "Real or simulated" says whether the counts were read from the sending tool or
+entered by hand.</p>
 <table><thead><tr>{head}</tr></thead><tbody>
 {body}</tbody></table>
 </body></html>

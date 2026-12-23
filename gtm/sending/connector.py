@@ -32,6 +32,10 @@ example):
       }
     }
 
+A company that tests on more than one channel gives each its own file with the same shape:
+`connectors/sending.json` for email, `connectors/sending-linkedin.json`, `connectors/sending-phone.json`. A
+channel without its own file is read with `connectors/sending.json`.
+
 Every mapped counter must be found in every row: a missing path is an error naming the path, so a
 wrong mapping surfaces at once. A counter the tool doesn't report is simply not mapped. A label
 table must classify every label it holds as counted or ignored, so a renamed label fails the import
@@ -74,12 +78,14 @@ from gtm.core.util import (
     write_text,
 )
 from gtm.experiments import provenance
-from gtm.experiments.stats import GUARDRAILS
-from gtm.sending.snapshots import NUMERIC_FIELDS, SnapshotError, normalize, store
+from gtm.experiments.stats import CHANNEL_GUARDRAILS, channel_guardrails
+from gtm.sending.snapshots import NUMERIC_FIELDS, SnapshotError, normalize, over_limit, stop_limits, store
 
 CONTRACT = "sending/1"
 SOURCE = "sending"
 ADAPTER_PATH = Path("connectors") / "sending.json"
+# A file in connectors/ that looks meant as an adapter. Only sending.json and `sending-<channel>.json` are read.
+ADAPTER_LIKE_RE = re.compile(r"(sending|email|linked|phone).*\.json\Z", re.IGNORECASE)
 PULL_REF_RE = re.compile(r"^[0-9a-f]{12,64}\Z")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 STOP_ON = ("reply", "bounce", "unsubscribe", "meeting", "positive_reply")
@@ -126,14 +132,14 @@ def _kind(spec: Any) -> str:
     return next(k for k in ("sum", "labels", "difference") if k in spec)
 
 
-def check_adapter(adapter: Mapping[str, Any]) -> dict[str, Any]:
+def check_adapter(adapter: Mapping[str, Any], file: str = "connectors/sending.json") -> dict[str, Any]:
     errors = schema_validate("sending-adapter", adapter)
     if errors:
-        raise ConnectorError("connectors/sending.json: " + "; ".join(errors))
+        raise ConnectorError(f"{file}: " + "; ".join(errors))
     counters = adapter["metrics"]["counters"]
     unknown = sorted(set(counters) - set(NUMERIC_FIELDS))
     if unknown:
-        raise ConnectorError(f"connectors/sending.json: unknown counters {', '.join(unknown)}")
+        raise ConnectorError(f"{file}: unknown counters {', '.join(unknown)}")
     for name, spec in counters.items():
         kind = _kind(spec)
         if kind == "labels":
@@ -150,18 +156,39 @@ def check_adapter(adapter: Mapping[str, Any]) -> dict[str, Any]:
     return dict(adapter)
 
 
-def load_adapter(root: Path) -> dict[str, Any]:
-    """The workspace's adapter, or the identity adapter when the workspace has none."""
-    path = root / ADAPTER_PATH
-    if not path.is_file():
+def adapter_path(root: Path, channel: str = "email") -> Path:
+    """Where a channel's adapter is, relative to the workspace: `connectors/sending-<channel>.json` when that file
+    exists, else `connectors/sending.json`, which email always uses."""
+    if channel == "email" or channel not in CHANNEL_GUARDRAILS:
+        return ADAPTER_PATH
+    own = ADAPTER_PATH.with_name(f"sending-{channel}.json")
+    return own if os.path.lexists(root / own) else ADAPTER_PATH  # a broken link is an error, not "no file"
+
+
+def channel_adapters(root: Path) -> tuple[dict[str, Path], list[Path]]:
+    """(adapter files by channel, files that look like adapters but no channel reads), relative to the workspace."""
+    folder = root / ADAPTER_PATH.parent
+    names = {f"sending-{c}.json": c for c in CHANNEL_GUARDRAILS if c != "email"} | {ADAPTER_PATH.name: "email"}
+    files = sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+    found = {names[f]: ADAPTER_PATH.with_name(f) for f in files if f in names}
+    return found, [ADAPTER_PATH.with_name(f) for f in files if f not in names and ADAPTER_LIKE_RE.search(f)]
+
+
+def load_adapter(root: Path, channel: str = "email") -> dict[str, Any]:
+    """The workspace's adapter for a channel (`adapter_path`), or the identity adapter when it has none."""
+    rel = adapter_path(root, channel)
+    path, file = root / rel, rel.as_posix()
+    if not os.path.lexists(path):
         return check_adapter(IDENTITY_ADAPTER)
+    if not path.is_file():
+        raise ConnectorError(f"{file} is a folder or a broken link, not a file; put the real file back, or remove it")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise ConnectorError(f"connectors/sending.json is not valid JSON: {exc}") from exc
+        raise ConnectorError(f"{file} is not valid JSON: {exc}") from exc
     if not isinstance(data, Mapping):
-        raise ConnectorError("connectors/sending.json must be a JSON object")
-    return check_adapter(data)
+        raise ConnectorError(f"{file} must be a JSON object")
+    return check_adapter(data, file)
 
 
 def adapter_sha256(adapter: Mapping[str, Any]) -> str:
@@ -189,10 +216,10 @@ def _get(data: Any, path: str) -> Any:
     return cur
 
 
-def _need(row: Any, path: str, where: str) -> Any:
+def _need(row: Any, path: str, where: str, file: str) -> Any:
     value = _get(row, path)
     if value is _MISSING:
-        raise ConnectorError(f"{where}: the tool's output has no '{path}' (check connectors/sending.json)")
+        raise ConnectorError(f"{where}: the tool's output has no '{path}' (check {file})")
     return value
 
 
@@ -208,7 +235,7 @@ def _num(value: Any, where: str) -> int:
     return value
 
 
-def _labels(table: Any, spec: Mapping[str, Any], label: str) -> int:
+def _labels(table: Any, spec: Mapping[str, Any], label: str, file: str = "connectors/sending.json") -> int:
     if not isinstance(table, Mapping):
         raise ConnectorError(f"{label}: '{spec['labels']}' must map labels to counts")
     counted = {str(x).lower() for x in spec["count"]}
@@ -222,7 +249,7 @@ def _labels(table: Any, spec: Mapping[str, Any], label: str) -> int:
         seen.add(name)
         if name not in known:
             raise ConnectorError(
-                f"{label}: the tool returned label '{key}', which connectors/sending.json neither counts nor "
+                f"{label}: the tool returned label '{key}', which {file} neither counts nor "
                 "ignores; add it to one list and bump the version"
             )
         count = _num(value, f"{label} ({key})")
@@ -230,15 +257,15 @@ def _labels(table: Any, spec: Mapping[str, Any], label: str) -> int:
     return total
 
 
-def _counter(row: Any, name: str, spec: Any, done: Mapping[str, int], where: str) -> int:
+def _counter(row: Any, name: str, spec: Any, done: Mapping[str, int], where: str, file: str) -> int:
     label = f"{where} {name}"
     kind = _kind(spec)
     if kind == "path":
-        return _num(_need(row, spec, label), label)
+        return _num(_need(row, spec, label, file), label)
     if kind == "sum":
-        return sum(_num(_need(row, p, label), f"{label} ({p})") for p in spec["sum"])
+        return sum(_num(_need(row, p, label, file), f"{label} ({p})") for p in spec["sum"])
     if kind == "labels":
-        return _labels(_need(row, spec["labels"], label), spec, label)
+        return _labels(_need(row, spec["labels"], label, file), spec, label, file)
     first, second = spec["difference"]
     value = done[first] - done[second]
     if value < 0:
@@ -246,7 +273,9 @@ def _counter(row: Any, name: str, spec: Any, done: Mapping[str, int], where: str
     return value
 
 
-def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None = None) -> dict[str, Any]:
+def map_metrics(
+    adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None = None, file: str = "connectors/sending.json"
+) -> dict[str, Any]:
     """The tool's output -> `{campaign_ref, arms}` holding only contract counters."""
     m = adapter["metrics"]
     arms_path = m.get("arms", "arms")
@@ -262,7 +291,7 @@ def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None =
         )
     ):
         raise ConnectorError("the tool returned an error instead of a campaign report; report no numbers from it")
-    rows = _need(raw, arms_path, "arms")
+    rows = _need(raw, arms_path, "arms", file)
     if not isinstance(rows, list) or not rows:
         raise ConnectorError(f"'{arms_path}' must be a non-empty list of arms")
     found = _get(raw, m["campaign_ref"]) if m.get("campaign_ref") else _MISSING
@@ -277,10 +306,10 @@ def map_metrics(adapter: Mapping[str, Any], raw: Any, campaign_ref: str | None =
     arms = []
     for i, row in enumerate(rows):
         where = f"arm {i + 1}"
-        arm: dict[str, Any] = {"arm_ref": str(_need(row, m["arm_ref"], f"{where} arm_ref"))}
+        arm: dict[str, Any] = {"arm_ref": str(_need(row, m["arm_ref"], f"{where} arm_ref", file))}
         values: dict[str, int] = {}
         for name in order:
-            values[name] = _counter(row, name, counters[name], values, where)
+            values[name] = _counter(row, name, counters[name], values, where, file)
         arm.update(values)
         arms.append(arm)
     return {"campaign_ref": cref, "arms": arms}
@@ -375,27 +404,45 @@ def read_capture(root: Path, path: Path) -> tuple[str, Any]:
     return digest, doc["response"]
 
 
-# Counters that only grow: contacted can't shrink, so a lower value means the pull missed rows.
+# Counters that only grow: people contacted, requests sent and calls made can't shrink, so a lower value means the
+# pull missed rows.
 # Others can legitimately fall (late bounces lower delivered, replies get relabelled), so a drop
 # there is reported, not refused.
-GROWING = ("contacted",)
+GROWING = ("contacted", "connection_requests_sent", "calls")
 # shortcut: a capture doesn't keep the request's date window, so a first pull that starts after launch (or a window
 # that still grew) passes as campaign-to-date; upgrade by recording the window and checking it against the launch.
 
 
+def _check_version(root: Path, snap: Mapping[str, Any], file: str) -> None:
+    """Refuse a changed mapping under a version this channel already used, before it is stored: validation would flag
+    it for good, since a snapshot a concluded test used can't be retired."""
+    for path, prior in provenance.load_snapshots(root).values():
+        same = all(prior.get(k) == snap[k] for k in ("source", "channel", "connector_version"))
+        if same and prior.get("adapter_sha256") != snap["adapter_sha256"]:
+            raise ConnectorError(
+                f"{file} is version {snap['connector_version']}, which {path.name} was read with, but the mapping is"
+                " different now. Give the file a new version, then pull again"
+            )
+
+
 def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> list[str]:
-    """Refuse a pull whose contacted count fell since an earlier pull with the same adapter; warn on other drops."""
+    """Refuse a pull with a `GROWING` count lower than in an earlier pull with the same adapter. Warn on any other
+    drop, and on every drop from a pull read with another mapping, which may be the new mapping or a partial pull."""
     warnings: list[str] = []
     for path, prior in sorted(provenance.load_snapshots(root).values(), key=lambda v: str(v[1].get("pulled_at"))):
         if (
             prior.get("source") != SOURCE
+            or prior.get("channel") != snap["channel"]
             or prior.get("campaign_ref") != snap["campaign_ref"]
-            or prior.get("adapter_sha256") != snap.get("adapter_sha256")
         ):
             continue
+        same = prior.get("adapter_sha256") == snap.get("adapter_sha256")
+        note = "" if same else ", which was read with another mapping: check that this pull has every page"
         before = {a["arm_ref"]: a for a in prior.get("arms", [])}
         missing = sorted(set(before) - {a["arm_ref"] for a in snap["arms"]})
-        if missing:
+        if missing and not same:
+            warnings.append(f"arms {', '.join(missing)} are not in this pull but were in {path.name}{note}")
+        elif missing:
             raise ConnectorError(
                 f"arms {', '.join(missing)} were in {path.name} but not in this pull; capture every page and import "
                 "them together"
@@ -403,27 +450,27 @@ def _check_cumulative(root: Path, snap: Mapping[str, Any]) -> list[str]:
         for arm in snap["arms"]:
             old = before.get(arm["arm_ref"], {})
             lower = [f for f in NUMERIC_FIELDS if f in arm and f in old and arm[f] < old[f]]
-            if any(f in GROWING for f in lower):
+            if same and (shrunk := [f for f in lower if f in GROWING]):
                 raise ConnectorError(
-                    f"arm {arm['arm_ref']}: contacted is lower than in {path.name}. Counts are campaign-to-date, so "
+                    f"arm {arm['arm_ref']}: {shrunk[0]} is lower than in {path.name}. Counts are campaign-to-date, so "
                     "this pull is partial (one page or a date window); capture every page and import them together. "
                     f"That is the usual cause. Only if {path.name} itself is wrong (a glitch in the tool's report), ask"
                     f" the operator to retire it: scripts/snapshot.py retire {path.name} --reason \"...\""
                 )
             if lower:
-                warnings.append(f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}")
+                warnings.append(f"arm {arm['arm_ref']}: {', '.join(lower)} lower than in {path.name}{note}")
     return warnings
 
 
-def unguarded(adapter: Mapping[str, Any]) -> list[str]:
+def unguarded(adapter: Mapping[str, Any], channel: str = "email", file: str = "connectors/sending.json") -> list[str]:
     """A warning for each guardrail the adapter can't read: an unmapped counter reads as zero, so that guardrail
     would never fire (the pilot's report has no complaint count)."""
     counters = adapter["metrics"]["counters"]
     # Said on every import on purpose; the snapshot also lists it under `not_measured`, and so does the result.
     return [
-        f"connectors/sending.json maps no {num} count, so the {name.replace('_', ' ')} guardrail can't fire; map it"
+        f"{file} maps no {num} count, so the {name.replace('_', ' ')} guardrail can't fire; map it"
         " if the tool reports it, or watch that rate in the sending tool"
-        for name, num, _, _ in GUARDRAILS
+        for name, num, _, _ in channel_guardrails(channel)
         if num not in counters
     ]
 
@@ -598,14 +645,16 @@ def import_metrics(
     paths = [find_capture(root, ref) for ref in dict.fromkeys(pulls)]
     if not paths:
         raise ConnectorError("give at least one --pull")
+    limits = stop_limits(root)  # before the captures are read: a broken config must not cost them
     try:
-        adapter = load_adapter(root)
+        file = adapter_path(root, channel).as_posix()
+        adapter = load_adapter(root, channel)
         digests: list[str] = []
         arms: list[dict[str, Any]] = []
         refs: set[str] = set()
         for path in paths:
             digest, response = read_capture(root, path)
-            mapped = map_metrics(adapter, response, campaign_ref)
+            mapped = map_metrics(adapter, response, campaign_ref, file)
             digests.append(digest)
             refs.add(mapped["campaign_ref"])
             arms.extend(mapped["arms"])
@@ -621,7 +670,8 @@ def import_metrics(
             captures=digests,
             adapter_sha256=adapter_sha256(adapter),
         )
-        warnings = _check_cumulative(root, snap) + unguarded(adapter)
+        _check_version(root, snap, file)
+        warnings = _check_cumulative(root, snap) + over_limit(snap, limits) + unguarded(adapter, channel, file)
         try:
             path = store(root, snap)
         except SnapshotError as exc:
@@ -708,7 +758,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     m = sub.add_parser("metrics", help="captured per-arm counts -> a sealed snapshot", allow_abbrev=False)
     m.add_argument("--pull", action="append", required=True, help="capture id the hook reported (repeat for each page)")
     m.add_argument("--campaign-ref")
-    m.add_argument("--channel", default="email")
+    m.add_argument("--channel", default="email", choices=sorted(CHANNEL_GUARDRAILS))
     m.add_argument("--pulled-by", help="GitHub handle (default: $GTM_OPERATOR)")
     m.add_argument("--now", help=NOW_HELP)
     m.add_argument("--no-index", action="store_true")

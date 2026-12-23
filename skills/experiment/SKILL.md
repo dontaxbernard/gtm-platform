@@ -57,7 +57,7 @@ Pull metrics with `/gtm:sending-tool` (it stores a sealed snapshot through `scri
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py attach-snapshot dec-20261104-question-subjects-k2p9 \
   --arm A=snap-20261121T2104Z-sending-camp7f3:arm-a --arm B=snap-20261121T2104Z-sending-camp7f3:arm-b
 ```
-Re-attach newer snapshots as data accrues: attach every arm in one call, to one pull taken after launch. Attaching arms to two different pulls of one campaign, or to a pull from before launch, is refused. Hand-entered numbers use `snapshot.py --source manual --file <numbers.json>` (or `--stdin`); they cap confidence at `low` until a second person runs `new_entry.py verify <id> --by @handle`.
+Re-attach newer snapshots as data accrues: attach every arm in one call, to one pull taken after launch. Attaching arms to two different pulls of one campaign, or to a pull from before launch, is refused. Hand-entered numbers use `snapshot.py --source manual --file <numbers.json>` (or `--stdin`), with `--channel linkedin` or `--channel phone` for those tests; they cap confidence at `low` until a second person runs `new_entry.py verify <id> --by @handle`.
 
 ### 4. Conclude
 ```bash
@@ -84,7 +84,7 @@ Before promoting a winner or logging an anti-pattern, offer the skeptic's read (
   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py recheck <id>
   ```
   It picks those two pulls itself; you never choose numbers. While a pull is missing it refuses, says what it waits for and changes nothing, and that refusal doesn't use up the re-check. It also refuses while any snapshot can't be read or a pull of this campaign fails its seal: restore it from git. The new results replace the old ones: a cleared watch can be promoted as above, a watch that stays keeps it at `low`, and a breach makes it a loss. It can't be run again. If the new numbers were typed by hand, a second person must run `new_entry.py verify <id> --by @handle` after the re-check before it can be promoted. If the arm never reaches the number, the win stays at `low`.
-- **`outcome: loss`** → offer to log an anti-pattern with the failure mode, suspected cause and what to do instead. Guardrail losses are tagged `failure_class: deliverability` automatically.
+- **`outcome: loss`** → offer to log an anti-pattern with the failure mode, suspected cause and what to do instead. Guardrail losses are tagged `failure_class: deliverability` automatically, on every channel (on LinkedIn and phone it means people asked to stop).
   ```bash
   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py log-anti-pattern <id> --failure-mode "..." --suspected-cause "..." --do-instead "..."
   ```

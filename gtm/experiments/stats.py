@@ -23,10 +23,12 @@ from gtm.core.config import DEFAULT_CONFIG
 
 SEED = 20261121
 DRAWS = 40_000
-ENGINE = "gtm.stats/2"  # stored in every result; a fixed label, not the module path. /2: exact p_beat
+# Stored in every result; a fixed label, not the module path. /2: exact p_beat; /3: each channel's own guardrails.
+ENGINE = "gtm.stats/3"
 # Every engine a stored result may name. A result is re-checked with the engine it names, so one concluded
 # before an upgrade still verifies; `new_entry.py rejudge` shows what the current engine would say.
-ENGINES = ("gtm.stats/1", ENGINE)
+ENGINES = ("gtm.stats/1", "gtm.stats/2", ENGINE)
+SHARED_GUARDRAIL_ENGINES = ("gtm.stats/1", "gtm.stats/2")  # these judged every channel on email's guardrails
 ROUND = 4
 
 CONFIDENCE_ORDER = ("insufficient", "low", "medium", "high")
@@ -69,11 +71,21 @@ CHANNEL_PRIMARY_METRIC: dict[str, str] = {
 }
 
 # Guardrail: (rate name, numerator, denominator, threshold key)
-GUARDRAILS = (
+Rules = tuple[tuple[str, str, str, str], ...]
+GUARDRAILS: Rules = (
     ("bounce_rate", "bounces", "contacted", "max_bounce_rate"),
     ("spam_complaint_rate", "spam_complaints", "delivered", "max_spam_complaint_rate"),
     ("unsubscribe_rate", "unsubscribes", "delivered", "max_unsubscribe_rate"),
 )
+# LinkedIn and phone have no bounces or spam complaints. Their one guardrail is people who asked not to be contacted
+# again, out of the people the test reached.
+# shortcut: they share email's limit (max_unsubscribe_rate); give each channel its own once real counts show what is
+# normal there.
+CHANNEL_GUARDRAILS: dict[str, Rules] = {
+    "email": GUARDRAILS,
+    "linkedin": (("unsubscribe_rate", "unsubscribes", "connection_requests_accepted", "max_unsubscribe_rate"),),
+    "phone": (("unsubscribe_rate", "unsubscribes", "connects", "max_unsubscribe_rate"),),
+}
 
 
 # A rate over a guardrail limit is a breach only if chance at the limit gives that many events at most this often.
@@ -197,6 +209,18 @@ def primary_metric_for_channel(channel: str) -> str:
         raise StatsError(f"no primary metric defined for channel '{channel}'") from exc
 
 
+def channel_guardrails(channel: str) -> Rules:
+    """A channel's guardrails. One this file doesn't know gets email's, so nothing is quietly left unguarded."""
+    return CHANNEL_GUARDRAILS.get(channel, GUARDRAILS)
+
+
+def guardrails_for(primary_metric: str, engine: str = ENGINE) -> Rules:
+    """The guardrails a test is judged on, from its primary metric. Results from before gtm.stats/3 used email's."""
+    if engine in SHARED_GUARDRAIL_ENGINES:
+        return GUARDRAILS
+    return next((CHANNEL_GUARDRAILS[c] for c, m in CHANNEL_PRIMARY_METRIC.items() if m == primary_metric), GUARDRAILS)
+
+
 def _int(counts: Mapping[str, Any], key: str) -> int:
     value = counts.get(key, 0)
     if value is None:
@@ -211,28 +235,30 @@ def exposure(counts: Mapping[str, Any], metric: Metric) -> int:
     return _int(counts, metric.denominator)
 
 
-def not_measured(counts: Mapping[str, Any]) -> list[str]:
+def not_measured(counts: Mapping[str, Any], rules: Rules = GUARDRAILS) -> list[str]:
     """Guardrails whose event count the arm doesn't carry: not measured, never read as 0 events (rule H2)."""
-    return [name for name, num_key, _, _ in GUARDRAILS if num_key not in counts]
+    return [name for name, num_key, _, _ in rules if num_key not in counts]
 
 
-def _guardrail_counts(counts: Mapping[str, Any]) -> dict[str, tuple[int, int]]:
+def _guardrail_counts(counts: Mapping[str, Any], rules: Rules) -> dict[str, tuple[int, int]]:
     """Rate name -> (events, out of), for the measured guardrails only. Every guardrail rate, watch and breach
     goes through here, so an unmeasured one can never pass as a measured 0."""
     out: dict[str, tuple[int, int]] = {}
-    skip = not_measured(counts)
-    for name, num_key, den_key, _ in GUARDRAILS:
+    skip = not_measured(counts, rules)
+    for name, num_key, den_key, _ in rules:
         if name in skip:
             continue
         den = _int(counts, den_key)
         if den_key == "contacted" and den == 0:
             den = _int(counts, "delivered") + _int(counts, "bounces")
-        out[name] = (_int(counts, num_key), den)
+        num = _int(counts, num_key)
+        # On LinkedIn and phone someone can ask to stop without accepting or picking up: they were reached all the same.
+        out[name] = (num, den if rules is GUARDRAILS else max(den, num))
     return out
 
 
-def guardrail_rates(counts: Mapping[str, Any]) -> dict[str, float]:
-    return {name: num / den if den else 0.0 for name, (num, den) in _guardrail_counts(counts).items()}
+def guardrail_rates(counts: Mapping[str, Any], rules: Rules = GUARDRAILS) -> dict[str, float]:
+    return {name: num / den if den else 0.0 for name, (num, den) in _guardrail_counts(counts, rules).items()}
 
 
 def guardrail_tail(events: int, trials: int, limit: float) -> float:
@@ -254,32 +280,40 @@ def guardrail_tail(events: int, trials: int, limit: float) -> float:
     return min(1.0, total)
 
 
-def _guardrail_checks(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None) -> list[tuple[str, float]]:
+def _guardrail_checks(
+    counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None, rules: Rules
+) -> list[tuple[str, float]]:
     """(rate name, chance tail) for every guardrail whose raw rate is over its limit."""
     th = dict(DEFAULT_CONFIG["thresholds"])
     th.update(thresholds or {})
-    limits = {name: float(th[key]) for name, _, _, key in GUARDRAILS}
+    limits = {name: float(th[key]) for name, _, _, key in rules}
     return [
         (name, guardrail_tail(num, den, limits[name]))
-        for name, (num, den) in _guardrail_counts(counts).items()
+        for name, (num, den) in _guardrail_counts(counts, rules).items()
         if den and num / den > limits[name]
     ]
 
 
-def guardrail_over_limit(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
+def guardrail_over_limit(
+    counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None, rules: Rules = GUARDRAILS
+) -> list[str]:
     """Guardrails whose raw rate is over the limit, clear or not."""
-    return [name for name, _ in _guardrail_checks(counts, thresholds)]
+    return [name for name, _ in _guardrail_checks(counts, thresholds, rules)]
 
 
-def guardrail_breaches(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
+def guardrail_breaches(
+    counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None, rules: Rules = GUARDRAILS
+) -> list[str]:
     """Guardrails clearly over their limit: over it, and chance at the limit gives this many events at most
     GUARDRAIL_ALPHA of the time. One complaint in a few hundred sends is over 0.1% but is not a breach."""
-    return [name for name, tail in _guardrail_checks(counts, thresholds) if tail <= GUARDRAIL_ALPHA]
+    return [name for name, tail in _guardrail_checks(counts, thresholds, rules) if tail <= GUARDRAIL_ALPHA]
 
 
-def guardrail_watch(counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None) -> list[str]:
+def guardrail_watch(
+    counts: Mapping[str, Any], thresholds: Mapping[str, Any] | None = None, rules: Rules = GUARDRAILS
+) -> list[str]:
     """Guardrails over their limit but not clearly (too few events to tell from chance): reported, not a loss."""
-    return [name for name, tail in _guardrail_checks(counts, thresholds) if tail > GUARDRAIL_ALPHA]
+    return [name for name, tail in _guardrail_checks(counts, thresholds, rules) if tail > GUARDRAIL_ALPHA]
 
 
 def cap_confidence(confidence: str, cap: str) -> str:
@@ -337,8 +371,9 @@ def analyze(
     `counts` maps arm id -> snapshot arm counts. `arms` is the pre-registered
     list of `{id, role}` with exactly one control. `guardrail_counts` replaces an
     arm's counts for its guardrails only (a re-check fixes their sample). `engine` is one of `ENGINES`:
-    gtm.stats/1 took `p_beat` from the Monte Carlo draws, gtm.stats/2 computes it exactly and, with two
-    arms, gives each arm's chance of being best from that same number.
+    gtm.stats/1 took `p_beat` from the Monte Carlo draws; gtm.stats/2 computes it exactly and, with two
+    arms, gives each arm's chance of being best from that same number; gtm.stats/3 judges a LinkedIn or
+    phone test on that channel's guardrails, not email's.
     """
     if engine not in ENGINES:
         raise StatsError(f"unknown stats engine {engine!r} (known: {', '.join(ENGINES)})")
@@ -350,6 +385,7 @@ def analyze(
     promo: dict[str, Any] = dict(DEFAULT_CONFIG["promotion"])
     promo.update(cfg.get("promotion", {}))
     metric = metric_for(primary_metric)
+    rules = guardrails_for(primary_metric, engine)
 
     arm_ids = [str(a["id"]) for a in arms]
     if len(arm_ids) < 2:
@@ -395,7 +431,7 @@ def analyze(
     per_arm: dict[str, Any] = {}
     for arm in arm_ids:
         c = (guardrail_counts or {}).get(arm, counts[arm])
-        breaches = guardrail_breaches(c, th)
+        breaches = guardrail_breaches(c, th, rules)
         entry: dict[str, Any] = {
             "role": "control" if arm == control else "treatment",
             metric.denominator: trials[idx[arm]],
@@ -403,14 +439,14 @@ def analyze(
             primary_metric: _r(rate(arm) * metric.scale),
         }
         # A count the arm doesn't carry was not measured: its rate is None, never a measured 0 (rule H2).
-        unmeasured = not_measured(c)
-        rates = guardrail_rates(c)
-        entry.update({name: _r(rates[name]) if name in rates else None for name, _, _, _ in GUARDRAILS})
+        unmeasured = not_measured(c, rules)
+        rates = guardrail_rates(c, rules)
+        entry.update({name: _r(rates[name]) if name in rates else None for name, _, _, _ in rules})
         if unmeasured:
             entry["guardrails_not_measured"] = unmeasured
         entry["guardrails_ok"] = not breaches
         entry["guardrail_breaches"] = breaches
-        watch = guardrail_watch(c, th)
+        watch = guardrail_watch(c, th, rules)
         if watch:
             entry["guardrail_watch"] = watch
         entry["p_best"] = _r(best_counts[arm] / DRAWS)
@@ -486,7 +522,7 @@ def analyze(
                 f"arm {arm}: {name} is over its limit, but on too few events to tell from chance, so it does not"
                 " count as a breach yet; watch it in the sending tool"
             )
-    unmeasured_any = [name for name, _, _, _ in GUARDRAILS if any(name in a.get("guardrails_not_measured", ())
+    unmeasured_any = [name for name, _, _, _ in rules if any(name in a.get("guardrails_not_measured", ())
                                                                   for a in per_arm.values())]
     if unmeasured_any:
         warnings.append(

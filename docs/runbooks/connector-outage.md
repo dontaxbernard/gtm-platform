@@ -27,5 +27,5 @@ Don't conclude early just because numbers are late. If the planned days pass whi
 
 1. When the tool is back, check `/mcp` shows `sending` as connected, and pull once to confirm the import works.
 2. Pull fresh numbers for every running experiment and re-attach them. An API snapshot replaces the manual one as the decision's source, and confidence is no longer capped.
-3. If the tool changed its responses, update `connectors/sending.json`, bump its `version`, and commit it before the next import. Validation flags a mapping changed under a version that's already been used.
+3. If the tool changed its responses, update `connectors/sending.json` (or the channel's own file, such as `connectors/sending-linkedin.json`), bump its `version`, and commit it before the next import. Validation flags a mapping changed under a version that's already been used.
 4. If the outage lasted past a planned conclusion, add a note to the decision so the delay is on record.

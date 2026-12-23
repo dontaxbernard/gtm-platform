@@ -30,6 +30,8 @@ A breach is a rate clearly over its limit: if the true rate were exactly the lim
 | Spam complaint | complaints / delivered | 0.1% |
 | Unsubscribe | unsubscribes / delivered | 1% |
 
+Those are email's. A LinkedIn or phone test has one: people who asked not to be contacted again, out of accepted connection requests (LinkedIn) or connects (phone), limit 1%. Their sample is that same number: where the tiers, minimums, peeking rule and re-check say "delivered", read accepted requests or connects. They must use their own default metric; `plan` refuses one counted per delivered email.
+
 ## Inference and confidence
 
 - Beta(1,1) prior; probability that a treatment beats control computed exactly (closed form); with two arms each arm's chance of being best is that same number. With three or more arms the chance of being best, and the 95% interval on relative lift, come from 40,000 fixed-seed draws.

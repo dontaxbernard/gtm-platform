@@ -82,12 +82,12 @@ Every outside tool connects the same way, through a contract and a per-company a
 3. describe a sequence (read, imported as a draft playbook);
 4. change a campaign: create, start, pause or enroll (always approved by the operator).
 
-Each workspace's `connectors/sending.json` maps the tool's response fields onto the contract, under its own version and hash. Snapshots record which mapping produced them.
+Each workspace's `connectors/sending.json` maps the tool's response fields onto the contract, under its own version and hash. Snapshots record which mapping produced them. LinkedIn and phone can each have a file of their own (`connectors/sending-linkedin.json`, `connectors/sending-phone.json`), so one company can hold results from several channels at once. Two tests on the same accounts still can't run together.
 
 **Future connectors** (interface only, not built, per spec §11 and §14):
 - **CRM** (for example HubSpot or Salesforce) would fill the decision's existing `crm_outcomes` field (opportunities, pipeline and closed-won amounts, as aggregates). It would use a contract `crm/1` with the same pattern: declared read tools, a capture hook, an adapter that maps fields to contract counters, and import into a sealed snapshot.
 - **Enrichment** (for example Clay) would record an `enrichment_source` label on a decision, never the enriched records. That field isn't in the decision schema yet; adding it is a schema version bump with a migration.
-- **LinkedIn tools** would be another sending channel under its own contract, with the same approval rule for anything that sends.
+- **LinkedIn tools that act** (send a request or a message) would come under their own contract, with the same approval rule for anything that sends. LinkedIn and phone counts already come in through `sending/1`.
 - **Warehouse**: `scripts/export_jsonl.py` already exports a workspace or the brain as JSON Lines, one object per entry.
 
 A new connector needs: a contract document, an adapter schema, a capture hook entry, an importer that reads only captures, guard declarations for its read tools, and tests. It never needs a change to how lessons are learned.

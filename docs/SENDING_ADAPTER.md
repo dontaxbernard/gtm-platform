@@ -26,6 +26,17 @@ If a check fails, nothing is stored, the captures are deleted, and the error nam
 | `spam_complaints` | Recipients who marked an email as spam. |
 | `unsubscribes` | Recipients who opted out. |
 
+LinkedIn and phone add their own:
+
+| Counter | Meaning |
+|---|---|
+| `connection_requests_sent` | LinkedIn: people sent a connection request. |
+| `connection_requests_accepted` | LinkedIn: people who accepted. A LinkedIn test is judged on this number, where an email test uses `delivered`. |
+| `calls` | Phone: calls made. One person can be called more than once. |
+| `connects` | Phone: people who picked up. A phone test is judged on this number. |
+
+On these two channels `unsubscribes` means people who asked not to be contacted again.
+
 Other terms:
 - An **arm** is one variant in an A/B test. `arm_ref` is the tool's id for it.
 - `campaign_ref` is the tool's id for the campaign.
@@ -87,6 +98,28 @@ With the file above, arm `arm-a` is stored as contacted 500, bounces 10, deliver
 
 Suppose the tool later renames `Interested` to `Interested - hot`. The next import stops with: "the tool returned label 'Interested - hot', which connectors/sending.json neither counts nor ignores". Add the label to `count`, bump `version` to `1.1.0`, and pull again.
 
+## LinkedIn and phone
+
+`connectors/sending.json` is email's file, and the one every channel reads until it has its own. When the LinkedIn or phone report has other fields, copy it to `connectors/sending-linkedin.json` or `connectors/sending-phone.json` and map that channel's counters there. If that channel was already read through `sending.json`, give the new file a new `version`: a changed mapping under a version the channel already used is refused at import. No other file name is read, and validation fails on a JSON file in `connectors/` whose name has `sending`, `email`, `linked` or `phone` in it and isn't one of the three (`sending-linkdin.json`, `linkedin.json`).
+
+Import with the channel: `sending_import.py metrics --pull <id> --channel linkedin`. Without `--channel` the report is read as email.
+
+Each channel has its own safety stops, because LinkedIn and phone have no bounces or spam complaints:
+
+| Channel | Stops a test when | Out of | Limit |
+|---|---|---|---|
+| Email | bounces, spam complaints or unsubscribes are too high | `contacted` for bounces, `delivered` for the rest | 3%, 0.1%, 1% |
+| LinkedIn | too many people ask to stop | `connection_requests_accepted` | 1% |
+| Phone | too many people ask to stop | `connects` | 1% |
+
+Map `unsubscribes` on every channel. Without it the stop can't fire, and a win stays at low confidence.
+
+**The stop needs numbers.** It can end a test early only once every version except the control has 100 accepted requests or connects (`guardrail_min_delivered` in `client.json`). Below that, each import only warns, naming any version over the limit, the control included. The Friday digest doesn't repeat it. In a small campaign, read the import's warnings and stop it yourself.
+
+**One test per person at a time.** Lock refuses a LinkedIn or phone test that could reach the same accounts as a running email test, unless the two name different `--audience` lists. When one campaign uses all three channels on the same people, test one thing on one channel and import the others' counts to watch their stops.
+
+A LinkedIn or phone test must use that channel's own measure (`linkedin_positive_reply_rate`, `phone_meeting_rate`). A plan with an email measure, such as `meetings_per_1k`, is refused. The minimum per version counts accepted requests or connects, not people contacted, so plan for the share who won't accept or pick up.
+
 ## Why soft bounces count
 
 Map every bounce, hard and soft, to `bounces`. A soft bounce can be a full mailbox, but a mail provider slowing down or deferring a sender it no longer trusts is reported as a soft bounce too, and that is the damage the 3% bounce stop exists to catch. Some tools also never turn an unresolved soft bounce into a hard one. Counting both can stop a test early, never late. A tool that reports one bounce total is mapped as is.
@@ -97,10 +130,10 @@ If a report covers some arms per call, capture every page and pass each one: `--
 
 A pull that misses part of the campaign is caught in three places:
 - Arms that were in the previous snapshot but are missing from this pull are refused.
-- A lower `contacted` count than last time (a date window, or a missing page) is refused.
+- A lower `contacted` count than last time (a date window, or a missing page) is refused. So is a lower `connection_requests_sent` or `calls`.
 - Attaching a snapshot to an experiment needs every planned arm, so a first pull that lacks an arm can't be used.
 
-Other counters can legitimately go down between pulls: late bounces lower `delivered`, and a reply that gets relabelled changes `positive_replies`. The importer reports those drops as warnings and still stores the snapshot.
+Other counters can legitimately go down between pulls: late bounces lower `delivered`, and a reply that gets relabelled changes `positive_replies`. The importer reports those drops as warnings and still stores the snapshot. After a mapping change (a new `version`), every drop from an older pull is only a warning, because the new mapping may count differently: check that the pull has every page.
 
 ## What this does and doesn't prove
 
