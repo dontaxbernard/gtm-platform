@@ -23,7 +23,7 @@ logs/loop.log       scheduled-run log (company codes only)
 
 | Repository | Owner | Holds | Never holds |
 |---|---|---|---|
-| `gtm-platform` | operator | Plugin (skills, hooks), `cli/gtm`, Python package `gtm/`, scripts, templates, schemas | Any company's data |
+| `gtm-platform` | operator | Plugin (skills, one agent, hooks), `cli/gtm`, Python package `gtm/`, scripts, templates, schemas | Any company's data |
 | home (`gtm-review`) | operator | Registry of companies (names, domains, `client_ref`, sharing opt-in, status), offboarding receipts | Company workspaces or the brain (both git-ignored) |
 | shared brain | operator | Anonymized lessons, patterns, anti-patterns, playbooks, taxonomy, banned tactics, frameworks, review log, `VERSION`, `CHANGELOG.md` | Company names (blocked by the registry denylist), prospect data, keys |
 | company workspace | the company | `client.json`, segment and context files, pre-registered decisions, snapshots, winners, client playbooks, Friday digests, the sending adapter | Other companies' names, prospect data, keys, the brain itself (git-ignored copy, D17) |

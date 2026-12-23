@@ -26,11 +26,20 @@ All commands run from the company workspace root. Write each command in full, st
    ```bash
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py plan --slug question-subjects --daily-sends 200 --planned-per-arm 600 --hypothesis "Question subjects lift positive replies for VP Engineering buyers with an active audit trigger." \
      --arm A:control:"Statement subject" --arm B:treatment:"Question subject" \
-     --pattern-key subject_line.question --pattern-key angle.trigger_event \
+     --pattern-key subject_line.question \
      --segment vertical=fintech --segment persona="VP Engineering" \
      --lesson les-20261010-trigger-event-angle-q7d1 --rationale "Audit season; prior lesson suggests trigger angles work."
    ```
    Slugs and ids never contain company names. Show the operator the new file path and the pre-registration.
+
+6. Offer the skeptic's read (below) while the plan can still be changed for free.
+
+### The skeptic's read (optional; before lock, and again before acting on a result)
+`gtm:test-skeptic` is an agent that only looks for reasons the test would mislead: mismatched lists, two changes at once, uneven sending. It is set to a different model from yours. Offer it in one sentence at those two moments and start it only when the operator says yes.
+1. Ask the operator what the files can't show, and accept "I don't know": where each arm's contacts came from and how they were split; whether both arms share mailboxes, start time, volume and follow-ups; whether the sending tool shifts traffic to a leading arm; who labels replies; if the copy states facts about each company, whether they were matched by domain or only by name, with two or three examples and their sources; and, after launch, what changed mid-test.
+2. Start it with the Agent tool. It is set to Sonnet. If you are a Sonnet model yourself, pass `model: opus`; otherwise pass no model. Give it only the decision file's path, every arm's full copy (all steps, word for word) and the operator's answers in their words. Never give it contact details or your own opinion of the test.
+3. Show its one-page verdict (blockers with evidence, and what it doesn't know) unedited. Its first line names its model: if that is the same model as yours, or unknown, say this was not an independent second look. If it counts facts as unknown, say the test is not cleared on those points, even with no blockers, and offer to run it again once they are answered. If it could not run, say the test was not checked; never write the read yourself instead.
+4. The operator decides. A problem found before lock: plan the test again. While it runs: abandon and replan, or carry on and record the doubt in the decision's notes. After conclusion: record it in the notes and raise it before promoting. Never change a computed result, and never quote the skeptic as evidence that an arm won or lost.
 
 ### 2. Lock (at launch)
 Lock when the campaign actually starts sending. Locking freezes the design with `prereg_hash`; any later edit to the pre-registration fails validation. Lock refuses an experiment that could reach the same contacts as one already running (segments overlap and they don't name two different audiences, on any channel). Tell the operator which one clashes; they narrow the segment, split by `--audience`, or conclude or abandon the other first. An experiment planned without `--segment` covers the company's whole segment, so it clashes with every other one unless both name an audience. Two audience names are your promise that those lists share no contacts; the tool can't see the lists, so it takes your word. Lock also refuses a campaign whose `--daily-sends` would push all running campaigns together over the company's daily cap; it names the campaigns using the room. Lower the plan's daily sends (plan it again), or conclude or abandon a running one first. Lock also refuses while a running experiment states no daily sends, because the cap can't count it. Never raise the cap yourself to get a launch through: the operator sets it per company in `client.json` (see the platform's `docs/CALIBRATION.md`). Concluded and abandoned experiments never block, so the same accounts can be tested again later. There is no cool-off: replies to the last test can keep arriving after it is concluded, so leave a gap before reusing the same audience if that matters. History here is kept per experiment, segment and audience; which individual accounts were in which test lives in the sending tool and the CRM.
@@ -59,6 +68,7 @@ The script refuses before `min_days` have passed and before every arm reaches `m
 Report the computed result exactly as written in the file: outcome, confidence, `p_beat_control`, relative lift with its 95% interval, guardrails, validation level. A guardrail listed in `guardrails_not_measured` (its rate is empty) was not measured: say "not measured", never 0% or "passed". `guardrails_ok` covers only the measured guardrails, and a win with a guardrail not measured on the winning arm is capped at low confidence, so it is never offered for promotion. Explain it in plain words, including what an `inconclusive` or `insufficient` result means. Never round up a result or call an inconclusive test a win.
 
 ### 5. After conclusion
+Before promoting a winner or logging an anti-pattern, offer the skeptic's read (above).
 - **`outcome: win` with confidence medium or higher, guardrails ok and no `guardrail_watch` on the winning arm** → offer to promote a winner. Interview the operator for `why_it_won` (see the guide in reference.md): a mechanism of at least 80 characters naming the buyer-side cause, a falsifier, and a boundary.
   ```bash
   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/new_entry.py promote-winner <id> --mechanism "..." --falsifier "..." --boundary "..." --title "..."
