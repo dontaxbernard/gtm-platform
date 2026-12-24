@@ -8,7 +8,7 @@ email-validator>=2.4
 pytest>=8.3
 pytest-cov>=6.0
 ruff>=0.17.7
-mypy>=1.13
+mypy>=2.5.0
 types-pyyaml
 hypothesis>=6.175.0
 # Test-only answer key for gtm/experiments/stats.py. The newest SciPy needs Python 3.12; uv picks the newest that still
