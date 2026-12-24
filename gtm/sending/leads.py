@@ -17,7 +17,8 @@ import json
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -25,7 +26,7 @@ from typing import Any
 
 import dns.exception
 import dns.resolver
-from email_validator import EmailNotValidError, EmailUndeliverableError, validate_email
+from email_validator import EmailNotValidError, EmailUndeliverableError, ValidatedEmail, validate_email
 from email_validator.deliverability import validate_email_deliverability
 
 VALID, RISKY, INVALID = "valid", "risky", "invalid"
@@ -68,7 +69,11 @@ NOTICE = "gtm leads check: looking up domains through your DNS provider, which c
 FIX_QUOTES = 'look for a lone or misplaced " (quote mark), fix the quoting, and run the check again'
 LINE_BREAK = re.compile(r"\r\n|\r|\n")
 PROGRESS_EVERY = 200  # domains between progress lines on stderr
-MAX_SILENT = 5  # unanswered domains in a row before the check stops
+MAX_SILENT = 5  # unanswered domains in a row before the check asks whether DNS still works at all
+GIVE_UP = 50  # unanswered domains in a row before the check stops, whatever DNS says about itself
+# shortcut: a fixed number, gentle enough for a home router; revisit if a DNS provider ever slows a run down.
+AT_ONCE = 20  # domains looked up at the same time
+LONG = 40  # rows to look at before the report says its counts again at the end, where the screen stops
 SUSPECT_SHARE = 0.3  # more dead-domain rows than this gets a warning
 # Addresses go bad as people change jobs. Older than OLD_DAYS needs a fresh verification before upload; older than
 # STALE_DAYS the check exits 1. The age is the list's verification date (--verified-on) or a date in its file name.
@@ -107,36 +112,62 @@ class LeadsError(ValueError):
     pass
 
 
-def make_lookup(resolver: Any) -> Lookup:
-    """Wrap email-validator's deliverability check. Each domain is looked up once per run."""
-    seen: dict[str, str] = {}
-    silent = [0]  # unanswered lookups in a row
+class Domains:
+    """What DNS says about each domain, asked once per run. `ahead` asks about many at a time, so a list with
+    thousands of companies takes minutes, not hours."""
 
-    def lookup(domain: str, domain_i18n: str) -> str:
-        if domain not in seen:
-            try:
-                info = validate_email_deliverability(domain, domain_i18n, dns_resolver=resolver)
-            except EmailUndeliverableError as exc:
-                # The library also raises this when its own lookup code fails; only a DNS answer means "no mail".
-                cause = exc.__cause__
-                no_answer = cause is None or isinstance(cause, dns.resolver.NXDOMAIN | dns.resolver.NoAnswer)
-                seen[domain] = "no_mail" if no_answer else "unknown"
-            else:
-                if "unknown-deliverability" in info:
-                    seen[domain] = "unknown"
-                else:
-                    seen[domain] = "no_mx" if info.get("mx_fallback_type") else "ok"
-            if len(seen) % PROGRESS_EVERY == 0:
-                print(f"gtm leads check: {len(seen):,} domains checked so far", file=sys.stderr)
-            silent[0] = silent[0] + 1 if seen[domain] == "unknown" else 0
-            if silent[0] >= MAX_SILENT:
-                raise LeadsError(
-                    f"{MAX_SILENT} domains in a row got no answer, so DNS seems to have stopped working; "
-                    "your list may be fine. Try again later, or run with --offline to check the format only"
-                )
-        return seen[domain]
+    def __init__(self, resolver: Any) -> None:
+        self.resolver = resolver
+        self.seen: dict[str, str] = {}
+        self.silent = 0  # unanswered lookups in a row, in the list's order
 
-    return lookup
+    def __call__(self, domain: str, domain_i18n: str) -> str:
+        if domain not in self.seen:
+            self._note(domain, self._ask(domain, domain_i18n))
+        return self.seen[domain]
+
+    def ahead(self, domains: Mapping[str, str]) -> None:
+        """Look up these domains (ASCII form to the form as written) before the rows are read."""
+        todo = [d for d in domains if d not in self.seen]
+        pool = ThreadPoolExecutor(AT_ONCE)
+        try:
+            # A batch at a time: a network that stops answering is noticed within one batch, not after the whole list.
+            for n in range(0, len(todo), PROGRESS_EVERY):
+                some = todo[n:n + PROGRESS_EVERY]
+                for domain, said in zip(some, pool.map(self._ask, some, [domains[d] for d in some]), strict=True):
+                    self._note(domain, said)
+        finally:
+            pool.shutdown(cancel_futures=True)  # stopped early, the rest of the batch is not asked
+
+    def _ask(self, domain: str, domain_i18n: str) -> str:
+        """email-validator's deliverability check, as "ok", "no_mx", "unknown" or "no_mail"."""
+        try:
+            info = validate_email_deliverability(domain, domain_i18n, dns_resolver=self.resolver)
+        except EmailUndeliverableError as exc:
+            # The library also raises this when its own lookup code fails; only a DNS answer means "no mail".
+            cause = exc.__cause__
+            no_answer = cause is None or isinstance(cause, dns.resolver.NXDOMAIN | dns.resolver.NoAnswer)
+            return "no_mail" if no_answer else "unknown"
+        if "unknown-deliverability" in info:
+            return "unknown"
+        return "no_mx" if info.get("mx_fallback_type") else "ok"
+
+    def _note(self, domain: str, said: str) -> None:
+        self.seen[domain] = said
+        if len(self.seen) % PROGRESS_EVERY == 0:
+            print(f"gtm leads check: {len(self.seen):,} domains checked so far", file=sys.stderr)
+        self.silent = self.silent + 1 if said == "unknown" else 0
+        # An old list holds runs of dead companies whose name servers never answer. So after a few in a row ask for the
+        # root servers again: only when those don't answer either, or the run goes on and on, has DNS stopped.
+        if (self.silent == MAX_SILENT and not answers(self.resolver)) or self.silent == GIVE_UP:
+            raise LeadsError(
+                f"{self.silent} domains in a row got no answer: DNS has stopped working, or they are all dead "
+                "companies. Try again later, or run with --offline to check the format only"
+            )
+
+
+def make_lookup(resolver: Any) -> Domains:
+    return Domains(resolver)
 
 
 def default_resolver() -> dns.resolver.Resolver:
@@ -150,16 +181,22 @@ def default_resolver() -> dns.resolver.Resolver:
     return resolver
 
 
-def check_resolver(resolver: Any) -> None:
-    """Ask for the root servers first. A network that answers "no such domain" to everything would
-    otherwise mark every address invalid."""
+def answers(resolver: Any) -> bool:
+    """Whether DNS works at all: every working resolver knows the root servers."""
     try:
         resolver.resolve(".", "NS")
-    except dns.exception.DNSException as exc:
+    except dns.exception.DNSException:
+        return False
+    return True
+
+
+def check_resolver(resolver: Any) -> None:
+    """Refuse a network that answers "no such domain" to everything: it would mark every address invalid."""
+    if not answers(resolver):
         raise LeadsError(
             "DNS isn't answering properly on this network, so domains can't be checked. Your list may be fine: "
             "this is a network problem. Run with --offline to check the format only"
-        ) from exc
+        )
 
 
 def is_role(local_part: str) -> bool:
@@ -173,7 +210,10 @@ class Suppression:
     loaded: tuple[str, ...] = ()  # one line per file: what was read from which column, for the operator to check
 
     def blocks(self, person: str, domain: str) -> bool:
-        return person in self.addresses or any(domain == d or domain.endswith("." + d) for d in self.domains)
+        # The domain and each one above it are looked up, since going through 10,000 blocked companies for each of
+        # 40,000 rows takes minutes.
+        parts = domain.split(".")
+        return person in self.addresses or any(".".join(parts[n:]) in self.domains for n in range(len(parts)))
 
 
 def person_key(email: Any) -> str:
@@ -236,6 +276,16 @@ def load_suppression(paths: Iterable[Path], expected: Sequence[int] = ()) -> Sup
     return Suppression(frozenset(addresses), frozenset(domains), tuple(loaded))
 
 
+def parse(cell: str) -> ValidatedEmail | str:
+    """The address in a cell, or why there is none."""
+    if not (value := cell.strip()):
+        return BLANK
+    try:
+        return validate_email(value, check_deliverability=False)
+    except EmailNotValidError:
+        return BAD_FORMAT
+
+
 def classify(
     values: Iterable[tuple[int, str]], lookup: Lookup | None, suppress: Suppression | None = None
 ) -> Iterator[Row]:
@@ -243,15 +293,13 @@ def classify(
     suppress = suppress or Suppression()
     first_row: dict[str, int] = {}
     per_domain: dict[str, list[int]] = {}
-    for row, raw in values:
-        value = raw.strip()
-        if not value:
-            yield Row(row, INVALID, BLANK)
-            continue
-        try:
-            email = validate_email(value, check_deliverability=False)
-        except EmailNotValidError:
-            yield Row(row, INVALID, BAD_FORMAT)
+    cells = [(row, parse(raw)) for row, raw in values]
+    if isinstance(lookup, Domains):
+        lookup.ahead({e.ascii_domain: e.domain for _, e in cells
+                      if not isinstance(e, str) and not suppress.blocks(person_key(e), e.ascii_domain.lower())})
+    for row, email in cells:
+        if isinstance(email, str):
+            yield Row(row, INVALID, email)
             continue
         key = email.normalized.lower()
         company = email.ascii_domain.lower()
@@ -424,12 +472,16 @@ def render(report: Report) -> str:
         f'Checked {report.rows_checked:,} rows in column "{report.column}" ({checks}).',
         *(f"  {label:<10} {n:,}" for label, n in ((passed, c[VALID]), ("Risky:", c[RISKY]), ("Invalid:", c[INVALID]))),
     ]
+    summary = out[:]
     if report.rows:
         out.append("Rows to look at (spreadsheet row numbers; the header is row 1):")
         out += [f"  row {r.row:<6} {r.status:<8} {r.reason}" for r in report.rows]
     reasons = Counter(short(r.reason) for r in report.rows)
     if reasons:
-        out.insert(4, "By reason: " + ", ".join(f"{n:,} {reason}" for reason, n in sorted(reasons.items())))
+        summary.append("By reason: " + ", ".join(f"{n:,} {reason}" for reason, n in sorted(reasons.items())))
+        out[:4] = summary
+    if len(report.rows) > LONG:  # the counts above have scrolled away
+        out += ["", *summary]
     bad_format = reasons[BAD_FORMAT]
     if bad_format * 2 > report.rows_checked:
         out.append(f'Most rows are not addresses. Is "{report.column}" the right column? Name it with --column.')

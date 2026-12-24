@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed (lead check on very long lists, 24 Dec 2026)
+- `gtm leads check` looks up 20 domains at a time instead of one. A list of 40,000 leads names more than 10,000 companies, which one at a time could take hours when many are dead.
+- Five domains in a row that don't answer no longer stop the check while DNS itself still works: an old list holds runs of dead companies. It stops when the root servers don't answer either, or after 50 in a row.
+- The counts are printed again at the end of a report with more than 40 rows to look at, which had scrolled them off the screen.
+
+### Added (lead check on very long lists, 24 Dec 2026)
+- `tests/test_stress_big_lead_list.py`: three made-up lists of 40,000 leads, with the right answer known for every row, and seven planted mistakes it must notice. Rule C13 in `docs/ENTERPRISE_RULES.md` makes that size the standard for stress tests that read a lead list.
+
 ### Changed (package updates, 24 Dec 2026)
 - Five package updates in one change: autoevals 0.6.2, hypothesis 6.177.1, mypy 2.5.0, PyYAML 6.0.5 and ruff 0.17.8. PyYAML is the only one a customer's install uses; the others run in tests and CI. The test and docs that name the exact autoevals version changed with it.
 
