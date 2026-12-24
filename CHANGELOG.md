@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed (package updates, 24 Dec 2026)
+- Five package updates in one change: autoevals 0.6.2, hypothesis 6.177.1, mypy 2.5.0, PyYAML 6.0.5 and ruff 0.17.8. PyYAML is the only one a customer's install uses; the others run in tests and CI. The test and docs that name the exact autoevals version changed with it.
+
 ### Added (sales playbook, 23 Dec 2026)
 - `gtm sales-playbook <company-id>`: one page for a new sales leader or rep, made from that company's own finished tests: a do and don't list, then what worked, what didn't, what went over a safety limit, what isn't settled, hints and open questions, each with its numbers, who it applies to, how sure the engine is, and why the team thinks it happened. Only medium or high confidence results are advice. Advice counts every test of the same messages on the same channel and contacts, whatever its result: a retest that failed, a version that lost to a better one, was found unsafe or was retired is never recommended, and every version over a safety limit is in the don't list. A clear win whose spam complaints were never measured says what to check before using it. A new company gets a short page that says nothing is proven yet. The shared brain's lessons, which come from other companies, are never shown. It refuses a workspace that fails the file checks of `gtm validate`, that holds a different company from the one asked for, or whose tests name another company in any form the page would show.
 - `tests/test_stress_sales_playbook.py` reads the finished page back and checks it against separately written rules on made-up companies. It can run as a long hunt, and a test plants 17 faults in the playbook to prove it notices them.
