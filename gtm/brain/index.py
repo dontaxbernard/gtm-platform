@@ -135,6 +135,8 @@ def _decision_entry(
 
 def build_client_index(root: Path) -> dict[str, Any]:
     client = read_json(root / "client.json")
+    if not isinstance(client, dict):
+        raise ValueError(f"client.json must hold the company's details by name, not a {type(client).__name__}")
     files = _files(root, CLIENT_DIRS)
     snaps = provenance.load_snapshots(root)
     entries: dict[str, list[Any]] = {

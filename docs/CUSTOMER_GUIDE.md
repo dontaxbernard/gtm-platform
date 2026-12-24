@@ -55,7 +55,7 @@ Without a connection you can still run tests: type in each campaign's counts. Th
 3. Ask Claude to pull the numbers. Don't judge a test before its end date: the engine won't call it early.
 4. Run `gtm loop` for the weekly status page, or `gtm schedule` once to have it run by itself each Friday.
 5. Run `gtm report <company-id> --out ~/Desktop/tests.html` for a page you can share with your team.
-6. When a sales leader or rep joins, run `gtm sales-playbook <company-id> --out ~/Desktop/playbook.html`: a short guide to what your own tests showed, what didn't work and how sure each result is. Early on it will be short, because it leaves out anything not proven.
+6. When a sales leader or rep joins, run `gtm sales-playbook <company-id> --out ~/Desktop/playbook.html`: a short guide to what your own tests showed, what didn't work and how sure each result is. Early on it will be short, and anything not proven is marked as a hint, not advice. It's a snapshot, so run it again after new tests finish.
 
 You stay responsible for the email law where your recipients are, including your postal address, a working unsubscribe and honoring opt-outs.
 

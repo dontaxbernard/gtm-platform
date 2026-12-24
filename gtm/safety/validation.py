@@ -420,10 +420,14 @@ def validate_client(ctx: _Ctx) -> None:
     root = ctx.root
     client = _load_json(ctx, root / "client.json")
     own_terms: list[str] = []
+    if client is not None and not isinstance(client, dict):
+        ctx.add(root / "client.json", "schema", "must hold the company's details by name (a JSON object)")
     if isinstance(client, dict):
         ctx.add_all(root / "client.json", "schema", schema_validate("client", client))
-        for name, conn in (client.get("connectors") or {}).items():
-            ref = str((conn or {}).get("secret_ref", ""))
+        listed = client.get("connectors")  # the schema check above names one of the wrong kind
+        connectors = {n: c for n, c in listed.items() if isinstance(c, dict)} if isinstance(listed, dict) else {}
+        for name, conn in connectors.items():
+            ref = str(conn.get("secret_ref", ""))
             if not anonymize.is_valid_secret_ref(ref):
                 ctx.add(
                     root / "client.json",
@@ -431,7 +435,7 @@ def validate_client(ctx: _Ctx) -> None:
                     f"connectors.{name}.secret_ref must be op://, vault:, env: or keychain:",
                 )
         own_terms = anonymize.denylist_from_clients([client])
-        conn = (client.get("connectors") or {}).get("sending") or {}
+        conn = connectors.get("sending", {})
         stray = sorted(set(map(str, conn.get("metrics_tools") or [])) - set(map(str, conn.get("read_tools") or [])))
         if stray:
             ctx.add(root / "client.json", "schema", f"connectors.sending.metrics_tools not in read_tools: {stray}")

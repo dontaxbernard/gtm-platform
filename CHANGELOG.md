@@ -5,11 +5,12 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added (sales playbook, 23 Dec 2026)
-- `gtm sales-playbook <company-id>`: one page for a new sales leader or rep, made from that company's own finished tests: a do and don't list, then what worked, what didn't, what went over a safety limit, mixed results, hints and open questions, each with its numbers, how sure the engine is, and why the team thinks it happened. Only medium or high confidence results are advice; two tests of the same idea that disagree are shown as mixed, never as advice; a new company gets a short page that says nothing is proven yet. The shared brain's lessons, which come from other companies, are never used, and a workspace that fails `gtm validate` gets no page.
-- `tests/test_stress_sales_playbook.py` checks the page against separately written rules on made-up companies, and can run as a long hunt.
+- `gtm sales-playbook <company-id>`: one page for a new sales leader or rep, made from that company's own finished tests: a do and don't list, then what worked, what didn't, what went over a safety limit, what isn't settled, hints and open questions, each with its numbers, who it applies to, how sure the engine is, and why the team thinks it happened. Only medium or high confidence results are advice. Advice looks across tests on the same channel and contacts: a version that another test found unsafe, or that lost to a better one, is never recommended, and every version over a safety limit is in the don't list. A new company gets a short page that says nothing is proven yet. The shared brain's lessons, which come from other companies, are never shown. It refuses a workspace that fails the file checks of `gtm validate`, or that holds a different company from the one asked for.
+- `tests/test_stress_sales_playbook.py` reads the finished page back and checks it against separately written rules on made-up companies. It can run as a long hunt, and a test plants 11 faults in the playbook to prove it notices them.
 
 ### Fixed (sales playbook, 23 Dec 2026)
 - `gtm validate` refuses a concluded test whose `ended` date is not the day it was concluded. Before, an old result could be made to look new by editing the date.
+- `gtm validate` names a `client.json` or `config/gtm.json` that holds the wrong kind of value. Before, it stopped with a traceback, or passed a `client.json` that held a list.
 - `gtm report` names the file when a test's versions or outcome are recorded as the wrong kind of value. Before, it stopped with a traceback.
 
 ### Changed (branch rules check, 23 Dec 2026)

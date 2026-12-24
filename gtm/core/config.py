@@ -86,4 +86,7 @@ def load_config(root: Path | None = None) -> dict[str, Any]:
     path = config_path(root)
     if path is None:
         return copy.deepcopy(DEFAULT_CONFIG)
-    return _merge(DEFAULT_CONFIG, read_json(path))
+    found = read_json(path)
+    if not isinstance(found, dict):
+        raise ValueError(f"{path} must hold settings by name, not a {type(found).__name__}")
+    return _merge(DEFAULT_CONFIG, found)

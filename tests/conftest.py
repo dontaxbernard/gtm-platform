@@ -187,13 +187,14 @@ def run_experiment(repo: entries.ClientRepo) -> RunExperiment:
         lessons: tuple[str, ...] = (),
         b_extra: dict[str, int] | None = None,
         start: datetime = T0,
+        arms: list[dict[str, Any]] = ARMS_AB,
     ) -> tuple[str, dict[str, Any]]:
         path = entries.plan(
             repo,
             daily_sends=10, planned_per_arm=1000,
             slug=slug,
             hypothesis="Question subjects lift positive replies for technical buyers with an audit trigger.",
-            arms=ARMS_AB,
+            arms=arms,
             pattern_keys=list(pattern_keys),
             lessons_applied=list(lessons),
             now=start,

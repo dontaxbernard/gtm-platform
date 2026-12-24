@@ -51,8 +51,9 @@ def _digest_verdict(inp: Mapping[str, Any]) -> dict[str, Any]:
 
 def _playbook_lessons(inp: Mapping[str, Any]) -> list[dict[str, Any]]:
     """What the sales playbook tells a new hire about each finished test: its section, advice and evidence."""
-    found, _ = sales_playbook.lessons(inp["entries"], date.fromisoformat(inp["today"]), inp["review_days"])
-    return [{"section": x.kind, "advice": x.advice, "sure": x.sure, "facts": dict(x.facts)} for x in found]
+    found, _ = sales_playbook.lessons(inp["entries"], date.fromisoformat(inp["today"]), DEFAULT_CONFIG)
+    return [{"section": x.kind, "advice": x.advice, "sure": x.sure, "avoid": x.avoid, "scope": x.scope,
+             "facts": dict(x.facts)} for x in found]  # fmt: skip
 
 
 # The engine functions a case may run. A new kind of output adds one line here and a case file.

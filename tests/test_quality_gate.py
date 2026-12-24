@@ -50,9 +50,11 @@ def test_this_repository_passes_the_gate() -> None:
 def test_approved_answers_say_what_their_case_is_about() -> None:
     """A wrong answer blessed by mistake is caught: each case's approved outcome is pinned here too."""
     answers = {p.stem: json.loads(p.read_text())["expected"] for p in (ROOT / "quality" / "cases").glob("*.json")}
-    playbook = answers.pop("sales-playbook-lessons")  # a proven win is advice; an old, weak one is only a hint
-    assert [(x["section"], x["sure"].split(" ")[0]) for x in playbook] == [("worked", "Strong"), ("hint", "Weak")]
-    assert "Old result" in playbook[1]["facts"] and "Chance it's right" not in playbook[1]["facts"]
+    playbook = answers.pop("sales-playbook-lessons")  # a proven win is advice, an old, weak one only a hint
+    assert [(x["section"], x["sure"].split(" ")[0]) for x in playbook] == [("worked", "Strong"), ("hurt", "Clearly"),
+                                                                           ("hint", "Weak")]  # fmt: skip
+    assert "bounces 7.7% (limit 3.0%)" in playbook[1]["avoid"] and not playbook[0]["avoid"]
+    assert "Old result" in playbook[2]["facts"] and "Chance it's right" not in playbook[2]["facts"]
     outcomes = {k: v.get("outcome") or (v["verdict"], v["reason"]) for k, v in answers.items()}
     assert outcomes == {
         "stats-clear-winner": "win",

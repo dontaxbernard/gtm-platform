@@ -38,7 +38,7 @@ The guard is not in this package: it lives in `hooks/`, where Claude Code loads 
 | `offboarding/offboard.py` | `remove_client` (one `client_ref` out of every shared entry and playbook, with demotions) and `offboard_company` (the whole `gtm offboard` flow and its receipt). CLIs: `scripts/offboard_evidence.py`, `scripts/offboard_company.py`. |
 | `setup/registry.py` | The operator's company registry: `load`, `get`, `add` (reactivation keeps old names), `update`, `ids`. |
 | `setup/bootstrap.py` | Create the shared brain, personal review workspace and company workspaces from `templates/`; `register`; `install_shared_copy` (`gtm sync`). CLI: `scripts/bootstrap.py`. |
-| `digest/sales_playbook.py` | `lessons` sorts each finished test into worked, failed, hurt, mixed, hint or unclear; `to_html` writes the page; `playbook` refuses a workspace that fails `validate_repo`. CLI: `scripts/sales_playbook.py`. |
+| `digest/sales_playbook.py` | `lessons` compares every finished test and sorts each into worked, failed, hurt, ask, hint or unclear, with a warning for every version over a safety limit; `to_html` writes the page; `playbook` refuses a workspace that fails `validate_repo` or holds another company. CLI: `scripts/sales_playbook.py`. |
 | `brain/release.py` | Shared-brain releases: bump `VERSION`, `CHANGELOG.md` entry, index rebuild, commit and tag. |
 | `core/schema.py` + `core/schemas/` | JSON Schemas (draft 2020-12) for every file type. |
 
