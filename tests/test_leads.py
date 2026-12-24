@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -88,14 +89,54 @@ def test_a_lookup_error_is_unchecked_not_invalid() -> None:
     assert leads.make_lookup(Broken())("good.example", "good.example") == "unknown"
 
 
+def _silent(n: int) -> dict[tuple[str, str], Any]:
+    return {(f"d{i}.example", "MX"): dns.exception.Timeout for i in range(n)}
+
+
 def test_dns_that_stops_answering_stops_the_check() -> None:
-    lookup = leads.make_lookup(FakeResolver({**GOOD, **{(f"d{i}.example", "MX"): dns.exception.Timeout for i in range(9)}}))
+    resolver = FakeResolver({**GOOD, **_silent(9)})
+    lookup = leads.make_lookup(resolver)
     assert lookup("good.example", "good.example") == "ok"
+    resolver.table[(".", "NS")] = dns.exception.Timeout  # the network goes away
     for i in range(leads.MAX_SILENT - 1):
         assert lookup(f"d{i}.example", f"d{i}.example") == "unknown"
     assert lookup("good.example", "good.example") == "ok"  # cached: doesn't reset or count
-    with pytest.raises(leads.LeadsError, match="in a row got no answer"):
+    with pytest.raises(leads.LeadsError, match=f"^{leads.MAX_SILENT} domains in a row got no answer"):
         lookup("d8.example", "d8.example")
+
+
+def test_a_run_of_dead_companies_does_not_stop_the_check_while_dns_works(tmp_path: Path) -> None:
+    n = leads.GIVE_UP - 1
+    path = write_csv(tmp_path / "l.csv", [["Email"], *([f"p@d{i}.example"] for i in range(n)), ["ana@good.example"]])
+    report = leads.check(path, lookup=leads.make_lookup(FakeResolver({**GOOD, **_silent(n)})))
+    assert report.counts == {"valid": 1, "risky": n, "invalid": 0}
+    assert {r.reason for r in report.rows} == {leads.UNCHECKED}
+
+
+def test_dns_that_answers_only_for_itself_stops_the_check_without_asking_for_the_whole_list(tmp_path: Path) -> None:
+    n = 10 * leads.PROGRESS_EVERY
+    resolver = FakeResolver(_silent(n))
+    path = write_csv(tmp_path / "l.csv", [["Email"], *([f"p@d{i}.example"] for i in range(n))])
+    with pytest.raises(leads.LeadsError, match=f"^{leads.GIVE_UP} domains in a row got no answer"):
+        leads.check(path, lookup=leads.make_lookup(resolver))
+    assert len({name for name, _ in resolver.calls if name != "."}) <= leads.PROGRESS_EVERY
+
+
+def test_domains_are_asked_about_many_at_a_time_and_only_the_ones_that_may_be(tmp_path: Path) -> None:
+    together = threading.Barrier(leads.AT_ONCE, timeout=10)  # passes only when this many lookups are open at once
+
+    class Slow(FakeResolver):
+        def resolve(self, name: str, rdtype: str) -> Any:
+            together.wait()
+            return super().resolve(name, rdtype)
+
+    resolver = Slow({(f"d{i}.example", "MX"): [mx("m.example")] for i in range(leads.AT_ONCE)})
+    cells = [[f"p{i}@d{i}.example"] for i in range(leads.AT_ONCE)]
+    path = write_csv(tmp_path / "l.csv", [["Email"], *cells, *cells, ["jo@no.example"], ["nope"], [" "]])
+    no = leads.Suppression(domains=frozenset({"no.example"}))
+    report = leads.check(path, lookup=leads.make_lookup(resolver), suppress=no)
+    assert report.counts == {"valid": leads.AT_ONCE, "risky": leads.AT_ONCE, "invalid": 2}
+    assert sorted(resolver.calls) == sorted((f"d{i}.example", "MX") for i in range(leads.AT_ONCE))
 
 
 def test_long_runs_show_progress(capsys: pytest.CaptureFixture[str]) -> None:
@@ -366,6 +407,16 @@ def test_report_and_render(tmp_path: Path) -> None:
     assert "@" not in text
     clean = leads.render(leads.check(write_csv(tmp_path / "c.csv", [["Email"], ["ana@good.example"]])))
     assert "Rows to look at" not in clean and "--offline" in clean
+
+
+def test_a_long_report_says_its_counts_again_at_the_end(tmp_path: Path) -> None:
+    def text(bad: int) -> str:
+        return leads.render(leads.check(write_csv(tmp_path / "l.csv", [["Email"], ["a@good.example"], *([["x"]] * bad)])))
+
+    short, long = text(leads.LONG), text(leads.LONG + 1)
+    for line in ("Checked ", "  Invalid: ", "By reason: "):
+        assert short.count(line) == 1 and long.count(line) == 2
+    assert long.rindex("By reason: ") > long.rindex(f"row {leads.LONG + 2}")
 
 
 def test_every_domain_dead_means_the_network_not_the_list(tmp_path: Path) -> None:
