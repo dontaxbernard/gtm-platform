@@ -278,8 +278,8 @@ def test_the_gate_imports_only_offline_scorers() -> None:
 
 
 def test_autoevals_is_pinned_to_an_exact_version() -> None:
-    assert "autoevals==0.6.0" in (ROOT / "requirements.in").read_text().splitlines()
-    assert "autoevals==0.6.0 \\" in (ROOT / "requirements.txt").read_text()
+    assert "autoevals==0.6.2" in (ROOT / "requirements.in").read_text().splitlines()
+    assert "autoevals==0.6.2 \\" in (ROOT / "requirements.txt").read_text()
 
 
 def test_ci_runs_the_gate() -> None:

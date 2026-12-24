@@ -24,7 +24,7 @@ Words used on this page:
 | Shared brain | The operator's own collection of anonymized lessons learned across companies. |
 | Arm | One version in an A/B test (for example, email A or email B). |
 | Approved answer | The output the gate expects from an engine case. Changing it on purpose is called "blessing" it. |
-| autoevals | An open-source scoring library (MIT licence, version 0.6.0) the gate uses. Only its offline scorers are used. |
+| autoevals | An open-source scoring library (MIT licence, version 0.6.2) the gate uses. Only its offline scorers are used. |
 
 ## Q. The quality gate
 
