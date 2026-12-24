@@ -43,8 +43,9 @@ SECTIONS = (
      "Too many bounces, spam complaints or requests to stop. That can damage every later message, so it counts as a "
      "loss whatever the replies were."),
     ("ask", "Not settled: don't act on these alone",
-     "One test gave a clear answer, but something else stands in its way. Each one says what."),
-    ("hint", "Hints: test again before relying on these", "These leaned one way, but the evidence is weak."),
+     "A test favored one version, but something else stands in its way. Each one says what."),
+    ("hint", "Hints: test again before relying on these",
+     "These leaned one way, but the evidence isn't strong enough to act on."),
     ("unclear", "No clear answer",
      "The test ended without telling the versions apart. That doesn't prove they are equally good."),
 )  # fmt: skip
@@ -74,24 +75,25 @@ class _Test:
     said: Mapping[str, str]  # arm id -> its description, to find the same message in another test; "" if none
     keep: str  # the arm that did better
     other: str
-    control: str
+    counts: Mapping[str, tuple[int, int]]  # arm id -> (replies, or whatever the metric counts; out of how many)
     over: Mapping[str, Sequence[str]]  # arm id -> safety limits it clearly went over
-    unproven: Mapping[str, Sequence[str]]  # arm id -> safety limits on watch or never measured
+    unproven: Mapping[str, str]  # arm id -> what isn't known about its safety; "" if all is measured and fine
     hurt: bool
-    proven: bool
+    clear: bool  # medium or high confidence on replies, whatever is known about safety
+    retired: bool
 
     @property
     def named(self) -> bool:
         return bool(self.said[self.keep] and self.said[self.other]) and self.said[self.keep] != self.said[self.other]
 
 
-def _read(entry: Mapping[str, Any], row: Mapping[str, str], retired: bool) -> _Test:
-    results = entry["results"]
+def _read(entry: Mapping[str, Any], row: Mapping[str, str], retired: bool, bars: Mapping[str, Any]) -> _Test:
+    results, prereg = entry["results"], entry["prereg"]
     where = str(entry.get("path"))
     outcome, confidence = results.get("outcome"), results.get("confidence")
     if outcome not in stats.OUTCOMES or confidence not in SURE:
         raise ReportError(f"{where}: a finished test needs an outcome and a confidence")
-    arms = {str(a["id"]): a for a in entry["prereg"]["arms"]}
+    arms = {str(a["id"]): a for a in prereg["arms"]}
     control = next((i for i, a in arms.items() if a["role"] == "control"), "")
     judged = str((results.get("lift") or {}).get("arm"))
     if not control or judged not in arms or judged == control or set(arms) != set(results["per_arm"]):
@@ -101,16 +103,42 @@ def _read(entry: Mapping[str, Any], row: Mapping[str, str], retired: bool) -> _T
         i: f'"{" ".join(str(a["description"]).split())}" (version {i})' if said[i] else f"version {i} of {row['id']}"
         for i, a in arms.items()
     }
-    per_arm = results["per_arm"]
+    per_arm, metric = results["per_arm"], stats.METRICS[prereg["primary_metric"]]
+    counts = {i: (int(per_arm[i][metric.numerator]), int(per_arm[i][metric.denominator])) for i in arms}
     over = {i: per_arm[i]["guardrail_breaches"] for i in arms if per_arm[i].get("guardrail_breaches")}
-    unproven = {i: [*(per_arm[i].get("guardrail_watch") or []), *(per_arm[i].get("guardrails_not_measured") or [])]
-                for i in arms}  # fmt: skip
+    unproven = {}
+    for i in arms:
+        watch, missing = (", ".join(LIMITS[x] for x in per_arm[i].get(k) or [])
+                          for k in ("guardrail_watch", "guardrails_not_measured"))  # fmt: skip
+        unproven[i] = " and ".join(([f"{watch} looked high"] if watch else []) + (
+            [f"{missing} weren't measured"] if missing else []))  # fmt: skip
     keep, other = (control, judged) if outcome == "loss" else (judged, control)
     # A loss sends people back to the original, so an original over a limit leaves nothing to recommend.
     hurt = keep in over or all(i in over for i in arms if i != control) or (outcome == "inconclusive" and other in over)
-    proven = (not hurt and outcome != "inconclusive" and stats.confidence_at_least(str(confidence), "medium")
-              and not retired and not (outcome == "win" and unproven[keep]))  # fmt: skip
-    return _Test(entry, row, names, said, keep, other, control, over, unproven, hurt, proven)
+    # The engine calls a win weak when its safety isn't known. What it says about replies still counts here: it can't
+    # be advice, but it can contradict advice.
+    checked = entry.get("provenance") == "api" or bool(entry.get("verified_by"))
+    capped = outcome == "win" and bool(unproven[keep]) and confidence == "low" and checked
+    clear = outcome != "inconclusive" and not hurt and (
+        stats.confidence_at_least(str(confidence), "medium")
+        or (capped and _beats(counts[keep], counts[other], len(arms) - 1, bars)))  # fmt: skip
+    return _Test(entry, row, names, said, keep, other, counts, over, unproven, hurt, clear, retired)
+
+
+def _chance(a: tuple[int, int], b: tuple[int, int]) -> float:
+    """The chance that `a` truly has the higher rate, as the engine computes and rounds it."""
+    return round(stats.p_beat_exact(*b, *a), stats.ROUND)
+
+
+def _beats(
+    a: tuple[int, int], b: tuple[int, int], treatments: int, bars: Mapping[str, Any], tier: str = "medium"
+) -> bool:
+    """`a` clearly beats `b`: the engine's bar for `tier`, enough contacts on both sides and enough replies for `a`."""
+    return (
+        min(a[1], b[1]) >= bars[tier]["min_delivered_per_arm"]
+        and a[0] >= bars["min_positive_events_per_arm"]
+        and _chance(a, b) >= stats.adjusted_bar(float(bars[tier]["p_beat"]), treatments) - 1e-9
+    )
 
 
 def _related(a: _Test, b: _Test) -> bool:
@@ -120,33 +148,66 @@ def _related(a: _Test, b: _Test) -> bool:
     )
 
 
-def _unsafe(test: _Test, others: Sequence[_Test]) -> list[str]:
-    """The related tests in which the message this test favors went over a safety limit."""
-    text = test.said[test.keep]
-    return [o.row["id"] for o in others if text and _related(test, o) and any(o.said[i] == text for i in o.over)]
+def _unsafe(text: str, near: Sequence[_Test]) -> list[str]:
+    """The tests in which this message went over a safety limit."""
+    return [t.row["id"] for t in near if text and any(t.said[i] == text for i in t.over)]
 
 
-def _beaten(test: _Test, sound: Sequence[_Test]) -> list[_Test]:
-    """The proven related tests in which the message this test favors lost.
+def _count(test: _Test, text: str) -> tuple[int, int]:
+    """This message's counts in one test (0, 0 if it wasn't in it)."""
+    found = [test.counts[i] for i in test.counts if test.said[i] == text]
+    return sum(c[0] for c in found), sum(c[1] for c in found)
 
-    shortcut: the same message is found by its description, word for word (case and spacing aside); link tests by id
+
+@dataclass(frozen=True)
+class _Pair:
+    """Everything the tests say about two messages, `a` and `b`: every version of every test, whatever its result."""
+
+    a: tuple[int, int]
+    b: tuple[int, int]
+    treatments: int
+    tests: tuple[str, ...]
+    b_won: tuple[str, ...]  # the single tests in which `b` clearly beat `a`
+
+
+def _pair(a: str, b: str, test: _Test, near: Sequence[_Test], bars: Mapping[str, Any]) -> _Pair:
+    """shortcut: the same message is found by its description, word for word (case and spacing aside); link tests by id
     if companies turn out to reword a version between tests."""
-    text = test.said[test.keep]
-    return [o for o in sound if text and o.named and o.said[o.other] == text and _related(test, o)]
+    both = [t for t in near if _count(t, a)[1] and _count(t, b)[1]]
+    # Counts of two different metrics can't be added up, but a clear loss on any metric counts against a message.
+    metric = test.entry["prereg"]["primary_metric"]
+    same = [t for t in both if t.entry["prereg"]["primary_metric"] == metric]
+    sums = [(sum(_count(t, x)[0] for t in same), sum(_count(t, x)[1] for t in same)) for x in (a, b)]
+    won = tuple(t.row["id"] for t in both if _beats(_count(t, b), _count(t, a), len(t.names) - 1, bars))
+    treatments = max((len(t.names) - 1 for t in same), default=1)
+    return _Pair(sums[0], sums[1], treatments, tuple(t.row["id"] for t in same), won)
 
 
-def _other_way(test: _Test, others: Sequence[_Test]) -> list[str]:
-    """Related tests of the same idea (pattern keys, as the Friday review groups them) that point the other way: one
-    a win and the other a loss, unless both favor, or both turn down, the same message."""
+def _rivals(test: _Test, near: Sequence[_Test], bars: Mapping[str, Any]) -> list[str]:
+    """The tests in which a third message, itself within the safety limits, clearly beats the one this test favors."""
+    keep = test.said[test.keep]
+    ids: list[str] = []
+    others = {t.said[i] for t in near if keep in t.said.values() for i in t.said} - {"", keep, test.said[test.other]}
+    for rival in sorted(others):
+        pair = _pair(keep, rival, test, near, bars)
+        if not _unsafe(rival, near):
+            ids += pair.b_won or (pair.tests if _beats(pair.b, pair.a, pair.treatments, bars) else ())
+    return sorted(set(ids))
+
+
+def _other_way(test: _Test, near: Sequence[_Test]) -> tuple[list[str], list[str]]:
+    """Tests of the same idea (pattern keys, as the Friday review groups them) that got the opposite result, and those
+    that went over a safety limit, unless both favor, or both turn down, the same message."""
     keys = set(test.entry["prereg"].get("pattern_keys") or [])
     way = test.entry["results"]["outcome"]
-    return [
-        o.row["id"] for o in others
-        if (o.proven or o.hurt) and {way, o.entry["results"]["outcome"]} == {"win", "loss"}
-        and keys and keys == set(o.entry["prereg"].get("pattern_keys") or []) and _related(test, o)
-        and not (test.said[test.keep] and test.said[test.keep] == o.said[o.keep])
-        and not (test.said[test.other] and test.said[test.other] == o.said[o.other])
+    found = [
+        t for t in near
+        if (t.clear or t.hurt) and {way, t.entry["results"]["outcome"]} == {"win", "loss"}
+        and keys and keys == set(t.entry["prereg"].get("pattern_keys") or [])
+        and not (test.said[test.keep] and test.said[test.keep] == t.said[t.keep])
+        and not (test.said[test.other] and test.said[test.other] == t.said[t.other])
     ]  # fmt: skip
+    return [t.row["id"] for t in found if not t.hurt], [t.row["id"] for t in found if t.hurt]
 
 
 def _segment(segment: Mapping[str, Any]) -> str:
@@ -169,63 +230,82 @@ def _stop(test: _Test, limits: Mapping[str, Any]) -> str:
 
 
 def _lesson(
-    t: _Test, others: Sequence[_Test], sound: Sequence[_Test], notes: Mapping[str, Mapping[str, Any]],
-    limits: Mapping[str, Any], stale_before: date, simulated: bool,
+    t: _Test, done: Sequence[_Test], notes: Mapping[str, Mapping[str, Any]], bars: Mapping[str, Any],
+    stale_before: date, simulated: bool,
 ) -> Lesson:  # fmt: skip
     results, row = t.entry["results"], t.row
     outcome, confidence = results["outcome"], str(results["confidence"])
     keep, other = t.names[t.keep], t.names[t.other]
     win, anti = notes.get("winner", {}), notes.get("anti_pattern", {})
-    avoid = _stop(t, limits)
-    beaten = _beaten(t, sound)
-    reversal = [o.row["id"] for o in beaten if o.said[o.keep] == t.said[t.other]]
-    blocks = []
-    if unsafe := _unsafe(t, others):
+    near = [o for o in done if _related(t, o)]
+    pair = _pair(t.said[t.keep], t.said[t.other], t, near, bars)
+    avoid = _stop(t, bars)
+    p = results["p_beat_control"] if outcome == "win" else round(1 - results["p_beat_control"], stats.ROUND)
+    blocks, doubt = [], []  # what stops this from being advice; what stops the original from being a place to stay
+    if unsafe := _unsafe(t.said[t.keep], near):
         blocks.append(f"{keep} went over a safety limit in {', '.join(unsafe)}")
-    if t.proven:
+    if t.clear:
+        if t.retired:
+            blocks.append("the company stopped using this result")
+        if t.unproven[t.keep]:
+            doubt.append(f"its {t.unproven[t.keep]}: check them in the sending tool before using it")
+        if stopped := [o.row["id"] for o in near if o.retired and o is not t and o.said[o.keep] == t.said[t.keep]]:
+            doubt.append(f"the company stopped using it after {', '.join(stopped)}")
         if not t.named:
             blocks.append("nobody wrote down what sets the versions apart: ask who ran it")
-        if reversal:
-            blocks.append(f"{', '.join(reversal)} found the reverse")
-        elif beaten and outcome == "win":
-            blocks.append(f"a better version beat {keep} in {', '.join(o.row['id'] for o in beaten)}")
-        if clash := _other_way(t, others):
-            blocks.append(f"a test of the same idea went the other way: {', '.join(clash)}")
-    doubt = [f"it lost to a better version in {', '.join(o.row['id'] for o in beaten)}"] if beaten else []
-    if t.unproven[t.keep]:
-        doubt.append(f"its safety isn't proven ({', '.join(LIMITS[u] for u in t.unproven[t.keep])})")
+        else:
+            others = ", ".join(i for i in pair.tests if i != row["id"])
+            p = min(p, _chance(pair.a, pair.b))
+            if pair.b_won:
+                blocks.append(f"{', '.join(pair.b_won)} found the reverse")
+            elif not _beats(pair.a, pair.b, pair.treatments, bars):
+                blocks.append(f"counting every test of these two ({others or 'only this one'}), it isn't clear")
+            elif not _beats(pair.a, pair.b, pair.treatments, bars, "high"):
+                confidence = "medium"
+            if rivals := _rivals(t, near, bars):
+                doubt.append(f"a better version beat it in {', '.join(rivals)}")
+        reverse, stops = _other_way(t, near)
+        if reverse:
+            blocks.append(f"a test of the same idea went the other way: {', '.join(reverse)}")
+        if stops:
+            blocks.append(f"the same idea went over a safety limit in {', '.join(stops)}")
+    if outcome == "win":  # the version that won is the advice, so any doubt about it stops the advice
+        blocks += doubt
     if t.hurt:
         kind, advice = "hurt", avoid
     elif outcome == "inconclusive":
         kind, advice = "unclear", f"No answer yet between {other} and {keep}."
     elif blocks:
         kind, advice = "ask", f"{keep} did better than {other} here, but {'; and '.join(blocks)}."
-    elif not t.proven:
-        kind, advice = "hint", f"{keep} looked better than {other}. Not proven."
+    elif not t.clear:
+        by_hand = t.entry.get("provenance") != "api" and not t.entry.get("verified_by")
+        kind = "hint"
+        advice = f"{keep} looked better than {other}. Not proven" + (
+            ": the numbers were typed in by hand and nobody has checked them." if by_hand else ".")  # fmt: skip
     elif outcome == "win":
         kind, advice = "worked", f"Use {keep}, not {other}."
     else:
         kind, advice = "failed", f"Don't use {other}{'' if doubt else f'; stay with {keep}'}."
     why = win.get("why_it_won") or {}
     old = parse_date(str(row["ended"])) < stale_before
-    p = results.get("p_beat_control")
     # Next to weak evidence, "99% chance" would read as proof: the engine called it weak for another reason.
-    chance = "" if p is None or kind not in ("worked", "failed") else (
-        f"{report._pct(p if outcome == 'win' else 1 - p)} chance {keep} truly does better on this measure")  # fmt: skip
+    chance = f"{report._pct(p)} chance {keep} truly does better on this measure" if kind in ("worked", "failed") else ""
+    also = [i for i in pair.tests if i != row["id"]] if t.named else []
     within = [t.names[i] for i in t.names if i not in t.over and not t.unproven[i]]
     source = "Simulated: not a real result" if simulated else row["data"]
     facts = (
         ("Over a safety limit", avoid if kind != "hurt" else ""),
         ("Within the safety limits in this test", ", ".join(within) if t.over else ""),
-        ("Don't lean on the original either", " and ".join(doubt) if kind == "failed" else ""),
-        ("Retired", "the company stopped using this result" if win.get("status") == "retired" else ""),
+        ("Don't lean on the original either", "; and ".join(doubt) if kind == "failed" else ""),
+        ("Retired", "the company stopped using this result" if t.retired else ""),
+        ("Other tests of these two", f"{', '.join(also)}. Their numbers are counted in the advice" if also else ""),
         ("Why we think it worked", str(why.get("mechanism") or "")
          or ("Not written down yet. Ask who ran it." if kind == "worked" else "")),
         ("Where it applies", str(why.get("boundary") or "")),
         ("Stop using it if", str(why.get("falsifier") or "")),
         ("What went wrong", str(anti.get("failure_mode") or "")),
         ("Suspected cause", str(anti.get("suspected_cause") or "")),
-        ("Do this instead", str(anti.get("do_instead") or "")),
+        ("What the team wrote to do instead", str(anti.get("do_instead") or "")),
         ("Chance it's right", chance),
         ("More than two versions", f"This compares only {t.names[t.keep]} and {t.names[t.other]}. It doesn't rank the "
          "others: see the numbers" if len(t.names) > 2 else ""),
@@ -237,10 +317,10 @@ def _lesson(
     )
     # The engine's confidence is about which version gets more replies, which isn't what these sections say.
     sure = {"hurt": "Clearly over a safety limit", "unclear": "No answer", "ask": "Not settled"}
-    level = "low" if kind == "hint" and confidence != "insufficient" else confidence
     who = _segment(t.entry["prereg"].get("segment") or {}) or "no particular audience recorded"
     scope = f"{str(t.entry.get('channel')).capitalize()}, {who}"
-    return Lesson(kind, advice, avoid, row, sure.get(kind, SURE[level]), scope, tuple(f for f in facts if f[1]), old)
+    known = tuple(f for f in facts if f[1])
+    return Lesson(kind, advice, avoid, row, sure.get(kind, SURE[confidence]), scope, known, old)
 
 
 def lessons(entries: Sequence[Mapping[str, Any]], today: date, config: Mapping[str, Any], simulated: bool = False
@@ -251,7 +331,7 @@ def lessons(entries: Sequence[Mapping[str, Any]], today: date, config: Mapping[s
         if e.get("kind") in ("winner", "anti_pattern"):
             notes.setdefault(str(e.get("decision_ref")), {})[str(e["kind"])] = e
     decisions = [(e, report.row(e, simulated=simulated)) for e in entries if e.get("kind") == "decision"]
-    done, rest = [], []
+    done, rest, bars = [], [], config["thresholds"]
     stale_before = date.fromordinal(max(1, today.toordinal() - int(config["lesson_review_days"])))
     where: Any = None
     try:
@@ -259,16 +339,15 @@ def lessons(entries: Sequence[Mapping[str, Any]], today: date, config: Mapping[s
             where = e.get("path")
             if r["status"] == "concluded" and e.get("results"):
                 retired = notes.get(r["id"], {}).get("winner", {}).get("status") == "retired"
-                done.append(_read(e, r, retired))
+                done.append(_read(e, r, retired, bars))
             else:
-                rest.append(r)
+                arms = (e.get("prereg") or {}).get("arms") or []
+                rest.append({**r, "versions": "; ".join(str(a["description"]) for a in arms if a.get("description"))})
         done.sort(key=lambda t: (t.row["ended"], t.row["id"]), reverse=True)
-        # A result that favors a version found unsafe settles nothing, so it can't overrule another test.
-        sound = [t for t in done if t.proven and not _unsafe(t, done)]
-        found, limits = [], config["thresholds"]
+        found = []
         for t in done:
             where = t.entry.get("path")
-            found.append(_lesson(t, done, sound, notes.get(t.row["id"], {}), limits, stale_before, simulated))
+            found.append(_lesson(t, done, notes.get(t.row["id"], {}), bars, stale_before, simulated))
     except (AttributeError, KeyError, TypeError, ValueError) as exc:  # a value missing or of the wrong kind
         if isinstance(exc, ReportError):
             raise
@@ -328,14 +407,17 @@ def to_html(
     for kind, title, meaning in SECTIONS:
         if cards := "".join(_card(x) for x in found if x.kind == kind):
             body += f"<h2>{esc(title)}</h2>\n<p>{esc(meaning)}</p>\n{cards}"
-    for status, title in (("running", "Being tested now: no answer yet, so don't change these"),
+    for status, title in (("running",
+                           "Being tested now: no answer yet. Ask who runs the test before contacting anyone in it"),
                           ("planned", "Planned next: ideas, not results"),
                           ("concluded", "Decided without a test: a choice, not a finding"),
-                          ("abandoned", "Stopped early: nothing learned")):  # fmt: skip
+                          ("abandoned", "Stopped early: no result. Ask why before reusing any of it")):  # fmt: skip
         if rows := [r for r in rest if r["status"] == status]:
             ask = "We're testing whether this is true: " if status == "running" else ""
-            why = [ask + esc(r["hypothesis"] or r["id"]) + (f" ({esc(r['outcome'])})" if status == "abandoned" else "")
-                   for r in rows]  # fmt: skip
+            why = [ask + esc(r["hypothesis"] or r["id"]) for r in rows]
+            if status == "abandoned":
+                why = [f"{w} ({esc(r['outcome'])}). Versions: {esc(r['versions'] or 'not written down')}"
+                       for w, r in zip(why, rows, strict=True)]  # fmt: skip
             body += f"<h2>{esc(title)}</h2>\n{_items(why)}\n"
     banner = "<p><strong>SIMULATED DATA: these are not real results.</strong></p>\n" if simulated else ""
     return f"""<!DOCTYPE html>
@@ -359,9 +441,18 @@ idea it tested may have come from an anonymized lesson learned elsewhere.</p>
 "good" evidence is sure enough to act on; "weak" evidence isn't. Advice holds only for the channel and contacts it
 names. If something here doesn't match what you see, ask the person who gave you this page. More replies are an early
 signal, not meetings or revenue. Why a version worked is the team's best explanation, which the test itself doesn't
-prove. A version is recognized in another test only when it was described in the same words.</p>
+prove. Tests of the same message are counted together only when it was described in the same words each time.</p>
 </body></html>
 """
+
+
+def _words(value: Any) -> str:
+    """Every piece of text in a record, one per line, spacing evened out."""
+    if isinstance(value, Mapping):
+        return "\n".join(_words(v) for v in value.values())
+    if isinstance(value, list):
+        return "\n".join(_words(v) for v in value)
+    return " ".join(str(value).split())
 
 
 def playbook(workspace: Path, registry: Path, today: date, simulated: bool = False, company: str | None = None
@@ -377,6 +468,7 @@ def playbook(workspace: Path, registry: Path, today: date, simulated: bool = Fal
             f"up here, restore it from its git history: git -C {registry.parent} restore {registry.name}. "
             "If not, run gtm setup"
         ) from exc
+    restore = f"git -C {registry.parent} restore {registry.name}"
     if problems := schema_validate("registry", companies):
         raise ReportError(f"{registry} can't be used to check for other companies' names: {problems[0]}")
     try:
@@ -386,9 +478,11 @@ def playbook(workspace: Path, registry: Path, today: date, simulated: bool = Fal
         found_id = client.get("id")
         if company is not None and found_id != company:
             raise ReportError(f"{workspace} holds the company {found_id!r}, not {company!r}, so no playbook was made")
-        if found_id not in [c["id"] for c in companies["clients"]]:
+        own = [c for c in companies["clients"] if c["id"] == found_id]
+        if not own:
             raise ReportError(f"{found_id!r} is not in the list of companies ({registry}), so that list can't be "
-                              "trusted to name every other company; restore the list or run gtm onboard")  # fmt: skip
+                              f"trusted to name every other company. Restore it from its git history: {restore}"
+                              )  # fmt: skip
         names = {*anonymize.denylist_from_registry(companies), *anonymize.denylist_from_env()}
         if issues := validate_repo(workspace, sorted(names)):
             raise ReportError(
@@ -398,7 +492,14 @@ def playbook(workspace: Path, registry: Path, today: date, simulated: bool = Fal
         config = load_config(workspace)
         if problems := schema_validate("config", config):
             raise ReportError(f"{config_path(workspace)} has a setting that can't be used: {problems[0]}")
-        found, rest = lessons(list(export_rows(workspace)), today, config, simulated)
+        entries = [e for e in export_rows(workspace) if e["kind"] in ("decision", "winner", "anti_pattern")]
+        # Again on the text as the page will show it: a file can hold a name in a form the check above misses
+        # (O''Reilly for O'Reilly), or claim another company's name as its own.
+        ours = {n.lower() for n in anonymize.denylist_from_clients(own)}
+        for text in [{"path": "client.json", "name": client["display_name"]}, *entries]:
+            if anonymize.find_identifiers(_words(text), [n for n in names if n.lower() not in ours]):
+                raise ReportError(f"{text['path']} holds another company's name, so no playbook was made")
+        found, rest = lessons(entries, today, config, simulated)
         name = str(client["display_name"])
     except ReportError:
         raise

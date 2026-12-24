@@ -14,11 +14,13 @@ purpose and checks that this file notices. CI does a small number. For a long hu
 from __future__ import annotations
 
 import copy
+import dataclasses
 import functools
 import html
 import random
 import re
 import sys
+import types
 from collections import Counter
 from datetime import date, timedelta
 from typing import Any
@@ -119,58 +121,100 @@ def break_one(rng: random.Random, rows: list[dict[str, Any]]) -> None:
         return
 
 
+@functools.cache
+def odds(a: tuple[int, int], b: tuple[int, int]) -> float:
+    """The chance that the first version's true rate is the higher one."""
+    return round(stats.p_beat_exact(b[0], b[1], a[0], a[1]), 4)
+
+
 def said(row: dict[str, Any], arm: str) -> str:
     return " ".join(next(a.get("description", "") for a in row["prereg"]["arms"] if a["id"] == arm).split()).casefold()
 
 
-def expected(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
-    """Test id -> (section, start of its advice), worked out from the rules on the page, not from the code."""
+def expected(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
+    """Test id -> (section, start of its advice, strength), worked out from the raw counts and the rules on the page."""
     done = [r for r in rows if r["kind"] == "decision" and r["status"] == "concluded"]
     retired = {r["decision_ref"] for r in rows if r["kind"] == "winner" and r["status"] == "retired"}
+    need = CONFIG["thresholds"]
 
-    def near(x: dict[str, Any], y: dict[str, Any]) -> bool:
-        return bool(x["channel"] == y["channel"] and segments_overlap(x["prereg"]["segment"], y["prereg"]["segment"]))
+    def near(x: dict[str, Any]) -> list[dict[str, Any]]:
+        return [y for y in done if x["channel"] == y["channel"]
+                and segments_overlap(x["prereg"]["segment"], y["prereg"]["segment"])]
 
-    better, worse, arms, breached, blocked, strong = {}, {}, {}, {}, {}, {}
+    def tally(d: dict[str, Any], text: str) -> tuple[int, int]:
+        m = stats.METRICS[d["prereg"]["primary_metric"]]
+        mine = [v for a, v in d["results"]["per_arm"].items() if said(d, a) == text]
+        return sum(v[m.numerator] for v in mine), sum(v[m.denominator] for v in mine)
+
+    def clearly(a: tuple[int, int], b: tuple[int, int], extra: int, tier: str = "medium") -> bool:
+        return (a[1] >= need[tier]["min_delivered_per_arm"] <= b[1] and a[0] >= need["min_positive_events_per_arm"]
+                and odds(a, b) + 1e-9 >= 1 - (1 - need[tier]["p_beat"]) / extra)
+
+    def verdict(d: dict[str, Any], a: str, b: str) -> tuple[bool, bool, bool]:
+        """Over every test near `d` that held both messages: (a clearly wins, strongly wins, b clearly wins)."""
+        both = [(tally(o, a), tally(o, b), len(o["prereg"]["arms"]) - 1) for o in near(d) if tally(o, a)[1] and tally(o, b)[1]]
+        if not both:
+            return False, False, False
+        x, y = [tuple(map(sum, zip(*(t[i] for t in both), strict=True))) for i in (0, 1)]
+        extra = max(t[2] for t in both)
+        lost = any(clearly(t[1], t[0], t[2]) for t in both)
+        return clearly(x, y, extra) and not lost, clearly(x, y, extra, "high"), clearly(y, x, extra) or lost
+
+    pick, drop, stopped, clear = {}, {}, {}, {}
     for d in done:
         i, res = d["id"], d["results"]
-        arms[i] = res["per_arm"]
-        control = next(a["id"] for a in d["prereg"]["arms"] if a["role"] == "control")
-        pair = [res["lift"]["arm"], control]
-        better[i], worse[i] = reversed(pair) if res["outcome"] == "loss" else pair
-        breached[i] = {a for a, x in arms[i].items() if x["guardrail_breaches"]}
-        blocked[i] = breached[i] >= set(arms[i]) - {control} or (control in breached[i] and res["outcome"] != "win")
-        strong[i] = (not blocked[i] and res["outcome"] != "inconclusive" and res["confidence"] in ("medium", "high")
-                     and i not in retired)
-    unsafe = {d["id"]: [o["id"] for o in done if near(d, o) and said(d, better[d["id"]])
-                        and said(d, better[d["id"]]) in {said(o, a) for a in breached[o["id"]]}] for d in done}
+        base = next(a["id"] for a in d["prereg"]["arms"] if a["role"] == "control")
+        pair = [res["lift"]["arm"], base]
+        pick[i], drop[i] = reversed(pair) if res["outcome"] == "loss" else pair
+        bad = {a for a, v in res["per_arm"].items() if v["guardrail_breaches"]}
+        stopped[i] = bad >= set(res["per_arm"]) - {base} or (base in bad and res["outcome"] != "win")
+        v = res["per_arm"][pick[i]]
+        m = stats.METRICS[d["prereg"]["primary_metric"]]
+        ran = [(res["per_arm"][a][m.numerator], res["per_arm"][a][m.denominator]) for a in (pick[i], drop[i])]
+        held_back = (res["outcome"] == "win" and shaky(v) and res["confidence"] == "low"
+                     and (d["provenance"] == "api" or d.get("verified_by")))
+        clear[i] = not stopped[i] and res["outcome"] != "inconclusive" and (
+            res["confidence"] in ("medium", "high") or bool(held_back and clearly(*ran, len(res["per_arm"]) - 1)))
+
+    def risky(d: dict[str, Any], text: str) -> bool:
+        return bool(text) and any(said(o, a) == text for o in near(d) for a, v in o["results"]["per_arm"].items()
+                                  if v["guardrail_breaches"])
+
     out = {}
     for d in done:
         i, res = d["id"], d["results"]
-        win = res["outcome"] == "win"
-        top, low = said(d, better[i]), said(d, worse[i])
-        lost_to = [o for o in done if near(d, o) and strong[o["id"]] and not unsafe[o["id"]] and top
-                   and said(o, worse[o["id"]]) == top and said(o, better[o["id"]]) not in ("", top)]
-        reverse = any(said(o, better[o["id"]]) == low for o in lost_to)
-        split = [o for o in done if near(d, o) and d["prereg"]["pattern_keys"]
-                 and set(o["prereg"]["pattern_keys"]) == set(d["prereg"]["pattern_keys"])
-                 and {o["results"]["outcome"], res["outcome"]} == {"win", "loss"} and (strong[o["id"]] or blocked[o["id"]])
-                 and (not top or said(o, better[o["id"]]) != top) and (not low or said(o, worse[o["id"]]) != low)]
-        shaky = arms[i][better[i]].get("guardrail_watch") or arms[i][better[i]].get("guardrails_not_measured")
-        if blocked[i]:
-            out[i] = ("hurt", "Don't use ")
+        win, top, low = res["outcome"] == "win", said(d, pick[i]), said(d, drop[i])
+        words = {said(o, a) for o in near(d) for a in o["results"]["per_arm"]} - {"", top, low}
+        named = bool(top and low and top != low)
+        wins, strongly, _ = verdict(d, top, low) if named else (False, False, False)
+        beaten = named and any(verdict(d, top, w)[2] and not risky(d, w) for w in words)
+        dropped = any(said(o, pick[o["id"]]) == top and o["id"] in retired and o is not d for o in near(d))
+        idea = sorted(d["prereg"]["pattern_keys"])
+        split = idea and any(
+            sorted(o["prereg"]["pattern_keys"]) == idea and {o["results"]["outcome"], res["outcome"]} == {"win", "loss"}
+            and (clear[o["id"]] or stopped[o["id"]]) and (not top or said(o, pick[o["id"]]) != top)
+            and (not low or said(o, drop[o["id"]]) != low) for o in near(d))
+        doubt = beaten or dropped or shaky(res["per_arm"][pick[i]])
+        better = f"{label(d, pick[i])} did better than {label(d, drop[i])}"
+        if stopped[i]:
+            out[i] = ("hurt", "Don't use ", "Clearly over")
         elif res["outcome"] == "inconclusive":
-            out[i] = ("unclear", "No answer yet")
-        elif unsafe[i] or (strong[i] and (top == low or not top or not low or reverse or split or (win and lost_to))):
-            out[i] = ("ask", label(d, better[i]) + " did better than " + label(d, worse[i]))
-        elif not strong[i]:
-            out[i] = ("hint", label(d, better[i]) + " looked better than " + label(d, worse[i]))
-        elif win:
-            out[i] = ("worked", f"Use {label(d, better[i])}, not {label(d, worse[i])}.")
+            out[i] = ("unclear", "No answer yet", "No answer")
+        elif risky(d, top) or (clear[i] and (not wins or split or i in retired or (win and doubt))):
+            out[i] = ("ask", better, "Not settled")
+        elif not clear[i]:
+            out[i] = ("hint", better.replace("did better", "looked better"),
+                      "Too little" if res["confidence"] == "insufficient" else "Weak")
         else:
-            stay = "." if lost_to or shaky else f"; stay with {label(d, better[i])}."
-            out[i] = ("failed", f"Don't use {label(d, worse[i])}{stay}")
+            strength = "Strong" if strongly and res["confidence"] == "high" else "Good"
+            stay = "" if doubt else f"; stay with {label(d, pick[i])}"
+            out[i] = (("worked", f"Use {label(d, pick[i])}, not {label(d, drop[i])}.", strength) if win else
+                      ("failed", f"Don't use {label(d, drop[i])}{stay}.", strength))
     return out
+
+
+def shaky(arm: dict[str, Any]) -> bool:
+    return bool(arm.get("guardrail_watch") or arm.get("guardrails_not_measured"))
 
 
 def label(row: dict[str, Any], arm: str) -> str:
@@ -214,14 +258,10 @@ def check_page(page: str, rows: list[dict[str, Any]]) -> None:
         for i, advice, sure in re.findall(r'<article id="(.*?)"><h3>(.*?)</h3><p><strong>(.*?)\.</strong>', block, re.S):
             shown[i] = (block.split("</h2>")[0], html.unescape(advice), sure)
     assert shown.keys() == want.keys(), "a finished test is missing"
-    for i, (kind, start) in want.items():
+    for i, (kind, start, strength) in want.items():
         title, advice, sure = shown[i]
-        level = by_id[i]["results"]["confidence"]
         assert title == html.escape(TITLES[kind]), f"{kind} test in the wrong section"
         assert advice.startswith(start), f"{kind} says the wrong thing"
-        strength = {"high": "Strong", "medium": "Good"}.get(level, "Strong") if kind in ("worked", "failed") else {
-            "hurt": "Clearly over", "ask": "Not settled", "unclear": "No answer",
-            "hint": "Too little" if level == "insufficient" else "Weak"}[kind]
         assert sure.startswith(strength), "wrong strength"
     do, dont = lines(page, "<h3>Do</h3>", "<h3>Don't</h3>"), lines(page, "<h3>Don't</h3>", "<h2>")
     # Do holds what worked and nothing else; Don't holds every version over a limit first, then what failed.
@@ -234,10 +274,24 @@ def check_page(page: str, rows: list[dict[str, Any]]) -> None:
         assert all(f"Don't use {label(by_id[i], a)}" in text for a in over[i]) and "over a safety limit" in rest
         assert text.count("(limit ") == sum(len(by_id[i]["results"]["per_arm"][a]["guardrail_breaches"]) for a in over[i])
     for i, text, rest in do + dont[len(risky):]:
-        assert text == want[i][1] and ("Strong evidence" in rest) == (by_id[i]["results"]["confidence"] == "high")
+        assert text == want[i][1] and f"{want[i][2]} evidence" in rest
     for i, _, rest in do + dont:
         assert by_id[i]["channel"].capitalize() in rest and by_id[i]["ended"] in rest
         assert ("Old: check first." in rest) == (by_id[i]["ended"] < (TODAY - timedelta(days=90)).isoformat())
+    # The numbers on each card are the ones recorded, and the chance is never higher than what those numbers give.
+    for i, (kind, *_) in want.items():
+        card = html.unescape(page.split(f'<article id="{i}">', 1)[1].split("</article>", 1)[0])
+        d, m = by_id[i], stats.METRICS[by_id[i]["prereg"]["primary_metric"]]
+        for a, v in d["results"]["per_arm"].items():
+            unit = "" if m.denominator == "delivered" else f" {m.denominator.replace('_', ' ')}"
+            assert f"{a}: {v[m.numerator]:,} {m.numerator.replace('_', ' ')} of {v[m.denominator]:,}{unit}" in card, "wrong numbers"
+        if kind in ("worked", "failed"):
+            lift = d["results"]["lift"]["arm"]
+            ctrl = next(a["id"] for a in d["prereg"]["arms"] if a["role"] == "control")
+            up, down = (lift, ctrl) if kind == "worked" else (ctrl, lift)
+            own = odds(*((d["results"]["per_arm"][a][m.numerator], d["results"]["per_arm"][a][m.denominator]) for a in (up, down)))
+            told = float(re.search(r"right</dt><dd>>?([\d.]+)% chance", card).group(1))  # type: ignore[union-attr]
+            assert 85 < told <= own * 100 + 0.06, "claims more than the numbers"
     # The two lists never disagree about the same message on contacts that could be the same.
     banned = [(by_id[i], said(by_id[i], a)) for i in risky for a in over[i]]
     banned += [(by_id[i], said(by_id[i], by_id[i]["results"]["lift"]["arm"])) for i in failed]
@@ -246,10 +300,10 @@ def check_page(page: str, rows: list[dict[str, Any]]) -> None:
         assert used and not any(used == text and o["channel"] == by_id[i]["channel"]
                                 and segments_overlap(o["prereg"]["segment"], by_id[i]["prereg"]["segment"])
                                 for o, text in banned), "Do and Don't disagree"
-    settled = sum(k in ("worked", "failed") or bool(over[i]) for i, (k, _) in want.items())
+    settled = sum(k in ("worked", "failed") or bool(over[i]) for i, (k, *_) in want.items())
     assert f"{settled} gave an answer" in page or not want
     others = [r for r in rows if r["kind"] == "decision" and r["id"] not in want]
-    assert page.count("We&#x27;re testing whether") + page.count("We're testing whether") == sum(
+    assert page.count("We're testing whether") == sum(
         r["status"] == "running" for r in others), "a running test reads as fact"
 
 
@@ -293,8 +347,16 @@ FAULTS: dict[str, tuple[str, Any]] = {
     "safety warnings dropped": ("_stop", lambda real: lambda *a: ""),
     "safety rates dropped": ("_stop", lambda real: lambda *a: re.sub(r"\(limit .*?\)", "", real(*a))),
     "other tests' safety ignored": ("_unsafe", lambda real: lambda *a: []),
-    "later losses ignored": ("_beaten", lambda real: lambda *a: []),
-    "conflicts ignored": ("_other_way", lambda real: lambda *a: []),
+    "better versions ignored": ("_rivals", lambda real: lambda *a: []),
+    "conflicts ignored": ("_other_way", lambda real: lambda *a: ([], [])),
+    "retests ignored": ("_pair", lambda real: lambda a, b, test, near, bars: real(a, b, test, [test], bars)),
+    "small samples count": ("_beats", lambda real: lambda a, b, k, bars, tier="medium": sp._chance(a, b) >= bars[tier]["p_beat"]),
+    "retired messages back": ("_read", lambda real: lambda e, r, retired, bars: real(e, r, False, bars)),
+    "safety not known, not said": ("_read", lambda real: lambda *a: dataclasses.replace(
+        real(*a), unproven=dict.fromkeys(real(*a).unproven, ""))),
+    "wrong numbers": ("report", lambda real: types.SimpleNamespace(**{**vars(real), "row": lambda *a, **k: {
+        **real.row(*a, **k), "counts": "A: 1 of 2"}})),
+    "chance overstated": ("_chance", lambda real: lambda a, b: max(real(a, b), 0.9999)),
     "contacts ignored": ("_related", lambda real: lambda a, b: a.entry["channel"] == b.entry["channel"]),
     "short list cut to one": ("TOP", lambda real: 1),
     "text not escaped": ("html", lambda real: type("raw", (), {"escape": staticmethod(str)})),

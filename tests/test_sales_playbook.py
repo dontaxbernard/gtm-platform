@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 from datetime import date, timedelta
 from pathlib import Path
@@ -190,16 +191,16 @@ def test_only_the_last_of_a_chain_of_winners_is_advice() -> None:
     first, second = versions(decision("a"), "Product", "Job post"), versions(decision("b"), "Job post", "Question")
     do, dont = short(first, second)
     assert 'Use "Question"' in do and 'Use "Job post"' not in do and "Nothing proven" in dont
-    assert "a better version beat \"Job post\" (version B) in dec-b" in one(first, second).advice
+    assert "but a better version beat it in dec-b" in one(first, second).advice
     # A failed idea stays failed, but nobody is sent back to an original that has since been beaten.
     lost = versions(decision("c", *LOSS), "Job post", "Case study")
     assert one(lost).advice == 'Don\'t use "Case study" (version B); stay with "Job post" (version A).'
     assert one(lost, second).advice == 'Don\'t use "Case study" (version B).'
-    assert "lost to a better version in dec-b" in dict(one(lost, second).facts)["Don't lean on the original either"]
+    assert "a better version beat it in dec-b" in dict(one(lost, second).facts)["Don't lean on the original either"]
     # Other contacts, another channel, or a result that isn't proven beats nothing.
     for other in (
         {**second, "channel": "phone"},
-        {**second, "results": {**second["results"], "confidence": "low"}},
+        versions(decision("b", (400, 6), (400, 20)), "Job post", "Question"),
         {**second, "prereg": {**second["prereg"], "segment": {"vertical": "retail"}}},
     ):
         apart = {**first, "prereg": {**first["prereg"], "segment": {"vertical": "fintech"}}}
@@ -227,11 +228,93 @@ def test_an_original_whose_safety_is_not_proven_is_not_a_place_to_stay() -> None
     watch = decision("a", *LOSS, a_extra={"spam_complaints": 3})
     assert watch["results"]["per_arm"]["A"]["guardrail_watch"] == ["spam_complaint_rate"]
     assert one(watch).advice == f"Don't use {Q}."
-    assert dict(one(watch).facts)["Don't lean on the original either"] == "its safety isn't proven (spam complaints)"
+    assert dict(one(watch).facts)["Don't lean on the original either"] == (
+        "its spam complaints looked high: check them in the sending tool before using it")
     # A win can't be typed up past the engine's own cap for the same reason.
     typed = decision("a", b_extra={"spam_complaints": 3})
     typed["results"]["confidence"] = "high"
-    assert (one(typed).kind, one(typed).sure) == ("hint", sp.SURE["low"])
+    assert (one(typed).kind, one(typed).sure) == ("ask", "Not settled")
+
+
+def unmeasured(did: str, a: tuple[int, int], b: tuple[int, int], arms: str = "AB", **fields: Any) -> dict[str, Any]:
+    """A test whose sending tool reports no spam complaints for the versions named in `arms`."""
+    d = decision(did, a, b, **fields)
+    counts = {"A": arm_counts(*a), "B": arm_counts(*b)}
+    for arm in arms:
+        del counts[arm]["spam_complaints"]
+    manual = {"provenance": "manual"} if fields.get("provenance") == "manual" else {}
+    return {**d, "results": stats.analyze(counts, d["prereg"]["arms"], "positive_reply_rate", **manual)}
+
+
+def test_a_win_whose_complaints_were_never_measured_says_what_to_check() -> None:
+    """Some sending tools report no spam complaints: every win there is strong on replies and unknown on safety."""
+    won = unmeasured("a", (12000, 120), (12000, 400))
+    assert won["results"]["confidence"] == "low"
+    assert one(won).kind == "ask" and "Weak" not in one(won).sure
+    assert one(won).advice == (f"{Q} did better than {S} here, but its spam complaints weren't measured: check them in the "
+                               "sending tool before using it.")
+    assert "Nothing proven yet." in short(won)[0]
+    # The same for an original that a loss would send people back to.
+    lost = unmeasured("a", *LOSS, arms="A")
+    assert one(lost).advice == f"Don't use {Q}." and "weren't measured" in dict(one(lost).facts)["Don't lean on the original either"]
+    # Weak on replies as well, or numbers nobody checked: a hint, and the page says which.
+    assert one(unmeasured("a", (400, 6), (400, 20))).kind == "hint"
+    by_hand = one(unmeasured("a", (12000, 120), (12000, 400), provenance="manual"))
+    assert by_hand.kind == "hint" and "typed in by hand and nobody has checked them" in by_hand.advice
+
+
+@pytest.mark.parametrize(
+    ("retest", "kind", "said"),
+    [
+        (decision("b", (20000, 400), (20000, 380)), "ask", "counting every test of these two (dec-b), it isn't clear"),
+        (decision("b", (20000, 400), (20000, 400)), "ask", "counting every test of these two (dec-b), it isn't clear"),
+        (unmeasured("b", (12000, 400), (12000, 120)), "ask", "dec-b found the reverse"),
+        (decision("b", (12000, 400), (12000, 120), provenance="manual"), "ask", "dec-b found the reverse"),
+        # Too small to say anything: it must not undo a clear answer.
+        (decision("b", (50, 1), (50, 1)), "worked", "Use "),
+        (decision("b", (1200, 12), (1200, 30)), "worked", "Use "),
+    ],
+)
+def test_every_test_of_the_same_two_messages_counts(retest: dict[str, Any], kind: str, said: str) -> None:
+    lesson = one(decision("a"), retest)
+    assert lesson.kind == kind and said in lesson.advice
+    if kind == "worked":
+        assert dict(lesson.facts)["Other tests of these two"] == "dec-b. Their numbers are counted in the advice"
+
+
+def test_a_retest_with_another_measure_is_not_added_up_but_a_clear_loss_still_counts() -> None:
+    flat, lost = decision("b", (20000, 400), (20000, 400)), decision("b", (12000, 400), (12000, 120))
+    for other, kind in ((flat, "worked"), (lost, "ask")):
+        other["prereg"]["primary_metric"] = "reply_rate"
+        for arm in other["results"]["per_arm"].values():
+            arm["replies"] = arm["positive_replies"]
+        assert one(decision("a"), other).kind == kind
+
+
+def test_the_strength_shown_is_the_lower_of_the_test_and_all_tests_together() -> None:
+    alone, again = decision("a"), decision("b", (3000, 60), (3000, 62))
+    assert one(alone).sure == "Strong evidence" and "99.8% chance" in dict(one(alone).facts)["Chance it's right"]
+    both = one(alone, again)
+    assert (both.kind, both.sure) == ("worked", "Good evidence")
+    assert float(dict(both.facts)["Chance it's right"].split("%")[0]) < 95
+
+
+def test_a_message_that_lost_as_a_third_version_is_not_recommended() -> None:
+    won = versions(decision("a"), "Product", "Job post")
+    third = versions(decision("b", (1200, 30), (1200, 60), more={"C": arm_counts(1200, 8)}), "Case study", "Question")
+    third["prereg"]["arms"][2]["description"] = "Job post"
+    assert one(won, third).kind == "ask" and "a better version beat it in dec-b" in one(won, third).advice
+    # The version that beat it was itself over a safety limit: that is no reason to drop a safe one.
+    unsafe = versions(decision("b", (1200, 60), (1200, 8), a_extra={"spam_complaints": 30}), "Question", "Job post")
+    assert one(won, unsafe).kind == "worked"
+
+
+def test_a_retired_message_is_not_recommended_by_another_test() -> None:
+    note = {"kind": "winner", "decision_ref": "dec-a", "status": "retired"}
+    old, new = versions(decision("a"), "Job post", "Question"), versions(decision("b"), "Case study", "Question")
+    assert one(new, old, note).kind == "ask" and "stopped using it after dec-a" in one(new, old, note).advice
+    lost = versions(decision("c", *LOSS), "Question", "Long intro")
+    assert one(lost, old, note).advice == 'Don\'t use "Long intro" (version B).'
 
 
 def test_versions_nobody_described_are_not_advice() -> None:
@@ -248,6 +331,7 @@ def test_two_tests_of_one_idea_that_disagree_are_not_advice() -> None:
     assert one(won, lost).kind == one(lost, won).kind == "ask" and "went the other way: dec-b" in one(won, lost).advice
     unsafe = versions(decision("b", b_extra={"spam_complaints": 30}), "Short", "Pain, longer", **keys)
     assert one(won, unsafe).kind == "ask" and one(unsafe, won).kind == "hurt"
+    assert "the same idea went over a safety limit in dec-b" in one(won, unsafe).advice
     for other in (
         versions(decision("b", *LOSS), "Pain", "Pain, longer", **keys),  # both favor the same message
         versions(decision("b", *LOSS), "Short", "Pain, longer"),  # another idea
@@ -278,7 +362,9 @@ def test_safety_warnings_are_never_cut_from_the_short_list() -> None:
 def test_a_retired_winner_is_not_advice_and_a_missing_reason_is_said() -> None:
     won = decision()
     note = {"kind": "winner", "decision_ref": "dec-a", "status": "retired"}
-    assert one(won, note).kind == "hint" and "stopped using" in dict(one(won, note).facts)["Retired"]
+    assert one(won, note).kind == "ask" and "but the company stopped using this result" in one(won, note).advice
+    weak = decision("a", (400, 6), (400, 20))
+    assert one(weak, note).kind == "hint" and "stopped using" in dict(one(weak, note).facts)["Retired"]
     assert "Not written down yet" in dict(one(won).facts)["Why we think it worked"]
 
 
@@ -299,12 +385,14 @@ def test_age_order_and_the_short_list() -> None:
 def test_unfinished_and_untested_work_is_listed_without_results() -> None:
     plan = {"hypothesis": "Later idea", "arms": ARMS_AB}
     rows = [{**decision("r"), "status": "running"}, {**decision("p"), "status": "planned", "prereg": plan},
-            {**decision("s"), "status": "abandoned", "abandon_reason": "list too old"},
+            {**decision("s"), "status": "abandoned", "abandon_reason": "spam complaints on version B"},
             {**decision("d"), "type": "strategy", "results": None, "prereg": {}, "rationale": "Go west first"}]
     found, rest = sp.lessons(rows, TODAY, CONFIG)
     page = html.unescape(sp.to_html("X", found, rest, "2026-12-23"))
     assert found == [] and "%" not in page.split("<h1>")[1]
-    for text in ("We're testing whether this is true: ", "Planned next: ideas, not results", "Later idea", "Stopped early", "abandoned: list too old",
+    for text in ("We're testing whether this is true: ", "Planned next: ideas, not results", "Later idea", "Stopped early: no result. Ask why before reusing any of it",
+                 "abandoned: spam complaints on version B", "Versions: Statement subject; Question subject",
+                 "Ask who runs the test before contacting anyone in it",
                  "Decided without a test", "Go west first"):
         assert text in page
 
@@ -358,7 +446,7 @@ def test_the_command(repo: entries.ClientRepo, registry: Path, run_experiment: R
         ([str(tmp_path / "nowhere"), "--registry", str(registry)], "is not a company workspace"),
         ([str(repo.root), "--registry", str(tmp_path / "missing.json")], "restore it from its git history"),
         ([str(repo.root), "--registry", str(broken)], "can't read the list of companies"),
-        ([str(repo.root), "--registry", str(tmp_path / "empty.json")], "'northwind-pay' is not in the list of companies"),
+        ([str(repo.root), "--registry", str(tmp_path / "empty.json")], "restore empty.json"),
         ([str(repo.root), "--registry", str(tmp_path / "shape.json")], "can't be used to check"),
         ([*base, "--company", "ledgerly"], "holds the company 'northwind-pay', not 'ledgerly'"),
         ([*base, "--out", str(report.ENGINE_ROOT / "p.html")], "a gtm folder"),
@@ -388,6 +476,33 @@ def test_damaged_files_are_refused_plainly(repo: entries.ClientRepo, registry: P
         make(repo, registry)
 
 
+def test_another_companys_name_is_found_in_every_form_the_page_would_show(
+    repo: entries.ClientRepo, tmp_path: Path, run_experiment: RunExperiment
+) -> None:
+    listed = tmp_path / "clients.json"
+    write_json(listed, {"schema_version": 1, "clients": [company("northwind-pay", "Northwind Pay", "northwindpay.test"),
+                                                         company("oreilly", "O'Reilly Roofing", "oreilly.test")]})
+    dec_id, _ = run_experiment(*WIN)
+    entries.promote_winner(repo, dec_id, mechanism="Seen at O'Reilly Roofing last year: the same buyers answered. " * 2,
+                           falsifier="Two losses in a row", boundary="Only companies with an audit due", now=ts(9))
+    assert not validate_repo(repo.root, ["O'Reilly Roofing"])  # the file doubles the apostrophe, so its check can't see it
+    with pytest.raises(report.ReportError, match=r"winners/.* holds another company's name"):
+        make(repo, listed)
+
+
+def test_a_company_cannot_claim_another_companys_name_as_its_own(
+    repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment
+) -> None:
+    dec_id, _ = run_experiment(*WIN)
+    entries.promote_winner(repo, dec_id, mechanism="We saw this at ledgerly.test with the very same kind of buyers. " * 2,
+                           falsifier="Two losses in a row", boundary="Only companies with an audit due", now=ts(9))
+    client = json.loads((repo.root / "client.json").read_text())
+    write_json(repo.root / "client.json", {**client, "domains": [*client["domains"], "ledgerly.test"]})
+    gindex.write_index(repo.root)
+    with pytest.raises(report.ReportError, match="holds another company's name"):
+        make(repo, registry)
+
+
 def test_a_name_listed_only_in_the_environment_stops_it(repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment,
                                                         monkeypatch: pytest.MonkeyPatch) -> None:
     dec_id, _ = run_experiment(*WIN)
@@ -399,7 +514,16 @@ def test_a_name_listed_only_in_the_environment_stops_it(repo: entries.ClientRepo
         make(repo, registry)
 
 
-@pytest.mark.parametrize("text", ["[1]", '{"id": "northwind-pay", "connectors": [1]}', '{"connectors": {"sending": "x"}}'])
+@pytest.mark.parametrize("text", ["[1]", '{"id": "northwind-pay", "connectors": [1]}', '{"connectors": {"sending": "x"}}',
+                                  '{"id": "northwind-pay", "limits": "350 a day"}', '{"limits": {"daily_send_cap": "350"}}'])
 def test_validate_names_a_damaged_company_file_instead_of_crashing(repo: entries.ClientRepo, text: str) -> None:
     (repo.root / "client.json").write_text(text)
     assert any(i.path == "client.json" and i.rule == "schema" for i in validate_repo(repo.root))
+
+
+def test_validate_reports_a_decision_it_cannot_read(repo: entries.ClientRepo, run_experiment: RunExperiment) -> None:
+    dec_id, _ = run_experiment(*WIN)
+    path, d, body = repo.decision(dec_id)
+    write_frontmatter(path, {**d, "arm_map": "lost"}, body)
+    found = [str(i) for i in validate_repo(repo.root)]
+    assert any(path.name in i for i in found) and any("the check couldn't finish" in i for i in found)

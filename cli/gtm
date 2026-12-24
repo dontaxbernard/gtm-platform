@@ -1002,8 +1002,8 @@ cmd_report() {
 # gtm sales-playbook [company-id] [--out FILE] [--simulated]: what the company's own tests taught it, for a new hire
 cmd_sales_playbook() {
   local dir; local -a company=()
-  if [[ $# -ge 1 && "$1" != --* ]]; then valid_id "$1"; dir="$(client_dir "$1")"; company=(--company "$1"); shift;
-  elif [[ -f "$PWD/client.json" || "${1:-}" == "--help" ]]; then dir="$PWD";
+  if [[ $# -ge 1 && "$1" != -* ]]; then valid_id "$1"; dir="$(client_dir "$1")"; company=(--company "$1"); shift;
+  elif [[ -f "$PWD/client.json" || "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then dir="$PWD";
   else die "usage: gtm sales-playbook <company-id> [--out FILE] [--simulated] (or run it inside a company workspace)"; fi
   [[ -d "$dir" ]] || die "no workspace at $dir"
   python3 "$SCRIPTS/sales_playbook.py" "$dir" --registry "$REVIEW_DIR/registry/clients.json" \

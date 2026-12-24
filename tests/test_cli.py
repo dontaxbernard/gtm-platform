@@ -1179,8 +1179,9 @@ def test_gtm_sales_playbook(env: dict[str, str], workspace: Path, tmp_path: Path
     usage = gtm(env, "sales-playbook", cwd=tmp_path)
     assert usage.returncode != 0 and "usage: gtm sales-playbook <company-id>" in usage.stderr
     assert gtm(env, "sales-playbook", "Bad Id").returncode != 0
-    shown = gtm(env, "sales-playbook", "--help", cwd=tmp_path)
-    assert shown.returncode == 0 and "--out" in shown.stdout and "registry" not in shown.stdout
+    for flag in ("--help", "-h"):
+        shown = gtm(env, "sales-playbook", flag, cwd=tmp_path)
+        assert shown.returncode == 0 and "--out" in shown.stdout and "registry" not in shown.stdout
     shutil.copytree(workspace, workspace.parent / "gtm-client-ledgerly")  # one company's files under another's name
     wrong = gtm(env, "sales-playbook", "ledgerly")
     assert wrong.returncode == 1 and "holds the company 'northwind-pay'" in wrong.stderr and wrong.stdout == ""
