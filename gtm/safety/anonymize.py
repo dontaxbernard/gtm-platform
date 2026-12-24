@@ -147,6 +147,13 @@ def denylist_from_clients(clients: Iterable[Mapping[str, Any]]) -> list[str]:
     """Identifiers from client.json or registry entries: id, name, aliases, domains and short names."""
     terms: set[str] = set()
     for c in clients:
+        # Guessing here would drop a name from every later check without a word.
+        if not isinstance(c, Mapping):
+            raise AnonymizeError(f"a company's details must be listed by name, not as a {type(c).__name__}")
+        for key in ("aliases", "domains"):
+            if not isinstance(c.get(key) or [], list):
+                who = f"company {c.get('id') or 'with no id'}"
+                raise AnonymizeError(f"{who}: '{key}' must be a list, not a {type(c[key]).__name__}")
         for key in ("id", "display_name"):
             if c.get(key):
                 terms.add(str(c[key]))
@@ -160,6 +167,8 @@ def denylist_from_clients(clients: Iterable[Mapping[str, Any]]) -> list[str]:
 
 def denylist_from_registry(registry: Mapping[str, Any] | list[Any]) -> list[str]:
     clients = registry.get("clients", []) if isinstance(registry, Mapping) else registry
+    if not isinstance(clients, list):
+        raise AnonymizeError(f"the list of companies must be a list, not a {type(clients).__name__}")
     return denylist_from_clients(c for c in clients if isinstance(c, Mapping))
 
 

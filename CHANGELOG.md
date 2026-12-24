@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed (sales playbook, 23 Dec 2026)
 - `gtm validate` refuses a concluded test whose `ended` date is not the day it was concluded. Before, an old result could be made to look new by editing that one date. Editing both dates still passes.
-- `gtm validate` reports a file in a company workspace that holds the wrong kind of value. Before, it could stop with a traceback, or pass a `client.json` that held a list.
+- Every step of `gtm validate` reports a file that holds the wrong kind of value, and so do `scripts/build_index.py` and `scripts/scan_leaks.py` on their own. Before, they could stop with a traceback, or pass a `client.json` that held a list.
+- A company whose `domains` or `aliases` is text instead of a list is refused. Before, those names were silently left out of the check for other companies' names.
 - `gtm report` names the file when a test's versions or outcome are recorded as the wrong kind of value. Before, it stopped with a traceback.
 
 ### Changed (branch rules check, 23 Dec 2026)

@@ -141,6 +141,11 @@ def expected(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
         return [y for y in done if x["channel"] == y["channel"]
                 and segments_overlap(x["prereg"]["segment"], y["prereg"]["segment"])]
 
+    def outdone(d: dict[str, Any], top: str, rival: str) -> bool:
+        """Does a rival that is safe for the contacts it won with beat this message, in one test or in all together?"""
+        return any(any(verdict(o, top, rival, among)[3] for among in ([o], near(o))) and not risky(o, rival)
+                   for o in near(d) if o is d or (tally(o, top)[1] and tally(o, rival)[1]))
+
     def tally(d: dict[str, Any], text: str) -> tuple[int, int]:
         m = stats.METRICS[d["prereg"]["primary_metric"]]
         mine = [v for a, v in d["results"]["per_arm"].items() if said(d, a) == text]
@@ -150,15 +155,15 @@ def expected(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
         return (a[1] >= need[tier]["min_delivered_per_arm"] <= b[1] and a[0] >= need["min_positive_events_per_arm"]
                 and odds(a, b) + 1e-9 >= 1 - (1 - need[tier]["p_beat"]) / extra)
 
-    def verdict(d: dict[str, Any], a: str, b: str) -> tuple[bool, bool, bool]:
-        """Over every test near `d` that held both messages: (a clearly wins, strongly wins, b clearly wins)."""
-        both = [(tally(o, a), tally(o, b), len(o["prereg"]["arms"]) - 1) for o in near(d) if tally(o, a)[1] and tally(o, b)[1]]
+    def verdict(d: dict[str, Any], a: str, b: str, among: list[dict[str, Any]]) -> tuple[bool, bool, bool, bool]:
+        """Over the tests that held both messages: (a wins, strongly, b wins in any one test, b wins in all together)."""
+        both = [(tally(o, a), tally(o, b), len(o["prereg"]["arms"]) - 1) for o in among if tally(o, a)[1] and tally(o, b)[1]]
         if not both:
-            return False, False, False
+            return False, False, False, False
         x, y = [tuple(map(sum, zip(*(t[i] for t in both), strict=True))) for i in (0, 1)]
         extra = max(t[2] for t in both)
         lost = any(clearly(t[1], t[0], t[2]) for t in both)
-        return clearly(x, y, extra) and not lost, clearly(x, y, extra, "high"), clearly(y, x, extra) or lost
+        return clearly(x, y, extra) and not lost, clearly(x, y, extra, "high"), lost, clearly(y, x, extra)
 
     pick, drop, stopped, clear = {}, {}, {}, {}
     for d in done:
@@ -186,8 +191,10 @@ def expected(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
         win, top, low = res["outcome"] == "win", said(d, pick[i]), said(d, drop[i])
         words = {said(o, a) for o in near(d) for a in o["results"]["per_arm"]} - {"", top, low}
         named = bool(top and low and top != low)
-        wins, strongly, _ = verdict(d, top, low) if named else (False, False, False)
-        beaten = named and any(verdict(d, top, w)[2] and not risky(d, w) for w in words)
+        wins, strongly = verdict(d, top, low, near(d))[:2] if named else (False, False)
+        # Another test's own advice, with the tests near it counted in, may turn this message down.
+        wins = wins and not any(verdict(o, top, low, near(o))[3] for o in near(d) if tally(o, top)[1] and tally(o, low)[1])
+        beaten = named and any(outdone(d, top, w) for w in words)
         dropped = any(said(o, pick[o["id"]]) == top and o["id"] in retired and o is not d for o in near(d))
         idea = sorted(d["prereg"]["pattern_keys"])
         split = idea and any(
@@ -295,8 +302,11 @@ def check_page(page: str, rows: list[dict[str, Any]]) -> None:
     # The two lists never disagree about the same message on contacts that could be the same.
     banned = [(by_id[i], said(by_id[i], a)) for i in risky for a in over[i]]
     banned += [(by_id[i], said(by_id[i], by_id[i]["results"]["lift"]["arm"])) for i in failed]
-    for i, *_ in do:
-        used = said(by_id[i], by_id[i]["results"]["lift"]["arm"])
+    favored = [(i, said(by_id[i], by_id[i]["results"]["lift"]["arm"])) for i, *_ in do]
+    for i in (i for i, text, _ in dont[len(risky):] if "stay with" in text):
+        control = next(a["id"] for a in by_id[i]["prereg"]["arms"] if a["role"] == "control")
+        favored.append((i, said(by_id[i], control)))
+    for i, used in favored:
         assert used and not any(used == text and o["channel"] == by_id[i]["channel"]
                                 and segments_overlap(o["prereg"]["segment"], by_id[i]["prereg"]["segment"])
                                 for o, text in banned), "Do and Don't disagree"

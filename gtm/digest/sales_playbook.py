@@ -11,6 +11,7 @@ its files (a result changed by hand, another company's name, contact details) ge
 from __future__ import annotations
 
 import argparse
+import functools
 import html
 import sys
 from collections.abc import Mapping, Sequence
@@ -125,6 +126,7 @@ def _read(entry: Mapping[str, Any], row: Mapping[str, str], retired: bool, bars:
     return _Test(entry, row, names, said, keep, other, counts, over, unproven, hurt, clear, retired)
 
 
+@functools.lru_cache(maxsize=4096)
 def _chance(a: tuple[int, int], b: tuple[int, int]) -> float:
     """The chance that `a` truly has the higher rate, as the engine computes and rounds it."""
     return round(stats.p_beat_exact(*b, *a), stats.ROUND)
@@ -167,32 +169,44 @@ class _Pair:
     b: tuple[int, int]
     treatments: int
     tests: tuple[str, ...]
-    b_won: tuple[str, ...]  # the single tests in which `b` clearly beat `a`
 
 
 def _pair(a: str, b: str, test: _Test, near: Sequence[_Test], bars: Mapping[str, Any]) -> _Pair:
     """shortcut: the same message is found by its description, word for word (case and spacing aside); link tests by id
     if companies turn out to reword a version between tests."""
     both = [t for t in near if _count(t, a)[1] and _count(t, b)[1]]
-    # Counts of two different metrics can't be added up, but a clear loss on any metric counts against a message.
+    # Counts of two different metrics can't be added up.
     metric = test.entry["prereg"]["primary_metric"]
     same = [t for t in both if t.entry["prereg"]["primary_metric"] == metric]
     sums = [(sum(_count(t, x)[0] for t in same), sum(_count(t, x)[1] for t in same)) for x in (a, b)]
-    won = tuple(t.row["id"] for t in both if _beats(_count(t, b), _count(t, a), len(t.names) - 1, bars))
     treatments = max((len(t.names) - 1 for t in same), default=1)
-    return _Pair(sums[0], sums[1], treatments, tuple(t.row["id"] for t in same), won)
+    return _Pair(sums[0], sums[1], treatments, tuple(t.row["id"] for t in same))
 
 
-def _rivals(test: _Test, near: Sequence[_Test], bars: Mapping[str, Any]) -> list[str]:
+def _lost(keep: str, rival: str, test: _Test, done: Sequence[_Test], bars: Mapping[str, Any], safe: bool) -> set[str]:
+    """The tests, on any measure, that say `rival` clearly beats `keep`: one alone, or one with every test related to
+    it. So a page can't favor a message here that another test's own advice turns down. `safe`: skip a rival that went
+    over a limit on that test's contacts (a limit broken on other contacts doesn't undo what it won there)."""
+    ids: set[str] = set()
+    holds = [t for t in done if _related(test, t) and t is not test and _count(t, keep)[1] and _count(t, rival)[1]]
+    for t in (test, *holds):
+        near = [o for o in done if _related(t, o)]
+        pair = _pair(keep, rival, t, near, bars)
+        if safe and _unsafe(rival, near):
+            continue
+        if _beats(_count(t, rival), _count(t, keep), len(t.names) - 1, bars):
+            ids.add(t.row["id"])
+        elif _beats(pair.b, pair.a, pair.treatments, bars):
+            ids |= set(pair.tests)
+    return ids
+
+
+def _rivals(test: _Test, done: Sequence[_Test], bars: Mapping[str, Any]) -> list[str]:
     """The tests in which a third message, itself within the safety limits, clearly beats the one this test favors."""
     keep = test.said[test.keep]
-    ids: list[str] = []
-    others = {t.said[i] for t in near if keep in t.said.values() for i in t.said} - {"", keep, test.said[test.other]}
-    for rival in sorted(others):
-        pair = _pair(keep, rival, test, near, bars)
-        if not _unsafe(rival, near):
-            ids += pair.b_won or (pair.tests if _beats(pair.b, pair.a, pair.treatments, bars) else ())
-    return sorted(set(ids))
+    others = {x for t in done if _related(test, t) and keep in t.said.values() for x in t.said.values()}
+    rivals = others - {"", keep, test.said[test.other]}
+    return sorted({i for r in rivals for i in _lost(keep, r, test, done, bars, safe=True)})
 
 
 def _other_way(test: _Test, near: Sequence[_Test]) -> tuple[list[str], list[str]]:
@@ -256,13 +270,13 @@ def _lesson(
         else:
             others = ", ".join(i for i in pair.tests if i != row["id"])
             p = min(p, _chance(pair.a, pair.b))
-            if pair.b_won:
-                blocks.append(f"{', '.join(pair.b_won)} found the reverse")
+            if lost := _lost(t.said[t.keep], t.said[t.other], t, done, bars, safe=False) - {row["id"]}:
+                blocks.append(f"{', '.join(sorted(lost))} found the reverse")
             elif not _beats(pair.a, pair.b, pair.treatments, bars):
                 blocks.append(f"counting every test of these two ({others or 'only this one'}), it isn't clear")
             elif not _beats(pair.a, pair.b, pair.treatments, bars, "high"):
                 confidence = "medium"
-            if rivals := _rivals(t, near, bars):
+            if rivals := _rivals(t, done, bars):
                 doubt.append(f"a better version beat it in {', '.join(rivals)}")
         reverse, stops = _other_way(t, near)
         if reverse:
@@ -348,7 +362,7 @@ def lessons(entries: Sequence[Mapping[str, Any]], today: date, config: Mapping[s
         for t in done:
             where = t.entry.get("path")
             found.append(_lesson(t, done, notes.get(t.row["id"], {}), bars, stale_before, simulated))
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:  # a value missing or of the wrong kind
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:  # a missing or wrong value
         if isinstance(exc, ReportError):
             raise
         raise ReportError(f"{where}: can't be read as a finished test ({type(exc).__name__}: {exc})") from exc
@@ -483,7 +497,8 @@ def playbook(workspace: Path, registry: Path, today: date, simulated: bool = Fal
             raise ReportError(f"{found_id!r} is not in the list of companies ({registry}), so that list can't be "
                               f"trusted to name every other company. Restore it from its git history: {restore}"
                               )  # fmt: skip
-        names = {*anonymize.denylist_from_registry(companies), *anonymize.denylist_from_env()}
+        others = (*anonymize.denylist_from_registry(companies), *anonymize.denylist_from_env())
+        names = {" ".join(n.split()) for n in others}  # a no-break space in a listed name must not hide it
         if issues := validate_repo(workspace, sorted(names)):
             raise ReportError(
                 f"the workspace has {len(issues)} problem(s), so no playbook was made. First: {issues[0]}. "
@@ -495,7 +510,7 @@ def playbook(workspace: Path, registry: Path, today: date, simulated: bool = Fal
         entries = [e for e in export_rows(workspace) if e["kind"] in ("decision", "winner", "anti_pattern")]
         # Again on the text as the page will show it: a file can hold a name in a form the check above misses
         # (O''Reilly for O'Reilly), or claim another company's name as its own.
-        ours = {n.lower() for n in anonymize.denylist_from_clients(own)}
+        ours = {" ".join(n.lower().split()) for n in anonymize.denylist_from_clients(own)}
         for text in [{"path": "client.json", "name": client["display_name"]}, *entries]:
             if anonymize.find_identifiers(_words(text), [n for n in names if n.lower() not in ours]):
                 raise ReportError(f"{text['path']} holds another company's name, so no playbook was made")
@@ -503,7 +518,7 @@ def playbook(workspace: Path, registry: Path, today: date, simulated: bool = Fal
         name = str(client["display_name"])
     except ReportError:
         raise
-    except (AttributeError, KeyError, OSError, TypeError, ValueError, MaintenanceError) as exc:
+    except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError, MaintenanceError) as exc:
         raise ReportError(f"can't read the company's files: {type(exc).__name__}: {exc}. "
                           f"Look for the damaged file with: gtm validate {workspace}") from exc  # fmt: skip
     return name, to_html(name, found, rest, today.isoformat(), simulated), found

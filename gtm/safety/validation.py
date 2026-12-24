@@ -626,15 +626,13 @@ def validate_repo(root: Path, denylist: Iterable[str] | None = None, display_roo
                 issues.extend(validate_repo(client_dir, terms, display_root))
         return sorted(issues)
     ctx = _Ctx(root, display_root, terms)
-    if kind == "client":
+    if kind in ("client", "shared"):
         try:
-            validate_client(ctx)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:  # the schema check has named the file
+            (validate_client if kind == "client" else validate_shared)(ctx)
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:  # the schema names the file
             ctx.add(root, "schema", "a file holds a value of the wrong kind, so the check couldn't finish "
                     f"({type(exc).__name__}: {exc}). Fix the problems listed with this one, then run it again"
                     )  # fmt: skip
-    elif kind == "shared":
-        validate_shared(ctx)
     else:
         ctx.add(root, "kind", "not a client repo, shared brain, or review workspace")
     return sorted(ctx.issues)
@@ -651,13 +649,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     terms: set[str] = set()
-    if args.registry:
-        terms.update(anonymize.denylist_from_registry(read_json(args.registry)))
-    if args.denylist_file:
-        terms.update(anonymize.denylist_from_env(args.denylist_file.read_text(encoding="utf-8")))
-    if not args.no_env:
-        terms.update(anonymize.denylist_from_env())
-    issues = validate_repo(args.root, sorted(terms))
+    try:
+        if args.registry:
+            terms.update(anonymize.denylist_from_registry(read_json(args.registry)))
+        if args.denylist_file:
+            terms.update(anonymize.denylist_from_env(args.denylist_file.read_text(encoding="utf-8")))
+        if not args.no_env:
+            terms.update(anonymize.denylist_from_env())
+        issues = validate_repo(args.root, sorted(terms))
+    except (OSError, ValueError) as exc:  # the list of companies, or this folder's kind, can't be read
+        print(f"validate: error: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps([i.__dict__ for i in issues], indent=2))
     else:

@@ -320,5 +320,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"build_index: error: {exc}", file=sys.stderr)
         return 2
+    except (AttributeError, KeyError, OverflowError, TypeError) as exc:
+        print(f"build_index: error: a file holds a value of the wrong kind ({type(exc).__name__}: {exc}). "
+              "Run scripts/validate.py to see which file", file=sys.stderr)  # fmt: skip
+        return 2
     print(path.relative_to(root).as_posix())
     return 0

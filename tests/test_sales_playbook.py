@@ -18,6 +18,7 @@ from gtm.core.util import write_frontmatter, write_json
 from gtm.digest import report
 from gtm.digest import sales_playbook as sp
 from gtm.experiments import entries, stats
+from gtm.safety import anonymize, leaks, validation
 from gtm.safety.validation import validate_repo
 
 TODAY = date(2026, 12, 23)
@@ -481,7 +482,7 @@ def test_another_companys_name_is_found_in_every_form_the_page_would_show(
 ) -> None:
     listed = tmp_path / "clients.json"
     write_json(listed, {"schema_version": 1, "clients": [company("northwind-pay", "Northwind Pay", "northwindpay.test"),
-                                                         company("oreilly", "O'Reilly Roofing", "oreilly.test")]})
+                                                         company("oreilly", "O'Reilly\u00a0Roofing", "oreilly.test")]})
     dec_id, _ = run_experiment(*WIN)
     entries.promote_winner(repo, dec_id, mechanism="Seen at O'Reilly Roofing last year: the same buyers answered. " * 2,
                            falsifier="Two losses in a row", boundary="Only companies with an audit due", now=ts(9))
@@ -527,3 +528,73 @@ def test_validate_reports_a_decision_it_cannot_read(repo: entries.ClientRepo, ru
     write_frontmatter(path, {**d, "arm_map": "lost"}, body)
     found = [str(i) for i in validate_repo(repo.root)]
     assert any(path.name in i for i in found) and any("the check couldn't finish" in i for i in found)
+
+
+def test_a_rival_unsafe_for_other_contacts_still_counts_where_it_won() -> None:
+    """Found in the re-check: retail bounces hid a fintech win, so the page said both "Use" and "Don't use"."""
+    everyone = versions(decision("a"), "Product", "Question", segment={"vertical": ["retail", "fintech"]})
+    retail = versions(decision("b", (1200, 20), (1200, 20), b_extra={"bounces": 100}),
+                      "Statement", "Case study", segment={"vertical": "retail"})
+    fintech = versions(decision("c", *LOSS), "Case study", "Question", segment={"vertical": "fintech"})
+    assert one(everyone, fintech, retail).kind == "ask" and "beat it in dec-c" in one(everyone, fintech, retail).advice
+    assert one(fintech, everyone, retail).advice.startswith("Don't use \"Question\"")
+    # Over the limit for the same contacts, its win is no reason to drop a safe message.
+    unsafe = versions(decision("d", *LOSS, a_extra={"bounces": 100}), "Case study", "Question",
+                      segment={"vertical": "fintech"})
+    assert one(everyone, unsafe).kind == "worked"
+
+
+@pytest.mark.parametrize("broken", ["[1]", '"x"', "{", '{"domains": 5}', '{"domains": "northwindpay.test"}', '{"aliases": 7}'])
+def test_every_validate_step_reports_a_damaged_client_file(
+    repo: entries.ClientRepo, registry: Path, capsys: pytest.CaptureFixture[str], broken: str
+) -> None:
+    (repo.root / "client.json").write_text(broken)
+    assert validation.main([str(repo.root), "--registry", str(registry)]) == 1
+    assert leaks.main(["--root", str(repo.root), "--registry", str(registry)]) == 2
+    assert "scan_leaks: error:" in capsys.readouterr().err
+    assert gindex.main(["--root", str(repo.root), "--check"]) in (1, 2)
+
+
+def test_every_validate_step_reports_a_damaged_decision(
+    repo: entries.ClientRepo, run_experiment: RunExperiment, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dec_id, _ = run_experiment(*WIN)
+    path, d, body = repo.decision(dec_id)
+    write_frontmatter(path, {**d, "arm_map": "lost"}, body)
+    assert gindex.main(["--root", str(repo.root), "--check"]) == 2
+    assert "value of the wrong kind" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("broken", ["{", '{"clients": 5}', '{"clients": [{"id": "a", "domains": 5}]}'])
+def test_a_damaged_list_of_companies_stops_validate(
+    repo: entries.ClientRepo, tmp_path: Path, capsys: pytest.CaptureFixture[str], broken: str
+) -> None:
+    (tmp_path / "bad.json").write_text(broken)
+    assert validation.main([str(repo.root), "--registry", str(tmp_path / "bad.json")]) == 2
+    assert "validate: error:" in capsys.readouterr().err
+    with pytest.raises(anonymize.AnonymizeError):
+        anonymize.denylist_from_clients([["a"]])  # type: ignore[list-item]
+
+
+def test_a_message_another_tests_advice_turns_down_is_never_recommended() -> None:
+    """Found by the stress run: "Case study" was sent twice in one test, so that test alone didn't settle it, but its
+    advice, which counts the test near it, did. The line that says "Use" has to see that too."""
+    won = versions(decision("a", (700, 7), (1200, 48)), "Question", "Case study", segment={"vertical": "fintech"})
+    retail = versions(decision("b", (3000, 60), (1200, 48)), "Case study", "Job post", segment={"vertical": "retail"})
+    twice = versions(decision("c", (3000, 120), (700, 14), more={"C": arm_counts(3000, 30)}), "Job post", "Case study")
+    twice["prereg"]["arms"][2]["description"] = "Job post"
+    assert one(twice, won, retail).advice.startswith("Don't use \"Case study\"")
+    assert one(won, twice, retail).kind == "ask" and "a better version beat it in dec-b, dec-c" in one(won, twice, retail).advice
+    # The same when it is the two versions of this very test that another test's advice puts the other way round.
+    here = versions(decision("d", (700, 7), (1200, 48)), "Question", "Case study", segment={"vertical": "fintech"})
+    between = versions(decision("e", (700, 17), (700, 14)), "Question", "Case study")
+    there = versions(decision("f", (3000, 240), (3000, 30)), "Question", "Case study", segment={"vertical": "retail"})
+    assert one(here, between).kind == "worked"
+    assert one(here, between, there).kind == "ask" and "found the reverse" in one(here, between, there).advice
+
+
+def test_a_number_too_big_to_be_real_is_refused() -> None:
+    huge = decision("a")
+    huge["results"]["per_arm"]["A"]["delivered"] = float("inf")
+    with pytest.raises(report.ReportError, match="can't be read as a finished test"):
+        sp.lessons([huge], TODAY, CONFIG)
