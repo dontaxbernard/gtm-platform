@@ -1,0 +1,268 @@
+"""`gtm sales-playbook`: the guide for a new sales leader or rep. All names and numbers are made up."""
+
+from __future__ import annotations
+
+import html
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import ARMS_AB, RunExperiment, arm_counts, ts
+
+from gtm.brain import index as gindex
+from gtm.core.util import write_frontmatter, write_json
+from gtm.digest import report
+from gtm.digest import sales_playbook as sp
+from gtm.experiments import entries, stats
+
+TODAY = date(2026, 12, 23)
+WIN, LOSS, FLAT = ((1200, 12), (1200, 30)), ((1200, 30), (1200, 12)), ((1200, 20), (1200, 21))
+
+
+def company(cid: str, name: str, domain: str) -> dict[str, Any]:
+    return {"id": cid, "display_name": name, "domains": [domain], "repo": f"acme-org/gtm-client-{cid}", "owners": ["@alex-operator"],
+            "status": "active"}
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> Path:
+    path = tmp_path / "clients.json"
+    write_json(path, {"schema_version": 1, "clients": [company("northwind-pay", "Northwind Pay", "northwindpay.test"),
+                                                       company("ledgerly", "Ledgerly", "ledgerly.test")]})
+    return path
+
+
+def decision(did: str = "a", a: tuple[int, int] = WIN[0], b: tuple[int, int] = WIN[1], *, more: dict[str, Any] | None = None,
+             a_extra: dict[str, int] | None = None, b_extra: dict[str, int] | None = None, **fields: Any) -> dict[str, Any]:
+    """A concluded test as export_rows gives it, with results computed by the engine itself."""
+    counts = {"A": arm_counts(*a, **(a_extra or {})), "B": arm_counts(*b, **(b_extra or {})), **(more or {})}
+    arms = [*({**a} for a in ARMS_AB), *({"id": k, "role": "treatment", "description": f"Idea {k}"} for k in more or {})]
+    return {"kind": "decision", "path": f"decisions/{did}.md", "id": f"dec-{did}", "type": "ab_test", "channel": "email",
+            "status": "concluded", "started": "2026-12-01", "ended": "2026-12-15", "provenance": "api",
+            "prereg": {"hypothesis": f"Idea {did}", "primary_metric": "positive_reply_rate", "arms": arms,
+                       "pattern_keys": [f"angle.{did}"], "segment": {}},
+            "results": stats.analyze(counts, arms, "positive_reply_rate"), **fields}
+
+
+def one(*rows: dict[str, Any]) -> sp.Lesson:
+    return next(x for x in sp.lessons(rows, TODAY, 90)[0] if x.row["id"] == rows[0]["id"])
+
+
+def make(repo: entries.ClientRepo, registry: Path, **kw: Any) -> str:
+    return sp.playbook(repo.root, registry, TODAY, **kw)[0]
+
+
+def test_a_real_workspace_becomes_a_playbook(
+    repo: entries.ClientRepo, run_experiment: RunExperiment, registry: Path
+) -> None:
+    won, _ = run_experiment(*WIN, slug="question-subjects")
+    entries.promote_winner(repo, won, mechanism="Buyers in an audit answer a question about it. " * 3,
+                           falsifier="Two losses in a row", boundary="Only companies with an audit due", now=ts(9))
+    lost, _ = run_experiment(*LOSS, slug="long-intros", start=ts(20), pattern_keys=("angle.peer_proof",))
+    entries.log_anti_pattern(repo, lost, failure_mode="Fewer replies than before", suspected_cause="Too long to read",
+                             do_instead="Open with one line", now=ts(29))
+    run_experiment(slug="short-cta", conclude=False, start=ts(40), pattern_keys=("cta.meeting_ask",))
+    page = html.unescape(make(repo, registry))
+    assert "2 tests finished; 2 gave an answer you can act on." in page
+    do, dont = page.split("<h3>Do</h3>")[1].split("<h3>Don't</h3>")
+    assert won in do and lost not in do and lost in dont.split("<h2>")[0]
+    assert 'Use "Question subject" (version B), not "Statement subject" (version A).' in page
+    assert 'Stay with "Statement subject" (version A), not "Question subject" (version B).' in page
+    for text in ("Only companies with an audit due", "Two losses in a row", "Too long to read", "Open with one line",
+                 "Being tested now", '99.8% chance "Question subject" (version B) is the better one', "Strong evidence"):
+        assert text in page
+    assert "<script" not in page and "http" not in page and "SIMULATED" not in page
+    assert make(repo, registry) == make(repo, registry)  # the same tests always give the same page
+    assert "SIMULATED DATA" in make(repo, registry, simulated=True)
+
+
+def test_a_new_company_gets_an_honest_short_page(repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment
+                                                 ) -> None:
+    page = make(repo, registry)
+    assert "No test has finished yet, so there is nothing to pass on." in page
+    assert page.count("Nothing proven yet.") == 2 and "<article" not in page
+    run_experiment(*FLAT)
+    page = make(repo, registry)
+    assert "1 test finished; 0 gave an answer you can act on. Nothing here is proven" in page
+    assert page.count("Nothing proven yet.") == 2 and "No clear answer" in page
+
+
+def test_another_companys_lessons_never_get_in(repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment
+                                               ) -> None:
+    """The workspace holds a copy of the shared brain, built from other companies' tests: none of it is used."""
+    run_experiment(*WIN)
+    write_frontmatter(repo.root / "shared" / "lessons" / "les.md", {"id": "les-planted", "title": "Planted shared lesson",
+                                                                    "status": "active", "evidence": []})
+    assert "Planted shared lesson" in [e.get("title") for e in sp.export_rows(repo.root / "shared")]
+    page = make(repo, registry)
+    assert "Planted shared lesson" not in page and "les-planted" not in page and "1 test finished" in page
+
+
+@pytest.mark.parametrize("name", ["Ledgerly", "ledgerly.test", "LEDGERLY", "L\u200bedgerly"])
+def test_another_companys_name_stops_it(repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment, name: str
+                                        ) -> None:
+    dec_id, _ = run_experiment(*WIN)
+    entries.promote_winner(repo, dec_id, mechanism=f"This is what we saw work at {name} last year, with the same buyers. " * 2,
+                           falsifier="Two losses in a row", boundary="Only companies with an audit due", now=ts(9))
+    with pytest.raises(report.ReportError, match="no playbook was made"):
+        make(repo, registry)
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda d: d["results"].update(confidence="high"), "provenance"),  # a hint typed up to proven
+        (lambda d: d["results"].update(outcome="win"), "provenance"),
+        (lambda d: d.update(ended="2026-12-20"), "'ended' is not the day"),  # an old result made to look new
+        (lambda d: d["prereg"].update(hypothesis="Ask pat@ledgerbuyer.com about it, they loved it"), "problem"),
+    ],
+)
+def test_planted_errors_stop_it(repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment, change: Any,
+                                said: str) -> None:
+    dec_id, _ = run_experiment(*FLAT)
+    path, d, body = repo.decision(dec_id)
+    change(d)
+    write_frontmatter(path, d, body)
+    gindex.write_index(repo.root)
+    with pytest.raises(report.ReportError, match=said):
+        make(repo, registry)
+
+
+@pytest.mark.parametrize(
+    ("rows", "kind", "advice"),
+    [
+        ([decision()], "worked", 'Use "Question subject" (version B), not "Statement subject" (version A).'),
+        ([decision("a", *LOSS)], "failed", 'Stay with "Statement subject" (version A), not "Question subject" (version B).'),
+        ([decision("a", *FLAT)], "unclear", "Nothing to change yet"),
+        ([decision("a", (400, 6), (400, 20))], "hint", 'Worth another test: "Question subject"'),
+        ([decision("a", (400, 20), (400, 6))], "hint", 'Worth another test: "Statement subject"'),
+        ([decision("a", (60, 0), (60, 5))], "hint", 'Worth another test: "Question subject"'),
+        ([decision(b_extra={"spam_complaints": 30})], "hurt", 'Don\'t use "Question subject" (version B).'),
+        # The original lost its own safety check: never "stay with" it, and never call it fine.
+        ([decision("a", *LOSS, a_extra={"spam_complaints": 30})], "hurt", 'Don\'t use "Statement subject" (version A) or "Question subject"'),
+        ([decision("a", *FLAT, a_extra={"spam_complaints": 30})], "hurt", 'Don\'t use "Statement subject" (version A).'),
+        ([decision(a_extra={"spam_complaints": 30})], "worked", 'Use "Question subject"'),
+        ([decision(b_extra={"unsubscribes": 60}, more={"C": arm_counts(1200, 30, unsubscribes=60)})], "hurt",
+         'Don\'t use "Question subject" (version B) or "Idea C" (version C).'),
+    ],
+)  # fmt: skip
+def test_what_each_result_becomes(rows: list[dict[str, Any]], kind: str, advice: str) -> None:
+    lesson = one(*rows)
+    assert (lesson.kind, lesson.advice[: len(advice)]) == (kind, advice)
+
+
+def test_opposite_results_on_the_same_idea_are_not_advice() -> None:
+    won, lost = decision("a"), decision("b", *LOSS)
+    lost["prereg"]["pattern_keys"] = won["prereg"]["pattern_keys"]
+    assert {x.kind for x in sp.lessons([won, lost], TODAY, 90)[0]} == {"mixed"}
+    assert dict(one(won, lost).facts)["Pointed the other way"] == "dec-b"
+    # Too little data, other contacts, another channel, another idea, or no idea recorded: not a contradiction.
+    thin = {**lost, "results": {**lost["results"], "confidence": "insufficient"}}
+    assert one(won, thin).kind == "worked"
+    apart = {**lost, "prereg": {**lost["prereg"], "segment": {"vertical": "retail"}}}
+    assert one({**won, "prereg": {**won["prereg"], "segment": {"vertical": "fintech"}}}, apart).kind == "worked"
+    assert one(won, {**lost, "channel": "phone"}).kind == "worked"
+    assert one(won, decision("b", *LOSS)).kind == "worked"
+    bare = {**won, "prereg": {**won["prereg"], "pattern_keys": []}}
+    assert one(bare, {**lost, "prereg": bare["prereg"]}).kind == "worked"
+    # A safety loss stays a warning, and still stops the win from being advice.
+    unsafe = decision("b", b_extra={"spam_complaints": 30})
+    unsafe["prereg"]["pattern_keys"] = won["prereg"]["pattern_keys"]
+    assert one(won, unsafe).kind == "mixed" and one(unsafe, won).kind == "hurt"
+
+
+def test_a_retired_winner_is_not_advice_and_a_missing_reason_is_said() -> None:
+    won = decision()
+    note = {"kind": "winner", "decision_ref": "dec-a", "status": "retired"}
+    assert one(won, note).kind == "hint" and "stopped using" in dict(one(won, note).facts)["Retired"]
+    assert "Not written down yet" in dict(one(won).facts)["Why we think it worked"]
+
+
+def test_age_order_and_the_short_list() -> None:
+    edge = (TODAY - timedelta(days=90)).isoformat()
+    past = (TODAY - timedelta(days=91)).isoformat()
+    assert not one(decision(ended=edge)).old and one(decision(ended=past)).old
+    many = [decision(f"t{i}", ended=f"2026-12-0{i + 1}") for i in range(7)]
+    many[0]["ended"] = "2026-01-01"
+    found, rest = sp.lessons(many, TODAY, 90)
+    assert [x.row["id"] for x in found] == [f"dec-t{i}" for i in (6, 5, 4, 3, 2, 1, 0)] and rest == []
+    page = sp.to_html("X", found, rest, "2026-12-23")
+    top = page.split("<h3>Do</h3>")[1].split("</ul>")[0]
+    assert top.count("<a ") == sp.TOP and "2 more below." in top
+    assert "Old: check first." in sp.to_html("X", found[-1:], [], "2026-12-23")
+
+
+def test_unfinished_and_untested_work_is_listed_without_results() -> None:
+    plan = {"hypothesis": "Later idea", "arms": ARMS_AB}
+    rows = [{**decision("r"), "status": "running"}, {**decision("p"), "status": "planned", "prereg": plan},
+            {**decision("s"), "status": "abandoned", "abandon_reason": "list too old"},
+            {**decision("d"), "type": "strategy", "results": None, "prereg": {}, "rationale": "Go west first"}]
+    found, rest = sp.lessons(rows, TODAY, 90)
+    page = sp.to_html("X", found, rest, "2026-12-23")
+    assert found == [] and "%" not in page.split("<h1>")[1]
+    for text in ("Being tested now", "Planned next", "Later idea", "Stopped early", "abandoned: list too old",
+                 "Decided without a test", "Go west first"):
+        assert text in page
+
+
+def test_free_text_cannot_become_markup() -> None:
+    bad = decision()
+    bad["prereg"]["hypothesis"] = "<script>alert(1)</script>"
+    bad["prereg"]["arms"] = [{**ARMS_AB[0], "description": '"><img src=x>'}, {"id": "B", "role": "treatment"}]
+    bad["prereg"]["segment"] = {"vertical": ["<b>x</b>", "y"], "company_size": "1-10", "geo": []}
+    page = sp.to_html("<i>Co</i>", *sp.lessons([bad], TODAY, 90), "2026-12-23")
+    assert not re.search(r"<(script|img|b|i)\b", page)
+    assert "vertical: &lt;b&gt;x&lt;/b&gt;, y; company size: 1-10" in page and "Use version B, not &quot;" in page
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda d: d["results"].update(outcome=None), "needs an outcome and a confidence"),
+        (lambda d: d["results"].update(confidence="certain"), "needs an outcome and a confidence"),
+        (lambda d: d["results"]["lift"].update(arm="Z"), "not in the test's plan"),
+        (lambda d: d["prereg"].update(arms=[ARMS_AB[1]]), "not in the test's plan"),
+        (lambda d: d["prereg"].update(arms=["A", "B"]), "decisions/a.md: can't be read as a finished test (TypeError"),
+        (lambda d: d.update(ended="2026-13-45"), "decisions/a.md: can't be read as a finished test (ValueError"),
+    ],
+)
+def test_results_that_do_not_add_up_are_refused(change: Any, said: str) -> None:
+    d = decision()
+    change(d)
+    with pytest.raises(report.ReportError, match=re.escape(said)):
+        one(d)
+
+
+def test_the_command(repo: entries.ClientRepo, registry: Path, run_experiment: RunExperiment, tmp_path: Path,
+                     capsys: pytest.CaptureFixture[str]) -> None:
+    run_experiment(*WIN)
+    base = [str(repo.root), "--registry", str(registry)]
+    assert sp.main(base) == 0
+    shown = capsys.readouterr()
+    assert shown.out.startswith("<!DOCTYPE html>") and "keep it with the company" in shown.err
+    out = tmp_path / "playbook.html"
+    for _ in range(2):
+        assert sp.main([*base, "--simulated", "--out", str(out)]) == 0
+        assert "1 test finished; 1 gave an answer" in capsys.readouterr().out
+    assert "SIMULATED DATA" in out.read_text()
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    write_json(tmp_path / "shape.json", "ledgerly")
+    for args, said in (
+        ([str(tmp_path / "nowhere"), "--registry", str(registry)], "is not a company workspace"),
+        ([str(repo.root), "--registry", str(tmp_path / "missing.json")], "can't read the list of companies"),
+        ([str(repo.root), "--registry", str(broken)], "can't read the list of companies"),
+        ([str(repo.root), "--registry", str(tmp_path / "shape.json")], "can't be used to check"),
+        ([*base, "--out", str(report.ENGINE_ROOT / "p.html")], "a gtm folder"),
+        ([*base, "--out", str(tmp_path)], "is a folder"),
+    ):
+        assert sp.main(args) == 1
+        err = capsys.readouterr().err
+        assert said in err and "Traceback" not in err
+    before = {p: p.read_bytes() for p in repo.root.rglob("*") if p.is_file()}
+    sp.main(base)
+    assert before == {p: p.read_bytes() for p in repo.root.rglob("*") if p.is_file()}  # it changes nothing
+
+

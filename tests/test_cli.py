@@ -1157,6 +1157,28 @@ def test_gtm_report_writes_the_ledger(env: dict[str, str], workspace: Path, tmp_
     assert gtm(env, "report", "Bad Id").returncode != 0
 
 
+def test_gtm_sales_playbook(env: dict[str, str], workspace: Path, tmp_path: Path) -> None:
+    early = gtm(env, "sales-playbook", "northwind-pay")  # no list of companies to check names against: refused
+    assert early.returncode == 1 and "can't read the list of companies" in early.stderr
+    registry = Path(env["HOME"]) / "gtm" / "gtm-review" / "registry" / "clients.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text('{"schema_version": 1, "clients": []}')
+    page = gtm(env, "sales-playbook", "northwind-pay")
+    assert page.returncode == 0 and "No test has finished yet" in page.stdout, page.stderr
+    out = tmp_path / "playbook.html"
+    demo = gtm(env, "sales-playbook", "--simulated", "--out", str(out), cwd=workspace)
+    assert demo.returncode == 0 and "SIMULATED DATA" in out.read_text(), demo.stderr
+    inside = gtm(env, "sales-playbook", "northwind-pay", "--out", str(workspace / "p.html"))
+    assert inside.returncode == 1 and "a gtm folder" in inside.stderr
+    (workspace / "context" / "icp.md").write_text("Ask pat@buyerco.com\n")
+    refused = gtm(env, "sales-playbook", "northwind-pay")
+    assert refused.returncode == 1 and "no playbook was made" in refused.stderr and "Traceback" not in refused.stderr
+    assert "pat@buyerco.com" not in refused.stderr and refused.stdout == ""
+    usage = gtm(env, "sales-playbook", cwd=tmp_path)
+    assert usage.returncode != 0 and "usage: gtm sales-playbook <company-id>" in usage.stderr
+    assert gtm(env, "sales-playbook", "Bad Id").returncode != 0
+
+
 @pytest.mark.parametrize(("version", "warns"), [("2.1.331 (Claude Code)", True), ("2.1.332", False), ("3.0.0", False),
                                                 ("unknown", False)])  # fmt: skip
 def test_start_warns_when_claude_code_is_too_old_for_the_key_helper(

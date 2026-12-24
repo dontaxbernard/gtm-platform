@@ -24,6 +24,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from autoevals import JSONDiff, ListContains
 
 from gtm.core.config import DEFAULT_CONFIG
 from gtm.core.util import dump_json, write_text
-from gtm.digest import friday_prep, report
+from gtm.digest import friday_prep, report, sales_playbook
 from gtm.experiments import stats
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +49,12 @@ def _digest_verdict(inp: Mapping[str, Any]) -> dict[str, Any]:
     return {"verdict": verdict, "reason": reason, "built_from": [ev["decision_id"] for ev in used]}
 
 
+def _playbook_lessons(inp: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What the sales playbook tells a new hire about each finished test: its section, advice and evidence."""
+    found, _ = sales_playbook.lessons(inp["entries"], date.fromisoformat(inp["today"]), inp["review_days"])
+    return [{"section": x.kind, "advice": x.advice, "sure": x.sure, "facts": dict(x.facts)} for x in found]
+
+
 # The engine functions a case may run. A new kind of output adds one line here and a case file.
 # shortcut: the digest is gated on its verdicts (promote, hold, reject and why), not on a whole report.json built
 # from a fixture workspace; revisit when a digest change slips past the verdict cases (rule Q5).
@@ -55,6 +62,7 @@ RUNNERS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "stats.analyze": lambda inp: stats.analyze(**inp),
     "digest.verdict": _digest_verdict,
     "report.row": report.row,
+    "sales_playbook.lessons": _playbook_lessons,
 }
 
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*\Z")

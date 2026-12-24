@@ -254,6 +254,8 @@ def _check_decision(
             _check_peeking(ctx, path, d, snaps)
     if d.get("status") == "concluded" and not d.get("ended"):
         ctx.add(path, "schema", "concluded decision must set 'ended'")
+    if d.get("concluded_at") and d.get("ended") and parse_ts(d["concluded_at"]).date().isoformat() != d["ended"]:
+        ctx.add(path, "provenance", "'ended' is not the day the test was concluded ('concluded_at')")
 
 
 def _check_peeking(ctx: _Ctx, path: Path, d: dict[str, Any], snaps: dict[str, tuple[Path, dict[str, Any]]]) -> None:

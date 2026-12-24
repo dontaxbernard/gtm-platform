@@ -26,7 +26,7 @@ The engine has a "shared brain", kept by me, of general lessons, such as "questi
 
 If you don't agree, nothing from your company reaches it. That is the default.
 
-You can ask me at any time for a one-page ledger of every test (`gtm report`): what each tried, the result and how sure it is, and whether the numbers came from your sending tool or were entered by hand. I delete my copy once it's sent (gtm can't check that, so it's my promise, not the tool's).
+You can ask me at any time for a one-page ledger of every test (`gtm report`): what each tried, the result and how sure it is, and whether the numbers came from your sending tool or were entered by hand. You can also ask for a sales playbook (`gtm sales-playbook`) for a new hire: what your own tests showed worked and didn't, never another company's lessons. I delete my copy once it's sent (gtm can't check that, so it's my promise, not the tool's).
 
 ## When I leave
 

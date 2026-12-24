@@ -163,6 +163,8 @@ def test_a_workspace_with_no_tests(repo: entries.ClientRepo) -> None:
         (lambda d: d["results"]["per_arm"]["A"].update(delivered="1200"), "expected a number, found '1200'"),
         (lambda d: d.update(crm_outcomes={"pipeline_usd": "lots"}), "expected a number, found 'lots'"),
         (lambda d: d["results"].update(outcome="insufficient"), "unknown outcome 'insufficient'"),
+        (lambda d: d["prereg"].update(arms=2), "prereg.arms must be a list"),
+        (lambda d: d["results"].update(outcome=["win"]), "unknown outcome ['win']"),
         (lambda d: d["results"].update(guardrails_ok="yes"), "guardrails_ok must be true or false"),
         (lambda d: d["results"].update(warnings="careful"), "results.warnings must be a list"),
         (lambda d: d.update(status="paused"), "unknown status 'paused'"),
