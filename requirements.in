@@ -16,4 +16,4 @@ hypothesis>=6.175.0
 scipy>=1.17
 # CI-only quality gate (scripts/quality_gate.py). Only its offline, rule-based scorers are used: no model
 # calls, no API key, no account. Approved by the owner 2026-12-04.
-autoevals==0.6.0
+autoevals==0.6.2

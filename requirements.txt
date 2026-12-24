@@ -65,9 +65,9 @@ attrs==26.1.0 \
     # via
     #   jsonschema
     #   referencing
-autoevals==0.6.0 \
-    --hash=sha256:41a9d7f307c57199bbb5ac5172fd0fcb2df9eec420acabe111f5728a7674d8a7 \
-    --hash=sha256:5bf068c5c31817df751c7ecd32d5caf94a47d49be449a36db9f4f5b4d561d7a8
+autoevals==0.6.2 \
+    --hash=sha256:9d48526393f54feebf96ec2024df1bbb48cbb696d89361795bec0e9fb3d0bdc8 \
+    --hash=sha256:d1bff42522b1b73ffcf6a546e37829b6a3c73c2b4ce1920c1300549b75aae65b
     # via -r requirements.in
 chevron==0.14.0 \
     --hash=sha256:87613aafdf6d77b6a90ff073165a61ae5086e21ad49057aa0e53681601800ebf \
