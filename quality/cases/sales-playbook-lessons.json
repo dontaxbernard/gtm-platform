@@ -1,0 +1,350 @@
+{
+  "about": "Made-up numbers. What the sales playbook (gtm sales-playbook) tells a new hire about one proven test, one old, weak one and one that went over a safety limit: the gate keeps the advice and its evidence wording fixed.",
+  "runs": "sales_playbook.lessons",
+  "input": {
+    "today": "2026-12-23",
+    "entries": [
+      {
+        "kind": "decision",
+        "path": "decisions/2026-12-01-question-subjects.md",
+        "id": "dec-20261201-question-subjects-a1b2",
+        "type": "ab_test",
+        "status": "concluded",
+        "started": "2026-12-01",
+        "ended": "2026-12-15",
+        "prereg": {
+          "hypothesis": "Question subjects lift positive replies for technical buyers.",
+          "primary_metric": "positive_reply_rate",
+          "arms": [
+            {
+              "id": "A",
+              "role": "control",
+              "description": "Statement subject"
+            },
+            {
+              "id": "B",
+              "role": "treatment",
+              "description": "Question subject"
+            }
+          ]
+        },
+        "provenance": "manual",
+        "verified_by": "@sam-reviewer",
+        "results": {
+          "per_arm": {
+            "A": {
+              "role": "control",
+              "delivered": 1200,
+              "positive_replies": 12,
+              "positive_reply_rate": 0.01,
+              "bounce_rate": 0.0,
+              "spam_complaint_rate": 0.0,
+              "unsubscribe_rate": 0.0,
+              "guardrails_ok": true,
+              "guardrail_breaches": [],
+              "p_best": 0.0025
+            },
+            "B": {
+              "role": "treatment",
+              "delivered": 1200,
+              "positive_replies": 30,
+              "positive_reply_rate": 0.025,
+              "bounce_rate": 0.0,
+              "spam_complaint_rate": 0.0,
+              "unsubscribe_rate": 0.0,
+              "guardrails_ok": true,
+              "guardrail_breaches": [],
+              "p_best": 0.9975
+            }
+          },
+          "treatments": {
+            "B": {
+              "p_beat": 0.9975,
+              "relative": 1.5,
+              "absolute": 0.015,
+              "ci95_relative": [
+                0.3048,
+                3.8
+              ],
+              "guardrails_ok": true
+            }
+          },
+          "lift": {
+            "metric": "positive_reply_rate",
+            "arm": "B",
+            "relative": 1.5,
+            "absolute": 0.015,
+            "ci95_relative": [
+              0.3048,
+              3.8
+            ]
+          },
+          "p_beat_control": 0.9975,
+          "required_p_beat": 0.9,
+          "guardrails_ok": true,
+          "confidence": "high",
+          "outcome": "win",
+          "validation_level": "leading",
+          "method": {
+            "engine": "gtm.stats/3",
+            "prior": "beta(1,1)",
+            "draws": 40000,
+            "seed": 20261121
+          }
+        },
+        "crm_outcomes": {
+          "opportunities": 2,
+          "pipeline_usd": 48000
+        },
+        "channel": "email"
+      },
+      {
+        "kind": "winner",
+        "decision_ref": "dec-20261201-question-subjects-a1b2",
+        "status": "active",
+        "why_it_won": {
+          "mechanism": "Technical buyers answer a question they are already asking themselves.",
+          "boundary": "Technical buyers only",
+          "falsifier": "Two losses in a row"
+        }
+      },
+      {
+        "kind": "decision",
+        "path": "decisions/2026-11-01-one-line-intro.md",
+        "id": "dec-20261101-one-line-intro-c3d4",
+        "type": "ab_test",
+        "status": "concluded",
+        "started": "2026-07-01",
+        "ended": "2026-07-15",
+        "prereg": {
+          "hypothesis": "One-line intros lift positive replies.",
+          "primary_metric": "positive_reply_rate",
+          "arms": [
+            {
+              "id": "A",
+              "role": "control",
+              "description": "Two-paragraph intro"
+            },
+            {
+              "id": "B",
+              "role": "treatment",
+              "description": "One-line intro"
+            }
+          ]
+        },
+        "provenance": "manual",
+        "verified_by": "@sam-reviewer",
+        "results": {
+          "per_arm": {
+            "A": {
+              "role": "control",
+              "delivered": 1200,
+              "positive_replies": 12,
+              "positive_reply_rate": 0.01,
+              "bounce_rate": 0.0,
+              "spam_complaint_rate": 0.0,
+              "unsubscribe_rate": 0.0,
+              "guardrails_ok": true,
+              "guardrail_breaches": [],
+              "p_best": 0.0025
+            },
+            "B": {
+              "role": "treatment",
+              "delivered": 1200,
+              "positive_replies": 30,
+              "positive_reply_rate": 0.025,
+              "bounce_rate": 0.0,
+              "spam_complaint_rate": 0.0,
+              "unsubscribe_rate": 0.0,
+              "guardrails_ok": true,
+              "guardrail_breaches": [],
+              "p_best": 0.9975
+            }
+          },
+          "treatments": {
+            "B": {
+              "p_beat": 0.9975,
+              "relative": 1.5,
+              "absolute": 0.015,
+              "ci95_relative": [
+                0.3048,
+                3.8
+              ],
+              "guardrails_ok": true
+            }
+          },
+          "lift": {
+            "metric": "positive_reply_rate",
+            "arm": "B",
+            "relative": 1.5,
+            "absolute": 0.015,
+            "ci95_relative": [
+              0.3048,
+              3.8
+            ]
+          },
+          "p_beat_control": 0.9975,
+          "required_p_beat": 0.9,
+          "guardrails_ok": true,
+          "confidence": "low",
+          "outcome": "win",
+          "validation_level": "leading",
+          "method": {
+            "engine": "gtm.stats/3",
+            "prior": "beta(1,1)",
+            "draws": 40000,
+            "seed": 20261121
+          }
+        },
+        "crm_outcomes": {
+          "opportunities": 2,
+          "pipeline_usd": 48000
+        },
+        "channel": "email"
+      },
+      {
+        "kind": "decision",
+        "path": "decisions/2026-10-01-wider-list.md",
+        "id": "dec-20261001-wider-list-e5f6",
+        "type": "ab_test",
+        "status": "concluded",
+        "started": "2026-10-01",
+        "ended": "2026-10-15",
+        "prereg": {
+          "hypothesis": "A wider list finds more buyers.",
+          "primary_metric": "positive_reply_rate",
+          "arms": [
+            {
+              "id": "A",
+              "role": "control",
+              "description": "Hand-checked list"
+            },
+            {
+              "id": "B",
+              "role": "treatment",
+              "description": "Wider list"
+            }
+          ],
+          "segment": {
+            "persona": "VP Engineering"
+          }
+        },
+        "provenance": "manual",
+        "verified_by": "@sam-reviewer",
+        "results": {
+          "per_arm": {
+            "A": {
+              "role": "control",
+              "delivered": 1200,
+              "positive_replies": 14,
+              "positive_reply_rate": 0.0117,
+              "bounce_rate": 0.0,
+              "spam_complaint_rate": 0.0,
+              "unsubscribe_rate": 0.0,
+              "guardrails_ok": true,
+              "guardrail_breaches": [],
+              "p_best": 0.2419
+            },
+            "B": {
+              "role": "treatment",
+              "delivered": 1200,
+              "positive_replies": 18,
+              "positive_reply_rate": 0.015,
+              "bounce_rate": 0.0769,
+              "spam_complaint_rate": 0.0,
+              "unsubscribe_rate": 0.0,
+              "guardrails_ok": false,
+              "guardrail_breaches": [
+                "bounce_rate"
+              ],
+              "p_best": 0.7581
+            }
+          },
+          "treatments": {
+            "B": {
+              "p_beat": 0.7581,
+              "relative": 0.2857,
+              "absolute": 0.0033,
+              "ci95_relative": [
+                -0.35,
+                1.5426
+              ],
+              "guardrails_ok": false
+            }
+          },
+          "lift": {
+            "metric": "positive_reply_rate",
+            "arm": "B",
+            "relative": 0.2857,
+            "absolute": 0.0033,
+            "ci95_relative": [
+              -0.35,
+              1.5426
+            ]
+          },
+          "p_beat_control": 0.7581,
+          "required_p_beat": 0.9,
+          "guardrails_ok": false,
+          "confidence": "insufficient",
+          "outcome": "loss",
+          "validation_level": "leading",
+          "method": {
+            "engine": "gtm.stats/3",
+            "prior": "beta(1,1)",
+            "draws": 40000,
+            "seed": 20261121
+          }
+        },
+        "crm_outcomes": {
+          "opportunities": 2,
+          "pipeline_usd": 48000
+        },
+        "channel": "email"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "section": "worked",
+      "advice": "Use \"Question subject\" (version B), not \"Statement subject\" (version A).",
+      "sure": "Strong evidence",
+      "avoid": "",
+      "scope": "Email, no particular audience recorded",
+      "facts": {
+        "Why we think it worked": "Technical buyers answer a question they are already asking themselves.",
+        "Where it applies": "Technical buyers only",
+        "Stop using it if": "Two losses in a row",
+        "Chance it's right": "99.8% chance \"Question subject\" (version B) truly does better on this measure",
+        "Measured by": "positive reply rate (an early signal, not meetings or revenue)",
+        "The numbers": "A: 12 positive replies of 1,200 (1.0%); B: 30 positive replies of 1,200 (2.5%)",
+        "Source": "Real: entered by hand, verified by @sam-reviewer. Email test dec-20261201-question-subjects-a1b2, ended 2026-12-15"
+      }
+    },
+    {
+      "section": "hurt",
+      "advice": "Don't use \"Wider list\" (version B) until the contact list is checked: bounces 7.7% (limit 3.0%).",
+      "sure": "Clearly over a safety limit",
+      "avoid": "Don't use \"Wider list\" (version B) until the contact list is checked: bounces 7.7% (limit 3.0%).",
+      "scope": "Email, job role: VP Engineering",
+      "facts": {
+        "Within the safety limits in this test": "\"Hand-checked list\" (version A)",
+        "Measured by": "positive reply rate (an early signal, not meetings or revenue)",
+        "The numbers": "A: 14 positive replies of 1,200 (1.2%); B: 18 positive replies of 1,200 (1.5%)",
+        "Source": "Real: entered by hand, verified by @sam-reviewer. Email test dec-20261001-wider-list-e5f6, ended 2026-10-15"
+      }
+    },
+    {
+      "section": "hint",
+      "advice": "\"One-line intro\" (version B) looked better than \"Two-paragraph intro\" (version A). Not proven.",
+      "sure": "Weak evidence: a hint, not a rule",
+      "avoid": "",
+      "scope": "Email, no particular audience recorded",
+      "facts": {
+        "Measured by": "positive reply rate (an early signal, not meetings or revenue)",
+        "The numbers": "A: 12 positive replies of 1,200 (1.0%); B: 30 positive replies of 1,200 (2.5%)",
+        "Old result": "ended before 2026-09-24: check it still holds",
+        "Source": "Real: entered by hand, verified by @sam-reviewer. Email test dec-20261101-one-line-intro-c3d4, ended 2026-07-15"
+      }
+    }
+  ]
+}

@@ -14,7 +14,7 @@ The engine helps you test cold emails properly. You write down what you are test
 | Plan and lock an A/B test, and refuse one too small to answer the question | Send email: your sending tool does that |
 | Read counts from your sending tool's report, or take numbers you type in | Connect to every sending tool (see "Your sending tool") |
 | Call a win, a loss or "not enough data" with fixed statistics | Promise more replies, meetings or sales |
-| Write a page of all your tests (`gtm report`) and a weekly status page | Track revenue or connect to a CRM |
+| Write a page of all your tests (`gtm report`), a playbook for new sales hires (`gtm sales-playbook`) and a weekly status page | Track revenue or connect to a CRM |
 | Ask you before anything changes a campaign | Run on Windows, update itself, or have a web page to log in to |
 
 **Where it stands today:** the engine has been tested with made-up data and a simulator. It has not yet measured a real customer campaign, so check the first imported numbers against your sending tool's own screen before you rely on them.
@@ -55,6 +55,7 @@ Without a connection you can still run tests: type in each campaign's counts. Th
 3. Ask Claude to pull the numbers. Don't judge a test before its end date: the engine won't call it early.
 4. Run `gtm loop` for the weekly status page, or `gtm schedule` once to have it run by itself each Friday.
 5. Run `gtm report <company-id> --out ~/Desktop/tests.html` for a page you can share with your team.
+6. When a sales leader or rep joins, run `gtm sales-playbook <company-id> --out ~/Desktop/playbook.html`: a short guide to what your own tests showed, what didn't work and how sure each result is. Early on it will be short, and anything not proven is marked as a hint, not advice. It's a snapshot, so run it again after new tests finish.
 
 You stay responsible for the email law where your recipients are, including your postal address, a working unsubscribe and honoring opt-outs.
 

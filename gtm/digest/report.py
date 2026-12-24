@@ -134,7 +134,7 @@ def row(entry: Mapping[str, Any], follow_up: str = "", simulated: bool = False) 
         raise ReportError(f"{where}: results.lift.ci95_relative must be two numbers")
     low, high = (_num(v, where) for v in span) if span else (None, None)
     outcome = results.get("outcome")
-    if outcome is not None and outcome not in OUTCOMES:
+    if outcome is not None and outcome not in tuple(OUTCOMES):  # a list or map here is refused too, not a crash
         raise ReportError(f"{where}: unknown outcome {outcome!r}")
     guard_ok = results.get("guardrails_ok")
     if guard_ok not in (True, False, None):
@@ -146,6 +146,8 @@ def row(entry: Mapping[str, Any], follow_up: str = "", simulated: bool = False) 
     if not isinstance(warnings, list):
         raise ReportError(f"{where}: results.warnings must be a list")
     arms = prereg.get("arms") or []
+    if not isinstance(arms, list):
+        raise ReportError(f"{where}: prereg.arms must be a list")
     control = next((a.get("id") for a in arms if isinstance(a, Mapping) and a.get("role") == "control"), None)
     pipeline = _num(_map(entry.get("crm_outcomes"), "crm_outcomes", where).get("pipeline_usd"), where)
     result = OUTCOMES[outcome] if outcome else ""
@@ -282,6 +284,13 @@ def check_out(path: Path, forbidden: Sequence[Path] = ()) -> Path:
     return target
 
 
+def save(path: Path, text: str) -> None:
+    try:
+        write_text(path, text)
+    except OSError as exc:
+        raise ReportError(f"can't write {path}: {exc.strerror or exc}") from exc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gtm report", description="One ledger of a company's tests.",
                                  allow_abbrev=False)  # fmt: skip
@@ -297,10 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         today = utcnow().astimezone().date().isoformat()  # the operator's own date
         text = to_csv(rows) if args.csv else to_html(name, rows, today, args.simulated)
         if out is not None:
-            try:
-                write_text(out, text)
-            except OSError as exc:
-                raise ReportError(f"can't write {out}: {exc.strerror or exc}") from exc
+            save(out, text)
     except ReportError as exc:
         print(f"gtm report: {exc}", file=sys.stderr)
         return 1

@@ -50,6 +50,11 @@ def test_this_repository_passes_the_gate() -> None:
 def test_approved_answers_say_what_their_case_is_about() -> None:
     """A wrong answer blessed by mistake is caught: each case's approved outcome is pinned here too."""
     answers = {p.stem: json.loads(p.read_text())["expected"] for p in (ROOT / "quality" / "cases").glob("*.json")}
+    playbook = answers.pop("sales-playbook-lessons")  # a proven win is advice, an old, weak one only a hint
+    assert [(x["section"], x["sure"].split(" ")[0]) for x in playbook] == [("worked", "Strong"), ("hurt", "Clearly"),
+                                                                           ("hint", "Weak")]  # fmt: skip
+    assert "bounces 7.7% (limit 3.0%)" in playbook[1]["avoid"] and not playbook[0]["avoid"]
+    assert "Old result" in playbook[2]["facts"] and "Chance it's right" not in playbook[2]["facts"]
     outcomes = {k: v.get("outcome") or (v["verdict"], v["reason"]) for k, v in answers.items()}
     assert outcomes == {
         "stats-clear-winner": "win",
@@ -103,7 +108,7 @@ def test_bless_approves_the_current_answer(repo: Path, capsys: pytest.CaptureFix
     assert json.loads(path.read_text())["expected"] == approved
     assert gate.main(["--root", str(repo)]) == 0
     out = capsys.readouterr().out
-    assert "FAIL" in out and "approved the current answer" in out and "22 of 22 checks passed" in out
+    assert "FAIL" in out and "approved the current answer" in out and "23 of 23 checks passed" in out
 
 
 def test_bless_of_a_missing_case_is_refused(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -169,8 +174,8 @@ def test_the_gate_cannot_be_loosened_quietly() -> None:
     assert docs["README.md"].get("honest_numbers") is True
     assert len(docs["docs/ENTERPRISE_RULES.md"]["sections"]) == 13
     assert gate.PASS == 1.0
-    assert len(list((ROOT / "quality" / "cases").glob("*.json"))) == 9
-    assert set(gate.RUNNERS) == {"stats.analyze", "digest.verdict", "report.row"}
+    assert len(list((ROOT / "quality" / "cases").glob("*.json"))) == 10
+    assert set(gate.RUNNERS) == {"stats.analyze", "digest.verdict", "report.row", "sales_playbook.lessons"}
 
 
 def test_honesty_reads_only_tables_with_the_column() -> None:
@@ -287,7 +292,7 @@ def test_the_script_runs(tmp_path: Path) -> None:
         [sys.executable, str(ROOT / "scripts" / "quality_gate.py")], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "quality gate: 22 of 22 checks passed" in done.stdout
+    assert "quality gate: 23 of 23 checks passed" in done.stdout
 
 
 def test_a_changed_digest_verdict_fails(repo: Path) -> None:

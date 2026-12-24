@@ -254,6 +254,8 @@ def _check_decision(
             _check_peeking(ctx, path, d, snaps)
     if d.get("status") == "concluded" and not d.get("ended"):
         ctx.add(path, "schema", "concluded decision must set 'ended'")
+    if d.get("concluded_at") and d.get("ended") and parse_ts(d["concluded_at"]).date().isoformat() != d["ended"]:
+        ctx.add(path, "provenance", "'ended' is not the day the test was concluded ('concluded_at')")
 
 
 def _check_peeking(ctx: _Ctx, path: Path, d: dict[str, Any], snaps: dict[str, tuple[Path, dict[str, Any]]]) -> None:
@@ -418,6 +420,8 @@ def validate_client(ctx: _Ctx) -> None:
     root = ctx.root
     client = _load_json(ctx, root / "client.json")
     own_terms: list[str] = []
+    if client is not None and not isinstance(client, dict):
+        ctx.add(root / "client.json", "schema", "must hold the company's details by name (a JSON object)")
     if isinstance(client, dict):
         ctx.add_all(root / "client.json", "schema", schema_validate("client", client))
         for name, conn in (client.get("connectors") or {}).items():
@@ -622,10 +626,13 @@ def validate_repo(root: Path, denylist: Iterable[str] | None = None, display_roo
                 issues.extend(validate_repo(client_dir, terms, display_root))
         return sorted(issues)
     ctx = _Ctx(root, display_root, terms)
-    if kind == "client":
-        validate_client(ctx)
-    elif kind == "shared":
-        validate_shared(ctx)
+    if kind in ("client", "shared"):
+        try:
+            (validate_client if kind == "client" else validate_shared)(ctx)
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:  # the schema names the file
+            ctx.add(root, "schema", "a file holds a value of the wrong kind, so the check couldn't finish "
+                    f"({type(exc).__name__}: {exc}). Fix the problems listed with this one, then run it again"
+                    )  # fmt: skip
     else:
         ctx.add(root, "kind", "not a client repo, shared brain, or review workspace")
     return sorted(ctx.issues)
@@ -642,13 +649,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     terms: set[str] = set()
-    if args.registry:
-        terms.update(anonymize.denylist_from_registry(read_json(args.registry)))
-    if args.denylist_file:
-        terms.update(anonymize.denylist_from_env(args.denylist_file.read_text(encoding="utf-8")))
-    if not args.no_env:
-        terms.update(anonymize.denylist_from_env())
-    issues = validate_repo(args.root, sorted(terms))
+    try:
+        if args.registry:
+            terms.update(anonymize.denylist_from_registry(read_json(args.registry)))
+        if args.denylist_file:
+            terms.update(anonymize.denylist_from_env(args.denylist_file.read_text(encoding="utf-8")))
+        if not args.no_env:
+            terms.update(anonymize.denylist_from_env())
+        issues = validate_repo(args.root, sorted(terms))
+    except (OSError, ValueError) as exc:  # the list of companies, or this folder's kind, can't be read
+        print(f"validate: error: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps([i.__dict__ for i in issues], indent=2))
     else:

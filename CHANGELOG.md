@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added (sales playbook, 23 Dec 2026)
+- `gtm sales-playbook <company-id>`: one page for a new sales leader or rep, made from that company's own finished tests: a do and don't list, then what worked, what didn't, what went over a safety limit, what isn't settled, hints and open questions, each with its numbers, who it applies to, how sure the engine is, and why the team thinks it happened. Only medium or high confidence results are advice. Advice counts every test of the same messages on the same channel and contacts, whatever its result: a retest that failed, a version that lost to a better one, was found unsafe or was retired is never recommended, and every version over a safety limit is in the don't list. A clear win whose spam complaints were never measured says what to check before using it. A new company gets a short page that says nothing is proven yet. The shared brain's lessons, which come from other companies, are never shown. It refuses a workspace that fails the file checks of `gtm validate`, that holds a different company from the one asked for, or whose tests name another company in any form the page would show.
+- `tests/test_stress_sales_playbook.py` reads the finished page back and checks it against separately written rules on made-up companies. It can run as a long hunt, and a test plants 17 faults in the playbook to prove it notices them.
+
+### Fixed (sales playbook, 23 Dec 2026)
+- `gtm validate` refuses a concluded test whose `ended` date is not the day it was concluded. Before, an old result could be made to look new by editing that one date. Editing both dates still passes.
+- Every step of `gtm validate` reports a file that holds the wrong kind of value, and so do `scripts/build_index.py` and `scripts/scan_leaks.py` on their own. Before, they could stop with a traceback, or pass a `client.json` that held a list.
+- A company whose `domains` or `aliases` is text instead of a list is refused. Before, those names were silently left out of the check for other companies' names.
+- `gtm report` names the file when a test's versions or outcome are recorded as the wrong kind of value. Before, it stopped with a traceback.
+
 ### Changed (branch rules check, 23 Dec 2026)
 - The **branch rules** check no longer turns every pull request red because of a GitHub setting no pull request can change. Checks `main` doesn't require yet are a warning on the run's page that names them, and so is one `main` requires that isn't in `SAVED_CHECKS`. It still fails when a check listed in `SAVED_CHECKS` (security scan today) is no longer required, when `main` requires a check no workflow reports, and when the rules can't be read. The tests, security scan and quality gate are unchanged.
 
